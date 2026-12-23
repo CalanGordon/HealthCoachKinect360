@@ -180,9 +180,12 @@ static size_t next_body(Call *call, const uint8_t **bytes)
 	return (size_t)got;
 }
 
+// The first thing asked stands until the drawing thread takes it: a new build must not be forgotten for a plain
+// restart that is asked for in the same frame.
 static void ask(LinkAsk what)
 {
-	__atomic_store_n(&asked, (uint32_t)what, __ATOMIC_RELEASE);
+	uint32_t nothing = LINK_ASKS_NOTHING;
+	(void)__atomic_compare_exchange_n(&asked, &nothing, (uint32_t)what, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
 
 // GET /state -------------------------------------------------------------------------------------------------------

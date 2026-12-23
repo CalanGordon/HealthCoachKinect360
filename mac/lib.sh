@@ -115,7 +115,7 @@ gh_download() {
 # With a token, 5,000 requests an hour; without, 60, which a run's status alone every 75 s stays under.
 poll_seconds() {
 	if have_github_token; then
-		say 10
+		say 5
 	else
 		say 75
 	fi
