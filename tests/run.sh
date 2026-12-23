@@ -53,7 +53,7 @@ play_test() {
 	cc $flags -o "$work/play_test" tests/play_test.c $coach $font -lm && "$work/play_test"
 }
 # The tracker at its full speed, through every exercise; and through some of them with the sanitizers.
-tracker="tests/body_test.c tests/scene.c tests/picture.c src/app_log.c $coach $font"
+tracker="tests/body_test.c tests/scene.c tests/picture.c src/app_log.c src/reps.c $coach $font"
 body_test() {
 	for file in outline follow depth; do
 		cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \

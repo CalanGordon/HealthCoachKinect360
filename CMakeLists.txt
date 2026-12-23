@@ -39,6 +39,7 @@ add_executable(app
 	src/plan.c
 	src/pulse.c
 	src/put.c
+	src/reps.c
 	src/screens.c
 	src/sensor.c
 	src/session.c

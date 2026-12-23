@@ -23,6 +23,7 @@
 #include "../src/moves.h"
 #include "../src/outline.h"
 #include "../src/put.h"
+#include "../src/reps.h"
 #include "../src/vec.h"
 #include "picture.h"
 #include "scene.h"
@@ -41,8 +42,8 @@ enum {
 	GOING_OVER = RATE * 3 / 2,
 	// So many at first count only for whether the player is found.
 	SETTLING = RATE / 2,
-	// Seconds of an exercise, at most: two rounds of it, or one if it is held.
-	SECONDS_MOST = 9,
+	// Seconds of an exercise, at most: four rounds of it, or one if it is held.
+	SECONDS_MOST = 10,
 	SECONDS_HELD = 6,
 	// The poses of its round that the tracker is told of, as the coach would.
 	TRIES = 6,
@@ -90,6 +91,11 @@ typedef struct {
 	uint32_t nowhere;
 	// The places that show the player, those of them outline.c left out, and those it took that show something else.
 	uint32_t places, missed, wrong;
+	// Repetitions src/reps.c counted, and those the player did; and how unlike the coach's poses it found them, metres, on
+	// average and at most.
+	uint32_t counted;
+	float did;
+	float unlike, most_unlike;
 	// How far off the floor was, metres.
 	float floor;
 	// The processor's time for outline_take and follow_take, and the most that both took for one picture, microseconds.
@@ -134,6 +140,7 @@ static bool player[OUTLINE_PLACES];
 static Vec truth[JOINTS];
 static Outline outline;
 static Follower follower;
+static Reps reps;
 
 static DrawList list;
 static Picture canvas;
@@ -413,7 +420,7 @@ static void play(uint32_t number, Film *film)
 	}
 	const float turned = set_scene(number, &standing, move->mat);
 	const float turned_before = scene.turned;
-	const float seconds = move->reps ? fminf(move->seconds * 2.0f, SECONDS_MOST) : fminf(move->seconds, SECONDS_HELD);
+	const float seconds = move->reps ? fminf(move->seconds * 4.0f, SECONDS_MOST) : fminf(move->seconds, SECONDS_HELD);
 	const uint32_t begins = STANDING + GOING_OVER;
 	// Of a round that is cut short, what the film has of it counts as the round.
 	const uint32_t shown = begins + (uint32_t)(fminf(move->seconds, seconds) * RATE * SHOWN_AT);
@@ -423,6 +430,7 @@ static void play(uint32_t number, Film *film)
 	float most_off = 0.0f;
 	outline_start(&outline);
 	follow_start(&follower);
+	reps_start(&reps, id, side);
 	for (uint32_t i = 0; i < film->pictures; i++) {
 		const float over = ease(((float)i - STANDING) / GOING_OVER);
 		scene.turned = turned_before + (turned - turned_before) * over;
@@ -433,7 +441,9 @@ static void play(uint32_t number, Film *film)
 			// Behind the coach by a third of a second or so, and not always the same.
 			const float now = (float)(i - begins) / RATE;
 			const float late = 0.35f + 0.25f * sinf(now * 0.9f + (float)number);
-			move_pose(id, fmaxf(now - late, 0.0f) / move->seconds, side, &pose);
+			const float rounds = fmaxf(now - late, 0.0f) / move->seconds;
+			move_pose(id, rounds - floorf(rounds), side, &pose);
+			film->did = rounds * (float)move->reps;
 			in_their_own_way(number, now, &pose);
 			figure_solve(&pose, &figure);
 		}
@@ -454,6 +464,11 @@ static void play(uint32_t number, Film *film)
 		film->longest_us = fmax(film->longest_us, end - start);
 
 		film->lost += !found;
+		if (i >= begins) {
+			(void)reps_take(&reps, &follower.body);
+			film->unlike += reps.unlike;
+			film->most_unlike = fmaxf(film->most_unlike, reps.unlike);
+		}
 		if (i >= SETTLING)
 			compare(film, found, i >= begins);
 		if (i >= SETTLING && all_off(found) > most_off) {
@@ -468,6 +483,8 @@ static void play(uint32_t number, Film *film)
 	}
 	write_picture(&worst, move_key(id), "-worst");
 	film->floor = floor_off();
+	film->counted = reps.count;
+	film->unlike /= (float)(film->pictures - begins);
 	film->done = true;
 }
 
@@ -592,6 +609,32 @@ static void print_joints(void)
 	}
 }
 
+// How the repetitions came out. One more or less is how a round ends that the film cuts off.
+static void print_reps(void)
+{
+	uint32_t right = 0;
+	uint32_t all = 0;
+	app_log("repetitions counted, and those the player did; how unlike the coach's poses theirs were, m, on average and at most");
+	for (uint32_t i = 0; i < FILMS; i++) {
+		const Film *const film = &films[i];
+		const MoveId id = (MoveId)(i + 1);
+		if (!film->done)
+			continue;
+		if (!move_get(id)->reps) {
+			app_log("%-14s held     | %.2f %.2f", move_key(id), (double)film->unlike, (double)film->most_unlike);
+			continue;
+		}
+		const bool good = fabsf((float)film->counted - film->did) <= 1.05f;
+		right += good;
+		all++;
+		app_log("%-14s %2u of %4.1f | %.2f %.2f%s", move_key(id), (unsigned)film->counted, (double)film->did, (double)film->unlike,
+			(double)film->most_unlike, good ? "" : "  <- wrong");
+	}
+	char what[120];
+	(void)put(what, sizeof what, "body: the repetitions of %u of %u exercises are counted right", (unsigned)right, (unsigned)all);
+	app_check(what, right == all);
+}
+
 // The totals, and what they are held to.
 static void conclude(bool ended_well, double seconds)
 {
@@ -685,6 +728,7 @@ int main(int argc, char **argv)
 	const double seconds = (microseconds(CLOCK_MONOTONIC) - before) / 1e6;
 	print_films();
 	print_joints();
+	print_reps();
 	conclude(ended_well, seconds);
 	app_log_checks();
 	uint32_t passed;

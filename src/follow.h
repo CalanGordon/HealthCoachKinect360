@@ -53,15 +53,26 @@ typedef struct {
 	uint32_t count;
 } Points;
 
-// A pose of the coach's as its own chest sees the arms and the hips, and its hips the legs, on a person of 1.75 m: from the
-// left hip to the right one; how high the hips, the chest and the head are; and to each joint of a limb from the chest or
-// the hips, and from the joint it hangs from.
+// A pose as the body itself has it, wherever it stands and whichever way it faces, in metres on a person of 1.75 m, so that
+// one person's can be held against another's. The heights of the hips, the chest and the head; how the chest leans, and how
+// the hips; the hips' line and the head as the chest sees them; and the joints of the arms from the chest, elbows then
+// hands, and of the legs from the hips, knees then ankles.
+enum {
+	POSTURE_HIGH,
+	POSTURE_CHEST,
+	POSTURE_HIPS,
+	POSTURE_TWIST,
+	POSTURE_HEAD,
+	POSTURE_ARMS,
+	POSTURE_LEGS = POSTURE_ARMS + 4,
+	POSTURE_PARTS = POSTURE_LEGS + 4,
+};
+
 typedef struct {
-	Vec hips;
-	Vec high;
-	Vec at[JOINTS];
+	Vec part[POSTURE_PARTS];
+	// The joints of the limbs from the one each hangs from.
 	Vec hung[JOINTS];
-} Shown;
+} Posture;
 
 typedef struct {
 	// What the coach gets, its shaking taken out.
@@ -75,9 +86,9 @@ typedef struct {
 	uint32_t pictures;
 	uint32_t lost;
 	// The poses the coach shows, the one of them that the player's is like, if any, and how far aside a shin may stand.
-	Shown shown[SHOWN_MAX];
+	Posture shown[SHOWN_MAX];
 	uint32_t shown_count;
-	const Shown *like;
+	const Posture *like;
 	float aside;
 	// How badly the figure fits this player as a rule: whoever wears a coat never fits well.
 	float usual;
@@ -99,6 +110,10 @@ bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tri
 void follow_skeleton(const Body *body, Skeleton *skeleton);
 // The joints of a skeleton, in the order above.
 void follow_joints(const Skeleton *skeleton, Vec joint[JOINTS]);
+// What a posture is made of its joints; `size` is Body's. And the joint that says how well a part of it is seen, or JOINTS
+// for the trunk's, which always are.
+void posture_of(const Vec joint[JOINTS], float size, Posture *posture);
+uint32_t posture_joint(uint32_t part);
 const char *follow_joint_name(uint32_t joint);
 
 #endif

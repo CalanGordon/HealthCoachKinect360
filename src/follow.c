@@ -328,10 +328,33 @@ static bool hangs(uint32_t joint)
 	return (joint >= JOINT_ELBOW && joint < JOINT_HIP) || joint >= JOINT_KNEE;
 }
 
-// How high above the floor the hips, the chest and the head are.
-static Vec high_of(const Vec joint[JOINTS])
+uint32_t posture_joint(uint32_t part)
 {
-	return vec(joint[JOINT_HIPS].y, joint[JOINT_CHEST].y, joint[JOINT_HEAD].y);
+	return part < POSTURE_ARMS ? JOINTS : part < POSTURE_LEGS ? JOINT_ELBOW + part - POSTURE_ARMS : JOINT_KNEE + part - POSTURE_LEGS;
+}
+
+void posture_of(const Vec joint[JOINTS], float size, Posture *posture)
+{
+	// A way of 1 counts as so many metres, about as far as it moves what is at its end.
+	const float lean = 0.25f;
+	const float per = 1.0f / size;
+	const Basis chest = chest_of(joint);
+	const Basis hips = hips_of(joint);
+	Vec *const part = posture->part;
+	part[POSTURE_HIGH] = vec_scale(vec(joint[JOINT_HIPS].y, joint[JOINT_CHEST].y, joint[JOINT_HEAD].y), per);
+	part[POSTURE_CHEST] = vec_scale(vec(chest.right.y, chest.up.y, chest.forward.y), lean);
+	part[POSTURE_HIPS] = vec_scale(vec(hips.right.y, hips.up.y, hips.forward.y), lean);
+	part[POSTURE_TWIST] = vec_scale(as_seen_by(&chest, vec_sub(joint[JOINT_HIP + 1], joint[JOINT_HIP])), per);
+	part[POSTURE_HEAD] = vec_scale(as_seen_by(&chest, vec_sub(joint[JOINT_HEAD], joint[JOINT_CHEST])), per);
+	for (uint32_t i = POSTURE_ARMS; i < POSTURE_PARTS; i++) {
+		const bool arm = i < POSTURE_LEGS;
+		const Vec way = vec_sub(joint[posture_joint(i)], joint[arm ? JOINT_CHEST : JOINT_HIPS]);
+		part[i] = vec_scale(as_seen_by(arm ? &chest : &hips, way), per);
+	}
+	for (uint32_t i = JOINT_ELBOW; i < JOINTS; i++) {
+		if (hangs(i))
+			posture->hung[i] = vec_scale(as_seen_by(i < JOINT_HIP ? &chest : &hips, vec_sub(joint[i], joint[i - 2])), per);
+	}
 }
 
 // Takes down the coach's poses as their own chests and hips see them.
@@ -341,19 +364,10 @@ static void look_at_coach(Follower *follower, const Skeleton *tries, uint32_t co
 	follower->shown_count = count < SHOWN_MAX ? count : SHOWN_MAX;
 	float aside = 0.0f;
 	for (uint32_t i = 0; i < follower->shown_count; i++) {
-		Shown *const shown = &follower->shown[i];
 		Vec joint[JOINTS];
 		follow_joints(&tries[i], joint);
-		const Basis chest = chest_of(joint);
+		posture_of(joint, 1.0f, &follower->shown[i]);
 		const Basis hips = hips_of(joint);
-		shown->hips = as_seen_by(&chest, vec_sub(joint[JOINT_HIP + 1], joint[JOINT_HIP]));
-		shown->high = high_of(joint);
-		for (uint32_t k = JOINT_ELBOW; k < JOINTS; k++) {
-			const bool arm = k < JOINT_HIP;
-			shown->at[k] = as_seen_by(arm ? &chest : &hips, vec_sub(joint[k], joint[arm ? JOINT_CHEST : JOINT_HIPS]));
-			if (hangs(k))
-				shown->hung[k] = as_seen_by(arm ? &chest : &hips, vec_sub(joint[k], joint[k - 2]));
-		}
 		for (uint32_t side = LEFT; side <= RIGHT; side++) {
 			Vec across;
 			aside = fmaxf(aside, fabsf(shin_aside(joint, side, hips.right, &across)));
@@ -366,20 +380,19 @@ static void look_at_coach(Follower *follower, const Skeleton *tries, uint32_t co
 // seen.
 static void find_like(Follower *follower, const Vec joint[JOINTS])
 {
-	const Basis chest = chest_of(joint);
-	const Basis hips = hips_of(joint);
+	Posture ours;
+	posture_of(joint, follower->body.size, &ours);
 	float least = LIKE_MOST * LIKE_MOST;
 	follower->like = NULL;
 	for (uint32_t i = 0; i < follower->shown_count; i++) {
-		const Vec higher = vec_sub(vec_scale(high_of(joint), 1.0f / follower->body.size), follower->shown[i].high);
+		const Vec *const theirs = follower->shown[i].part;
+		const Vec higher = vec_sub(ours.part[POSTURE_HIGH], theirs[POSTURE_HIGH]);
 		float sum = vec_dot(higher, higher);
 		uint32_t seen = 3;
-		for (uint32_t k = JOINT_ELBOW; k < JOINT_TOE; k++) {
-			if (!hangs(k) || follower->held[k] < 3.0f)
+		for (uint32_t k = POSTURE_ARMS; k < POSTURE_PARTS; k++) {
+			if (follower->held[posture_joint(k)] < 3.0f)
 				continue;
-			const bool arm = k < JOINT_HIP;
-			const Vec at = as_seen_by(arm ? &chest : &hips, vec_sub(joint[k], joint[arm ? JOINT_CHEST : JOINT_HIPS]));
-			const Vec off = vec_sub(vec_scale(at, 1.0f / follower->body.size), follower->shown[i].at[k]);
+			const Vec off = vec_sub(ours.part[k], theirs[k]);
 			sum += vec_dot(off, off);
 			seen++;
 		}
@@ -394,11 +407,11 @@ static void find_like(Follower *follower, const Vec joint[JOINTS])
 // straight on from its thigh or straight back. A little a round, so that whatever is seen is stronger.
 static void relax(const Follower *follower, const Pull pulls[JOINTS], Vec joint[JOINTS])
 {
-	const Shown *const like = follower->like;
+	const Posture *const like = follower->like;
 	const Basis chest = chest_of(joint);
 	const Vec spine = vec_unit(vec_sub(joint[JOINT_CHEST], joint[JOINT_HIPS]), vec(0.0f, 1.0f, 0.0f));
 	const Vec line = vec_sub(joint[JOINT_HIP + 1], joint[JOINT_HIP]);
-	const Vec way = vec_square(like ? out_of(&chest, like->hips) : chest.right, spine, line);
+	const Vec way = vec_square(like ? out_of(&chest, like->part[POSTURE_TWIST]) : chest.right, spine, line);
 	const Vec off = vec_scale(vec_sub(vec_scale(way, vec_length(line)), line), 0.5f * HIPS_RELAX);
 	joint[JOINT_HIP + 1] = vec_add(joint[JOINT_HIP + 1], off);
 	joint[JOINT_HIP] = vec_sub(joint[JOINT_HIP], off);
@@ -960,7 +973,7 @@ static bool better_limb(const Follower *follower, const Outline *outline, const 
 		} else if (i < kind->way_count + reaches) {
 			reach(kind, side, size, end, bends[i - kind->way_count], other);
 		} else {
-			const Shown *const shown = &follower->shown[i - kind->way_count - reaches];
+			const Posture *const shown = &follower->shown[i - kind->way_count - reaches];
 			const Vec bent = vec_along(root, out_of(&body, shown->hung[kind->middle + side]), size);
 			other[kind->middle + side] = bent;
 			other[kind->end + side] = vec_along(bent, out_of(&body, shown->hung[kind->end + side]), size);

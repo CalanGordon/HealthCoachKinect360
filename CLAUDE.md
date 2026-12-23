@@ -121,7 +121,8 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
     screen), `figure.c` and `moves.c` (how it is built and the 35 exercises), `plan.c` (the workouts), `session.c` (one under
     way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound).
   - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
-  - `outline.c` finds the floor, the room and the player in a small depth picture, and `follow.c` the player's joints.
+  - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, and `reps.c`
+    counts by those how often they have done an exercise.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
     small ones are the parts of the console's side that can be tested without it.
 - **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `pad_console.c`, `link.c`,
