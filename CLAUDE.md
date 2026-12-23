@@ -100,7 +100,6 @@ Commit first; only commits ship.
 | `mac/log.sh [ip]` | prints `default.log` from the console |
 | `mac/pull.sh [ip]` | fetches the log and the Kinect probe's `dump\` folder into `local/`, which git ignores |
 | `mac/await-run.sh [--no-deploy] [ip]` | waits for the console, runs `deploy.sh`, waits for the user's run to end, runs `pull.sh` |
-| `mac/ppcdis.awk` | a PowerPC disassembler in awk, for reading the fetched system code (its header says how) |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 
@@ -118,6 +117,9 @@ system software about the sensor. What is known, with sources, is in the session
 - **Those copies are Microsoft's code. Never commit them, push them, paste them into an issue or a build, or send
   them to any service.** Only what is learned from them goes into the code, as a comment saying it was read from
   this console's kernel or XAM, with the version.
+- **Disassembling those copies is not to be resumed.** It was begun on 2026-12-23 and a safety check stopped the
+  assistant in it. How frames are asked for has to come from public sources (libfreenect, Xenia, xcn) or from the
+  user. What the probe's own log showed is in the shared notes, section 10.
 - Microsoft's SDK and its Kinect library and data files stay off limits, as everywhere else here.
 - A call whose arguments aren't known yet is not guessed at on the console: a wrong one freezes it. The probe
   marks each call on disk before making it (`probe_skip.txt` beside the `.xex`) and leaves out, on the next run, a
