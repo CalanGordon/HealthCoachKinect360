@@ -1,0 +1,167 @@
+// What the kernel's own camera driver for the Kinect takes: one call, PsCamDeviceRequest, with a block of memory whose
+// first word says what is asked. Games' Kinect library uses it for every picture it gets. No xsdk call in here.
+//
+// The blocks' shapes were worked out by the people who taught Xenia to answer them, each from games of their own, and
+// agree with one another where they overlap (read 2026-12-23):
+//   github.com/davicarlos/kixenia         src/xenia/kernel/xboxkrnl/xboxkrnl_pscam.cc
+//   github.com/orbz22/xenia-edge-kinect   docs/nui.md, "Frame transport", and src/xenia/kernel/xam/nui_camera_request.h
+//   github.com/JacoMur05/kinect_DanceCentral   src/xenia/kernel/xboxkrnl/xboxkrnl_pscam.cc
+// Addresses are 32-bit words, as on the console, so that GitHub's machine can check the shapes too.
+
+#ifndef APP_PSCAM_H
+#define APP_PSCAM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+	// Its number among xboxkrnl.exe's exports.
+	PSCAM_ORDINAL = 0x30D,
+
+	// What a block's first word asks for. START, STOP and READ are finished later, by a call of the block's routine;
+	// the rest are answered by the time the call returns.
+	PSCAM_STATE = 0,
+	PSCAM_STOP = 2,
+	PSCAM_READ = 5,
+	PSCAM_VERSION = 13,
+	PSCAM_REGISTRATION = 14,
+	PSCAM_DEPTH_TABLE = 24,
+	PSCAM_TIMING = 25,
+	PSCAM_START = 27,
+	PSCAM_PACKED = 33,
+
+	// What STATE answers: nothing there, not there yet, sending pictures, or there and to be started.
+	PSCAM_ABSENT = 0,
+	PSCAM_WAITING = 1,
+	PSCAM_STREAMING = 2,
+	PSCAM_READY = 4,
+
+	// What START takes: 640 x 480 colour as the sensor sees it, a byte a place, or two bytes a place of YUV at half as
+	// many pictures a second. Depth comes with either.
+	PSCAM_COLOUR_BAYER = 1,
+	PSCAM_COLOUR_YUV = 3,
+
+	// Which picture a READ is for.
+	PSCAM_COLOUR = 2,
+	PSCAM_DEPTH = 4,
+
+	// The room a depth READ gives, whether the picture comes packed or not, and what its pictures hold.
+	PSCAM_DEPTH_ROOM = 0x96000,
+	PSCAM_DEPTH_PACKED_BYTES = 0x67200,
+	PSCAM_BAYER_BYTES = 0x4B000,
+	PSCAM_YUV_BYTES = 0x96000,
+
+	PSCAM_TABLE_ENTRIES = 0x2000,
+};
+
+// The begin of every block that is finished later.
+typedef struct {
+	uint32_t code;
+	uint32_t unused[3];
+	// The caller's own.
+	uint32_t context;
+	// Called as (block, status, bytes) once a request that answered STATUS_PENDING is finished.
+	uint32_t routine;
+} PscamHeader;
+_Static_assert(sizeof(PscamHeader) == 0x18, "the driver's shape");
+
+typedef struct {
+	uint32_t code;
+	uint32_t state;
+	// The driver writes no further than the state; room in case it does.
+	uint32_t spare[6];
+} PscamState;
+
+typedef struct {
+	PscamHeader header;
+	uint32_t unused;
+	uint32_t colour;
+} PscamStart;
+_Static_assert(sizeof(PscamStart) == 0x20, "the driver's shape");
+
+typedef struct {
+	PscamHeader header;
+	uint32_t spare[2];
+} PscamStop;
+
+typedef struct {
+	PscamHeader header;
+	uint32_t unused;
+	// 1 leaves depth pictures as the sensor sends them, 11 bits a place; 0 has the driver spread them to 16.
+	uint32_t packed;
+} PscamPacked;
+_Static_assert(sizeof(PscamPacked) == 0x20, "the driver's shape");
+
+// What the driver says of a picture.
+typedef struct {
+	uint32_t number;
+	uint32_t unused;
+	// Milliseconds, as two words so that nothing here wants a doubleword's place.
+	uint32_t time_high;
+	uint32_t time_low;
+} PscamPicture;
+_Static_assert(sizeof(PscamPicture) == 0x10, "the driver's shape");
+
+typedef struct {
+	PscamHeader header;
+	uint32_t stream;
+	// Physically contiguous memory.
+	uint32_t buffer;
+	uint32_t bytes;
+	uint32_t unused;
+	// A PscamPicture.
+	uint32_t picture;
+	uint8_t settings;
+	uint8_t padding[3];
+} PscamRead;
+_Static_assert(sizeof(PscamRead) == 0x30, "the driver's shape");
+
+// How many millimetres each raw depth stands for.
+typedef struct {
+	uint32_t code;
+	uint32_t mode;
+	// Big-endian 16-bit numbers, PSCAM_TABLE_ENTRIES of them.
+	uint32_t table;
+	uint32_t entries;
+} PscamDepthTable;
+_Static_assert(sizeof(PscamDepthTable) == 0x10, "the driver's shape");
+
+typedef struct {
+	uint32_t code;
+	uint8_t major;
+	uint8_t minor;
+	uint8_t rest[18];
+} PscamVersion;
+_Static_assert(sizeof(PscamVersion) == 0x18, "the driver's shape");
+
+// Microseconds from one picture to the next, among others.
+typedef struct {
+	uint32_t code;
+	uint32_t depth_period;
+	uint32_t unused_1[4];
+	uint32_t colour_period;
+	uint32_t unused_2[2];
+	uint32_t sync;
+	uint32_t unused_3[5];
+} PscamTiming;
+_Static_assert(sizeof(PscamTiming) == 0x3C, "the driver's shape");
+
+// How the two cameras lie to each other, for colouring what the depth camera sees.
+typedef struct {
+	uint32_t code;
+	uint32_t unused_1;
+	uint32_t words[29];
+	uint8_t unused_2[0x100C];
+	double distance;
+	double pixel_size;
+	uint16_t width;
+	uint16_t shift;
+	uint32_t unused_3;
+	double offset;
+	double apart;
+} PscamRegistration;
+_Static_assert(offsetof(PscamRegistration, distance) == 0x1088, "the driver's shape");
+_Static_assert(offsetof(PscamRegistration, offset) == 0x10A0, "the driver's shape");
+_Static_assert(sizeof(PscamRegistration) == 0x10B0, "the driver's shape");
+
+#endif

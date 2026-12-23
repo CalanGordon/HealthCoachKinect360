@@ -16,7 +16,10 @@ endif()
 
 add_executable(app
 	src/app_log.c
+	src/camera.c
 	src/coach.c
+	src/colour.c
+	src/depth.c
 	src/draw.c
 	src/draw_console.c
 	src/figure.c

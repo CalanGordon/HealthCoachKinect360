@@ -1,0 +1,54 @@
+// The Kinect's depth pictures: 640 by 480 places, for each a raw number of 11 bits that stands for how far away what is
+// there is, or DEPTH_RAW_NONE where the sensor can't tell. They come packed, eleven bytes for every eight places, the
+// first place in the highest bits. The app works on every fourth place of every fourth row, in millimetres.
+// No xsdk call in it.
+
+#ifndef APP_DEPTH_H
+#define APP_DEPTH_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum {
+	DEPTH_WIDTH = 640,
+	DEPTH_HEIGHT = 480,
+	DEPTH_BITS = 11,
+	DEPTH_ROW_BYTES = DEPTH_WIDTH * DEPTH_BITS / 8,
+	DEPTH_BYTES = DEPTH_ROW_BYTES * DEPTH_HEIGHT,
+	DEPTH_RAW_NONE = 2047,
+	DEPTH_RAWS = 2048,
+	DEPTH_STEP = 4,
+	DEPTH_COLUMNS = DEPTH_WIDTH / DEPTH_STEP,
+	DEPTH_ROWS = DEPTH_HEIGHT / DEPTH_STEP,
+	// How near and far the sensor's numbers are of use, millimetres.
+	DEPTH_NEAREST = 500,
+	DEPTH_FARTHEST = 6000,
+};
+
+// How far away each raw number is, millimetres, 0 for one that says nothing.
+typedef struct {
+	uint16_t mm[DEPTH_RAWS];
+} DepthTable;
+
+// What is known of a sensor that hasn't said: the curve that Stéphane Magnenat fitted for OpenKinect.
+void depth_table_usual(DepthTable *table);
+// Whether a table is a sensor's: it says something for most raw numbers, and never nearer for a higher one.
+bool depth_table_sound(const DepthTable *table);
+
+// The raw numbers of one row.
+void depth_row(const uint8_t *packed, uint32_t row, uint16_t raw[DEPTH_WIDTH]);
+// The picture at a quarter of its width and height, millimetres: at each place the middle one of the sixteen there that
+// say anything, or 0 where fewer than `least` of them do. Returns how many places say something.
+uint32_t depth_shrink(const uint8_t *packed, const DepthTable *table, uint32_t least,
+	uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS]);
+
+// A distance as a colour to look at, 0xRRGGBB: warm where it is near, blue where it is far, black where nothing is said.
+uint32_t depth_rgb(uint32_t mm);
+
+// Where a place of the small picture is in the room as the sensor sees it, metres: x to its left, which is to the right
+// of someone facing it, y up and z away from it.
+void depth_place(float column, float row, float mm, float *x, float *y, float *z);
+// And the other way round: false if it is behind the sensor.
+bool depth_seen(float x, float y, float z, float *column, float *row);
+
+#endif

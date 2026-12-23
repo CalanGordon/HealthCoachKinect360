@@ -76,6 +76,22 @@ PY
 )" "BM True 1280 720 00ff00 0000ff ff0000"
 signed -o half.bmp "$url/screen?step=2"
 check "half the picture" "$(python3 -c 'import struct; b = open("half.bmp", "rb").read(); print(len(b), *struct.unpack("<ii", b[18:26]))')" "691254 640 360"
+signed -o depth.bmp "$url/camera?what=depth"
+signed -o colour.bmp "$url/camera?what=colour"
+check "what the Kinect sees" "$(python3 - <<'PY'
+import struct
+for name in "depth.bmp", "colour.bmp":
+    b = open(name, "rb").read()
+    w, h = struct.unpack("<ii", b[18:26])
+    row = (w * 3 + 3) // 4 * 4
+    at = lambda x, y: b[54 + (h - 1 - y) * row + x * 3:][:3]
+    left, right = at(0, 0), at(w - 1, h - 1)
+    print(w, h, len(b) == 54 + row * h, left.hex() if name == "colour.bmp" else left[2] > left[0], right.hex(), end=" ")
+PY
+)" "640 480 True True 000000 320 240 True 0000ff 0000ff "
+check "depth as it was sent" "$(signed "$url/camera?what=depth-raw" | wc -c | tr -d ' ')" 422400
+check "the camera sees no such thing" "$(code "$url/camera?what=x")" 400
+check "the camera in the state" "$(python3 -c 'import json; print(json.load(open("state.json"))["camera"]["step"])')" depth
 holds "files" "$(signed "$url/files")" "default.log"
 check "no key among the files" "$(signed "$url/files" | grep -c 'link.key' || true)" 0
 check "a file" "$(signed "$url/file?name=default.log")" "$(cat default.log)"

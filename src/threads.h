@@ -10,8 +10,9 @@
 typedef enum {
 	THREAD_DRAWING = 0,
 	THREAD_WATCH = 1,
+	THREAD_SENSOR = 1,
 	THREAD_LINK = 2,
-	THREAD_SENSOR = 3,
+	THREAD_CAMERA = 3,
 	THREAD_SOUND = 5,
 } AppThread;
 

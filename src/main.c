@@ -13,6 +13,7 @@
 #include <time.h>
 
 #include "app_log.h"
+#include "camera.h"
 #include "clock.h"
 #include "coach.h"
 #include "draw_console.h"
@@ -97,6 +98,14 @@ static volatile uint32_t state_wanted;
 
 static bool link_command(const char *name, const char *value)
 {
+	if (strcmp(name, "camera") == 0) {
+		CameraStep step;
+		if (!camera_step_named(value, &step))
+			return false;
+		app_log("app: the camera up to %s, over the link", value);
+		camera_go(step);
+		return true;
+	}
 	if (!coach_knows(name))
 		return false;
 	pthread_mutex_lock(&lock);
@@ -444,6 +453,7 @@ int main(void)
 	if (!open_display())
 		return 1;
 	sensor_start();
+	camera_open();
 	sound_start();
 	input.when = wall_clock();
 	log_clock();
@@ -459,6 +469,7 @@ int main(void)
 	pad_quiet();
 	sound_stop();
 	link_stop();
+	camera_close();
 	sensor_stop();
 	xsdk_present_close();
 	draw_close();

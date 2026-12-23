@@ -7,6 +7,8 @@
 #   wait [seconds]      waits until the app answers (3600 s unless you say)
 #   log [-f] [lines]    its log, or the log's last lines; -f follows it, through restarts too
 #   shot [file.png]     a picture of the screen, into local/shots/ unless you name a file
+#   see depth|colour [file.png]
+#                       what the Kinect sees, into local/seen/; depth-raw, colour-raw: as the sensor sent it
 #   press a,down,lb+rb [hold ms] [gap ms]
 #                       presses buttons in turn: a b x y up down left right start back lb rb
 #   set <name> <n>      changes a setting for this run: speed, tilt_hz
@@ -14,6 +16,8 @@
 #                         screen home|detail|pulse|progress|settings|kinect
 #                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
 #                         practice on, practice off (in between, nothing it does is kept)
+#                         camera off|state|start|table|packed|version|registration|timing|depth|colour
+#                                       asks the Kinect's camera for everything up to that
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still
 #   exit                ends the app, back to Aurora
@@ -25,7 +29,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,27s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,31s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift
@@ -133,6 +137,27 @@ shot)
 	mkdir -p "$ROOT/local/shots"
 	out=${1:-$ROOT/local/shots/$(date +%H%M%S).png}
 	sips -s format png "$TMP/screen.bmp" --out "$out" >/dev/null || die "sips couldn't turn the picture into a .png"
+	say "$out"
+	;;
+see)
+	what=${1:-depth}
+	case "$what" in
+	depth | colour) got=$TMP/seen.bmp end=png ;;
+	depth-raw | colour-raw) got=$TMP/seen.raw end=raw ;;
+	*) die "see depth, colour, depth-raw or colour-raw" ;;
+	esac
+	link_curl "/camera?what=$what" --max-time 30 -o "$got" 2>/dev/null || {
+		cp "$got" "$TMP/answer" 2>/dev/null || true
+		failed
+	}
+	# In local/, which git ignores: they are pictures of someone's home.
+	mkdir -p "$ROOT/local/seen"
+	out=${2:-$ROOT/local/seen/$what-$(date +%H%M%S).$end}
+	if [ "$end" = png ]; then
+		sips -s format png "$got" --out "$out" >/dev/null || die "sips couldn't turn the picture into a .png"
+	else
+		cp "$got" "$out"
+	fi
 	say "$out"
 	;;
 press)

@@ -9,7 +9,9 @@
 #include <time.h>
 
 #include "../src/app_log.h"
+#include "../src/camera.h"
 #include "../src/clock.h"
+#include "../src/colour.h"
 #include "../src/files.h"
 #include "../src/guard_watch.h"
 #include "../src/link.h"
@@ -82,6 +84,37 @@ void sensor_read(SensorState *state)
 size_t sensor_trace(char *text, size_t bytes, uint32_t since_ms)
 {
 	return put(text, bytes, "ms,x,y,z,us\n%u,1,800,90,250\n", (unsigned)since_ms + 1);
+}
+
+size_t camera_describe(char *text, size_t bytes)
+{
+	return put(text, bytes, "\"known\":true,\"step\":\"depth\"");
+}
+
+// Every place of the left half the same raw number, and of the right half none; the colour picture red alone.
+bool camera_look(CameraLook what, uint32_t timeout_ms, const uint8_t **with, uint32_t *bytes, DepthTable *table)
+{
+	(void)timeout_ms;
+	static uint8_t seen[DEPTH_BYTES];
+	memset(seen, 0, sizeof seen);
+	depth_table_usual(table);
+	*with = seen;
+	*bytes = what == CAMERA_LOOK_DEPTH ? DEPTH_BYTES : COLOUR_BYTES;
+	if (what == CAMERA_LOOK_COLOUR) {
+		for (uint32_t i = 0; i < COLOUR_BYTES; i++)
+			seen[i] = i / COLOUR_WIDTH % 2 == 0 && i % 2 == 1 ? 255 : 0;
+		return true;
+	}
+	for (uint32_t bit = 0; bit < DEPTH_BYTES * 8; bit++) {
+		const uint32_t raw = bit / DEPTH_BITS % DEPTH_WIDTH < DEPTH_WIDTH / 2 ? 840 : DEPTH_RAW_NONE;
+		if (raw >> (DEPTH_BITS - 1 - bit % DEPTH_BITS) & 1)
+			seen[bit / 8] |= (uint8_t)(0x80 >> bit % 8);
+	}
+	return true;
+}
+
+void camera_look_done(void)
+{
 }
 
 // Red on the left and blue on the right, the top row all green; each word blue, green, red, alpha from its top byte.

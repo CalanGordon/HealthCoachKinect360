@@ -1,0 +1,151 @@
+// Tests the reading of the Kinect's pictures, src/depth.c and src/colour.c, on GitHub's machine, with pictures packed
+// here the way the sensor packs them. That src/pscam.h compiles here is a test too: it holds the driver's shapes.
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../src/app_log.h"
+#include "../src/colour.h"
+#include "../src/depth.h"
+#include "../src/pscam.h"
+
+static uint16_t raw_picture[DEPTH_HEIGHT][DEPTH_WIDTH];
+static uint8_t packed[DEPTH_BYTES];
+static uint16_t small[DEPTH_ROWS * DEPTH_COLUMNS];
+static DepthTable table;
+
+// Bit by bit, the first place's highest bit first.
+static void pack(void)
+{
+	memset(packed, 0, sizeof packed);
+	uint32_t bit = 0;
+	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
+		for (uint32_t x = 0; x < DEPTH_WIDTH; x++) {
+			for (int32_t i = DEPTH_BITS - 1; i >= 0; i--, bit++) {
+				if (raw_picture[y][x] >> i & 1)
+					packed[bit / 8] |= (uint8_t)(0x80 >> bit % 8);
+			}
+		}
+	}
+}
+
+static void test_packing(void)
+{
+	app_check("depth: a picture is of the size the driver gives", DEPTH_BYTES == PSCAM_DEPTH_PACKED_BYTES);
+	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
+		for (uint32_t x = 0; x < DEPTH_WIDTH; x++)
+			raw_picture[y][x] = (uint16_t)((y * 7919 + x * 104729 + (x ^ y)) & 0x7FF);
+	}
+	pack();
+	bool same = true;
+	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
+		uint16_t row[DEPTH_WIDTH];
+		depth_row(packed, y, row);
+		same = same && memcmp(row, raw_picture[y], sizeof row) == 0;
+	}
+	app_check("depth: what was packed comes out again, every place of every row", same);
+}
+
+static void test_table(void)
+{
+	depth_table_usual(&table);
+	app_check("depth: the usual table is one", depth_table_sound(&table));
+	// Tables of others' measurements: raw 700 is a little under 90 cm, 800 about 1.2 m, 1000 about 3.7 m.
+	app_check("depth: it says what is known of the sensor", abs(table.mm[700] - 890) < 40 && abs(table.mm[800] - 1195) < 40 &&
+		table.mm[1000] > 3000 && table.mm[1000] < 4300);
+	DepthTable wrong = table;
+	wrong.mm[750] = 5000;
+	app_check("depth: one that goes back and forth isn't", !depth_table_sound(&wrong));
+	memset(&wrong, 0, sizeof wrong);
+	app_check("depth: nor is an empty one", !depth_table_sound(&wrong));
+	for (uint32_t i = 0; i < DEPTH_RAWS; i++)
+		wrong.mm[i] = (uint16_t)i;
+	app_check("depth: nor one never filled in", !depth_table_sound(&wrong));
+}
+
+static void test_shrinking(void)
+{
+	// A wall 3 m off with a box 1.5 m off in front of it, a raw number of nothing here and there, and a corner of it.
+	uint32_t wall = 0;
+	uint32_t box = 0;
+	for (uint32_t raw = 0; raw < DEPTH_RAWS; raw++) {
+		wall = table.mm[raw] && table.mm[raw] <= 3000 ? raw : wall;
+		box = table.mm[raw] && table.mm[raw] <= 1500 ? raw : box;
+	}
+	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
+		for (uint32_t x = 0; x < DEPTH_WIDTH; x++) {
+			const bool in_box = x >= 200 && x < 400 && y >= 100 && y < 300;
+			raw_picture[y][x] = (uint16_t)(in_box ? box : wall);
+			if ((x * 31 + y * 17) % 7 == 0 || (x < 40 && y < 40))
+				raw_picture[y][x] = DEPTH_RAW_NONE;
+		}
+	}
+	pack();
+	const uint32_t said = depth_shrink(packed, &table, 6, small);
+	bool right = true;
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+			const bool in_box = column >= 50 && column < 100 && row >= 25 && row < 75;
+			const bool nothing = column < 10 && row < 10;
+			const uint32_t mm = nothing ? 0 : table.mm[in_box ? box : wall];
+			right = right && small[row * DEPTH_COLUMNS + column] == mm;
+		}
+	}
+	app_check("depth: made small, a box stands before its wall, edges and all", right);
+	app_check("depth: and only the corner says nothing", said == DEPTH_ROWS * DEPTH_COLUMNS - 100);
+}
+
+static void test_places(void)
+{
+	float x;
+	float y;
+	float z;
+	// The lens takes in some 58 degrees across: 2 m off, a little over a metre to each side.
+	depth_place(0.0f, 0.0f, 2000.0f, &x, &y, &z);
+	app_check("depth: the first place is up and to the right of someone facing the sensor",
+		x > 1.0f && x < 1.2f && y > 0.75f && y < 0.9f && fabsf(z - 2.0f) < 1e-4f);
+	bool same = true;
+	for (float at = 3.0f; at < 110.0f; at += 13.0f) {
+		float column;
+		float row;
+		depth_place(at, at * 0.7f, 900.0f + at * 20.0f, &x, &y, &z);
+		same = same && depth_seen(x, y, z, &column, &row) && fabsf(column - at) < 1e-2f && fabsf(row - at * 0.7f) < 1e-2f;
+	}
+	app_check("depth: a place in the room is seen where it came from", same);
+	float column;
+	float row;
+	app_check("depth: what is behind the sensor isn't seen", !depth_seen(0.0f, 0.0f, -1.0f, &column, &row));
+	app_check("depth: nothing is black, and near is lighter than far",
+		depth_rgb(0) == 0 && (depth_rgb(700) >> 8 & 0xFF) > (depth_rgb(3500) >> 8 & 0xFF) && depth_rgb(60000) == 0x182250);
+}
+
+static void test_colour(void)
+{
+	static uint8_t picture[COLOUR_BYTES];
+	for (uint32_t y = 0; y < COLOUR_HEIGHT; y++) {
+		for (uint32_t x = 0; x < COLOUR_WIDTH; x++)
+			picture[y * COLOUR_WIDTH + x] = y % 2 == 0 ? (x % 2 == 0 ? 100 : 200) : x % 2 == 0 ? 30 : 110;
+	}
+	uint8_t red[COLOUR_COLUMNS];
+	uint8_t green[COLOUR_COLUMNS];
+	uint8_t blue[COLOUR_COLUMNS];
+	colour_row(picture, COLOUR_ROWS - 1, red, green, blue);
+	app_check("colour: a square of four makes a pixel", COLOUR_BYTES == PSCAM_BAYER_BYTES && red[0] == 200 && green[0] == 105 &&
+		blue[0] == 30 && red[COLOUR_COLUMNS - 1] == 200 && green[COLOUR_COLUMNS - 1] == 105 && blue[COLOUR_COLUMNS - 1] == 30);
+}
+
+int main(void)
+{
+	test_packing();
+	test_table();
+	test_shrinking();
+	test_places();
+	test_colour();
+	app_log_checks();
+	uint32_t passed;
+	uint32_t failed;
+	app_check_counts(&passed, &failed);
+	return failed == 0 ? 0 : 1;
+}

@@ -29,8 +29,12 @@ host_test() {
 }
 link_test() {
 	cc $flags -Itests/host -pthread -o "$work/link_host" tests/link_host.c src/app_log.c src/files.c src/guard.c \
-		src/link.c src/link_proto.c src/put.c src/sha256.c src/tune.c src/update.c &&
+		src/link.c src/link_proto.c src/put.c src/sha256.c src/tune.c src/update.c src/colour.c src/depth.c -lm &&
 		tests/link_test.sh "$work/link_host"
+}
+depth_test() {
+	cc $flags -o "$work/depth_test" tests/depth_test.c src/app_log.c src/colour.c src/depth.c -lm &&
+		"$work/depth_test"
 }
 coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $font -lm &&
@@ -47,7 +51,7 @@ preview() {
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test coach_test play_test synth_test preview"
+jobs="host_test link_test depth_test coach_test play_test synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

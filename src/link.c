@@ -17,7 +17,10 @@
 #include <unistd.h>
 
 #include "app_log.h"
+#include "camera.h"
 #include "clock.h"
+#include "colour.h"
+#include "depth.h"
 #include "files.h"
 #include "guard_watch.h"
 #include "link_proto.h"
@@ -46,6 +49,7 @@ enum {
 	STATE_BYTES = 8 * 1024,
 	TRACE_BYTES = 256 * 1024,
 	SHOT_WAIT_MS = 4000,
+	CAMERA_WAIT_MS = 1500,
 	BMP_HEADER_BYTES = 54,
 	PRESSES_MAX = 32,
 	REFUSALS_LOGGED = 10,
@@ -252,6 +256,10 @@ static void serve_state(Call *call)
 		used = put_more(state_text, sizeof state_text, used, "%s\"%s\":%u", i ? "," : "", tune_name((Tune)i),
 			(unsigned)tune((Tune)i));
 	used = put_more(state_text, sizeof state_text, used, "}");
+	used = put_more(state_text, sizeof state_text, used, ",\"camera\":{");
+	if (used < sizeof state_text)
+		used += camera_describe(state_text + used, sizeof state_text - used);
+	used = put_more(state_text, sizeof state_text, used, "}");
 	if (hook.state && used < sizeof state_text)
 		used += hook.state(state_text + used, sizeof state_text - used);
 	used = put_more(state_text, sizeof state_text, used, "}\n");
@@ -327,7 +335,7 @@ static void serve_one_file(Call *call)
 		serve_file(call, name, 0, 0);
 }
 
-// GET /screen -------------------------------------------------------------------------------------------------------
+// Pictures ----------------------------------------------------------------------------------------------------------
 
 static void put_le32(uint8_t *at, uint32_t value)
 {
@@ -337,18 +345,12 @@ static void put_le32(uint8_t *at, uint32_t value)
 	at[3] = (uint8_t)(value >> 24);
 }
 
-// The picture as a .bmp of 24 bits a pixel, every `step`-th pixel of every `step`-th row.
-static void serve_screen(Call *call)
+// Row y of a picture, blue, green and red for each of its pixels.
+typedef void (*FillRow)(const void *from, uint32_t y, uint32_t width, uint8_t *bgr);
+
+// A picture as a .bmp of 24 bits a pixel.
+static void answer_picture(int fd, uint32_t width, uint32_t height, FillRow fill, const void *from)
 {
-	uint32_t step = 1;
-	(void)link_query_number(&call->request, "step", 1, 4, &step);
-	Shot shot;
-	if (!shot_take(&shot, SHOT_WAIT_MS)) {
-		answer_text(call->fd, 503, "no frame came: is the drawing thread standing? See /state");
-		return;
-	}
-	const uint32_t width = shot.width / step;
-	const uint32_t height = shot.height / step;
 	const uint32_t row_bytes = (width * 3 + 3) & ~3u;
 	const uint32_t bytes = BMP_HEADER_BYTES + row_bytes * height;
 	uint8_t header[BMP_HEADER_BYTES] = { 'B', 'M' };
@@ -360,26 +362,109 @@ static void serve_screen(Call *call)
 	header[26] = 1;
 	header[28] = 24;
 	put_le32(header + 34, row_bytes * height);
-	bool good = answer_head(call->fd, 200, "image/bmp", bytes, "") && send_all(call->fd, header, sizeof header);
+	bool good = answer_head(fd, 200, "image/bmp", bytes, "") && send_all(fd, header, sizeof header);
 	const uint32_t rows_at_once = sizeof work / row_bytes;
 	uint32_t filled = 0;
 	for (uint32_t y = 0; good && y < height; y++) {
-		// A .bmp's rows go from the bottom up.
-		const uint32_t *const row = shot.pixels + (size_t)(height - 1 - y) * step * shot.width;
-		uint8_t *at = work + (size_t)filled * row_bytes;
+		uint8_t *const at = work + (size_t)filled * row_bytes;
 		memset(at + row_bytes - 4, 0, 4);
-		for (uint32_t x = 0; x < width; x++) {
-			const uint32_t pixel = row[x * step];
-			*at++ = (uint8_t)(pixel >> 24);
-			*at++ = (uint8_t)(pixel >> 16);
-			*at++ = (uint8_t)(pixel >> 8);
-		}
+		// A .bmp's rows go from the bottom up.
+		fill(from, height - 1 - y, width, at);
 		if (++filled == rows_at_once || y == height - 1) {
-			good = send_all(call->fd, work, (size_t)filled * row_bytes);
+			good = send_all(fd, work, (size_t)filled * row_bytes);
 			filled = 0;
 		}
 	}
+}
+
+typedef struct {
+	Shot shot;
+	uint32_t step;
+} ScreenPicture;
+
+static void fill_screen(const void *from, uint32_t y, uint32_t width, uint8_t *bgr)
+{
+	const ScreenPicture *const screen = from;
+	const uint32_t *const row = screen->shot.pixels + (size_t)y * screen->step * screen->shot.width;
+	for (uint32_t x = 0; x < width; x++) {
+		const uint32_t pixel = row[x * screen->step];
+		*bgr++ = (uint8_t)(pixel >> 24);
+		*bgr++ = (uint8_t)(pixel >> 16);
+		*bgr++ = (uint8_t)(pixel >> 8);
+	}
+}
+
+// Every `step`-th pixel of every `step`-th row of the television's picture.
+static void serve_screen(Call *call)
+{
+	ScreenPicture screen = { .step = 1 };
+	(void)link_query_number(&call->request, "step", 1, 4, &screen.step);
+	if (!shot_take(&screen.shot, SHOT_WAIT_MS)) {
+		answer_text(call->fd, 503, "no frame came: is the drawing thread standing? See /state");
+		return;
+	}
+	answer_picture(call->fd, screen.shot.width / screen.step, screen.shot.height / screen.step, fill_screen, &screen);
 	shot_done();
+}
+
+typedef struct {
+	const uint8_t *bytes;
+	DepthTable table;
+} DepthPicture;
+
+static void fill_depth(const void *from, uint32_t y, uint32_t width, uint8_t *bgr)
+{
+	const DepthPicture *const picture = from;
+	uint16_t raw[DEPTH_WIDTH];
+	depth_row(picture->bytes, y, raw);
+	for (uint32_t x = 0; x < width; x++) {
+		const uint32_t rgb = depth_rgb(picture->table.mm[raw[x]]);
+		*bgr++ = (uint8_t)rgb;
+		*bgr++ = (uint8_t)(rgb >> 8);
+		*bgr++ = (uint8_t)(rgb >> 16);
+	}
+}
+
+static void fill_colour(const void *from, uint32_t y, uint32_t width, uint8_t *bgr)
+{
+	uint8_t red[COLOUR_COLUMNS];
+	uint8_t green[COLOUR_COLUMNS];
+	uint8_t blue[COLOUR_COLUMNS];
+	colour_row(from, y, red, green, blue);
+	for (uint32_t x = 0; x < width; x++) {
+		*bgr++ = blue[x];
+		*bgr++ = green[x];
+		*bgr++ = red[x];
+	}
+}
+
+// What the Kinect's cameras see: depth in colours, near ones warm; colour; or either as the sensor sent it.
+static void serve_camera(Call *call)
+{
+	char what[16];
+	if (!link_query(&call->request, "what", what, sizeof what))
+		what[0] = 0;
+	const bool colour = strcmp(what, "colour") == 0 || strcmp(what, "colour-raw") == 0;
+	const bool raw = strcmp(what, "depth-raw") == 0 || strcmp(what, "colour-raw") == 0;
+	if (!colour && !raw && strcmp(what, "depth") != 0) {
+		answer_text(call->fd, 400, "what=depth, colour, depth-raw or colour-raw");
+		return;
+	}
+	static DepthPicture picture;
+	uint32_t bytes = 0;
+	if (!camera_look(colour ? CAMERA_LOOK_COLOUR : CAMERA_LOOK_DEPTH, CAMERA_WAIT_MS, &picture.bytes, &bytes, &picture.table)) {
+		answer_text(call->fd, 503, "no picture came from the camera; see /state");
+		return;
+	}
+	if (raw)
+		(void)answer(call->fd, 200, "application/octet-stream", picture.bytes, bytes);
+	else if (bytes != (colour ? COLOUR_BYTES : DEPTH_BYTES))
+		answer_text(call->fd, 503, "a picture came that isn't of the size this knows");
+	else if (colour)
+		answer_picture(call->fd, COLOUR_COLUMNS, COLOUR_ROWS, fill_colour, picture.bytes);
+	else
+		answer_picture(call->fd, DEPTH_WIDTH, DEPTH_HEIGHT, fill_depth, &picture);
+	camera_look_done();
 }
 
 static void serve_trace(Call *call)
@@ -537,6 +622,7 @@ static const char HELP[] =
 	"GET  /log[?from=<byte>|tail=<n>]  its log; X-Next says where it ended\n"
 	"GET  /screen[?step=2]             the picture, as a .bmp\n"
 	"GET  /files, /file?name=<name>    the files beside the app\n"
+	"GET  /camera?what=depth|colour     what the Kinect sees, as a .bmp; depth-raw, colour-raw: as sent\n"
 	"GET  /trace[?since=<ms>]          the Kinect's accelerometer, as CSV\n"
 	"POST /press?buttons=a,down,lb+rb  presses buttons in turn; &hold=<ms>&gap=<ms>\n"
 	"POST /set?speed=<n>&tilt_hz=<n>   changes a setting for this run\n"
@@ -586,6 +672,7 @@ static const Route routes[] = {
 	{ "GET", "/screen", serve_screen },
 	{ "GET", "/files", serve_files },
 	{ "GET", "/file", serve_one_file },
+	{ "GET", "/camera", serve_camera },
 	{ "GET", "/trace", serve_trace },
 	{ "POST", "/press", serve_press },
 	{ "POST", "/set", serve_set },
