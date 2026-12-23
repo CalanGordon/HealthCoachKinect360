@@ -90,14 +90,28 @@ static const char *greeting(uint32_t minute)
 	return hour < 4 ? "Still up?" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
+// How far a note is in, 0 to 1.
+static float note_share(const Coach *coach)
+{
+	if (coach->note_left <= 0.0)
+		return 0.0f;
+	return fminf(ui_ease((float)((3.5 - coach->note_left) / 0.25)), ui_ease((float)(coach->note_left / 0.4)));
+}
+
+// A few words at the lower right, which a note takes the place of while it shows. Returns their width.
+static float draw_footer(const Coach *coach, DrawList *list, uint32_t argb, const char *text)
+{
+	return draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, argb_fade(argb, 1.0f - note_share(coach)), text);
+}
+
 static void draw_kinect_chip(const Coach *coach, DrawList *list)
 {
 	const CoachKinect *const kinect = &coach->input.kinect;
 	const char *const text = !kinect->known ? "Looking for the Kinect" : !kinect->plugged ? "Kinect not plugged in"
 		: kinect->ready ? "Kinect ready" : "Kinect warming up";
-	const float width = draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, UI_DIM, text);
+	const float width = draw_footer(coach, list, UI_DIM, text);
 	ui_kinect(list, UI_RIGHT - width - 34.0f, UI_HINTS_Y - 10.0f, 42.0f,
-		kinect->plugged && kinect->ready ? UI_GOOD : UI_DIM);
+		argb_fade(kinect->plugged && kinect->ready ? UI_GOOD : UI_DIM, 1.0f - note_share(coach)));
 }
 
 static void draw_list_of_workouts(const Coach *coach, DrawList *list)
@@ -165,8 +179,8 @@ static void draw_home(const Coach *coach, DrawList *list)
 		draw_panel(list, 390.0f, 250.0f, 500.0f, 200.0f, 26.0f, UI_PANEL, UI_PANEL);
 		(void)draw_text(list, FONT_HEAD, 640.0f, 320.0f, DRAW_CENTRE, UI_TEXT, "Back to Aurora?");
 		(void)draw_text(list, FONT_BODY, 640.0f, 366.0f, DRAW_CENTRE, UI_SOFT, "Everything you did is kept.");
-		(void)ui_pill(list, 498.0f, 416.0f, 0xFF5FB84A, 0xFFFFFFFF, "A  Leave");
-		(void)ui_pill(list, 676.0f, 416.0f, 0xFFD9483F, 0xFFFFFFFF, "B  Stay");
+		static const UiHint answers[] = { { UI_A, "Leave" }, { UI_B, "Stay" } };
+		ui_hints_middle(list, 640.0f, 418.0f, answers, sizeof answers / sizeof answers[0]);
 	}
 }
 
@@ -215,7 +229,7 @@ static void draw_detail(const Coach *coach, DrawList *list)
 	(void)draw_text(list, FONT_SMALL, 900.0f, 610.0f, DRAW_CENTRE, UI_SOFT, move->cue);
 	static const UiHint hints[] = { { UI_A, "Start" }, { UI_ACROSS, "Level" }, { UI_UPRIGHT, "Moves" }, { UI_B, "Back" } };
 	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
-	(void)draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, UI_DIM, "Stop if anything hurts. Unsure? Ask your doctor first.");
+	(void)draw_footer(coach, list, UI_DIM, "Stop if anything hurts. Unsure? Ask your doctor first.");
 }
 
 // The workout ---------------------------------------------------------------------------------------------------------
@@ -345,8 +359,8 @@ static void draw_player(const Coach *coach, DrawList *list)
 	static const UiHint hints[] = { { UI_A, "Pause" }, { UI_ACROSS, "Back or skip" } };
 	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
 	put_clock(text, sizeof text, session_all_left(session));
-	const float width = draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, UI_SOFT, "to go");
-	(void)draw_text(list, FONT_BODY, UI_RIGHT - width - 8.0f, UI_HINTS_Y, DRAW_RIGHT, UI_TEXT, text);
+	const float width = draw_footer(coach, list, UI_SOFT, "to go");
+	(void)draw_text(list, FONT_BODY, UI_RIGHT - width - 8.0f, UI_HINTS_Y, DRAW_RIGHT, argb_fade(UI_TEXT, 1.0f - note_share(coach)), text);
 	if (coach->menu_open)
 		draw_menu(coach, list);
 }
@@ -496,7 +510,7 @@ static void draw_pulse(const Coach *coach, DrawList *list)
 	draw_pulse_history(coach, list);
 	static const UiHint hints[] = { { UI_A, "Every beat" }, { UI_X, "Start over" }, { UI_B, "Back" } };
 	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
-	(void)draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, UI_DIM, "Your own count, not a medical reading.");
+	(void)draw_footer(coach, list, UI_DIM, "Your own count, not a medical reading.");
 }
 
 // Progress ------------------------------------------------------------------------------------------------------------
@@ -583,7 +597,7 @@ static void draw_progress(const Coach *coach, DrawList *list)
 	const Pulse *const pulse = store_resting_pulse(store);
 	if (pulse) {
 		(void)put(text, sizeof text, "Last pulse at rest: %u", (unsigned)pulse->bpm);
-		(void)draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, UI_SOFT, text);
+		(void)draw_footer(coach, list, UI_SOFT, text);
 	}
 }
 
@@ -645,7 +659,7 @@ static void draw_kinect(const Coach *coach, DrawList *list)
 	const float unit = (high - 70.0f) / most;
 	const float line = floor_y - kinect->threshold * unit;
 	draw_rect(list, left + 24.0f, roundf(line), wide - 48.0f, 2.0f, argb_fade(UI_REST, 0.55f), argb_fade(UI_REST, 0.55f));
-	(void)draw_text(list, FONT_SMALL, left + wide - 24.0f, line - 10.0f, DRAW_RIGHT, UI_REST, "counts as a landing");
+	(void)draw_text(list, FONT_SMALL, left + wide - 24.0f, floor_y + 25.0f, DRAW_RIGHT, UI_REST, "Above the line: a landing");
 	const uint32_t shown = kinect->stray_count < 180 ? kinect->stray_count : 180;
 	const float pitch = (wide - 48.0f) / 180.0f;
 	for (uint32_t i = 0; i < shown; i++) {
@@ -676,15 +690,15 @@ static void draw_kinect(const Coach *coach, DrawList *list)
 
 static void draw_note(const Coach *coach, DrawList *list)
 {
-	if (coach->note_left <= 0.0)
+	const float share = note_share(coach);
+	if (share <= 0.0f)
 		return;
-	const float in = ui_ease((float)((3.5 - coach->note_left) / 0.25));
-	const float share = fminf(in, ui_ease((float)(coach->note_left / 0.4)));
 	const float width = font_width(FONT_BODY, coach->note) + 60.0f;
+	const float middle = UI_HINTS_Y - 6.0f;
 	list->alpha = share;
-	list->dy = (1.0f - share) * -20.0f;
-	draw_panel(list, 640.0f - width / 2.0f, 30.0f, width, 54.0f, 27.0f, UI_GOOD, argb_light(UI_GOOD, 0.90f));
-	(void)draw_text(list, FONT_BODY, 640.0f, 57.0f + font_cap(FONT_BODY) / 2.0f, DRAW_CENTRE, UI_INK, coach->note);
+	list->dy = (1.0f - share) * -16.0f;
+	draw_panel(list, UI_RIGHT - width, middle - 27.0f, width, 54.0f, 27.0f, UI_GOOD, argb_light(UI_GOOD, 0.90f));
+	(void)draw_text(list, FONT_BODY, UI_RIGHT - 30.0f, middle + font_cap(FONT_BODY) / 2.0f, DRAW_RIGHT, UI_INK, coach->note);
 	list->alpha = 1.0f;
 	list->dy = 0.0f;
 }

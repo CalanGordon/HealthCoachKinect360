@@ -233,8 +233,8 @@ int level_after(int level, Feel feel, bool whole)
 {
 	if (feel == FEEL_EASY && whole)
 		level++;
-	else if (feel == FEEL_HARD || (feel == FEEL_NONE && !whole))
-		level -= feel == FEEL_HARD;
+	else if (feel == FEEL_HARD)
+		level--;
 	return level < LEVEL_LOWEST ? LEVEL_LOWEST : level > LEVEL_HIGHEST ? LEVEL_HIGHEST : level;
 }
 
@@ -307,7 +307,9 @@ void advice_for(const Store *store, When now, Advice *advice)
 		advice->workout = pick;
 		if (longest > 60)
 			(void)put(advice->why, sizeof advice->why, "You haven't tried this one yet. Today's a good day.");
+		else if (longest > 1)
+			(void)put(advice->why, sizeof advice->why, "You last did this %d days ago.", (int)longest);
 		else
-			(void)put(advice->why, sizeof advice->why, "It's been %d days since your last one.", (int)longest);
+			(void)put(advice->why, sizeof advice->why, "You did well yesterday. Again?");
 	}
 }

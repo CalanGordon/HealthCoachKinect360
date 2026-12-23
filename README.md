@@ -1,171 +1,93 @@
-# x360-app-template
+# Health Coach for Xbox 360
 
-A template for Xbox 360 homebrew apps built with [xSDK](https://github.com/xenosworks/xsdk), an open-source SDK that
-builds `.xex` titles for the retail kernel. No Microsoft XDK and no leaked SDK material, here or in xSDK.
+A home workout coach for a modified Xbox 360 with a Kinect, built with
+[xSDK](https://github.com/xenosworks/xsdk), an open-source SDK that builds `.xex` titles for the retail kernel. No
+Microsoft XDK and no leaked SDK material, here or in xSDK.
 
-It is set up for a Mac that has nothing installed on it:
+- **Eight workouts,** from a two-minute break to a full body session, with a figure that shows each of 35 exercises, a
+  timer to follow from across the room, music and sounds made as they play, and the controller's motors at each change.
+- **It adapts.** Say how a workout felt and the next one is a little longer or shorter. Each day it suggests one, by
+  what you did lately, the time of day and what has waited longest.
+- **Pulse:** press A with every beat, and it counts.
+- **Progress:** a calendar, streaks and your last workouts, kept in `coach.txt` beside the app. Nothing is sent
+  anywhere.
+- **The Kinect, as far as an unsigned app can use it.** Its cameras and body tracking only work with Microsoft's own
+  library, which this doesn't use, so the coach can't see you. It reads whether the sensor is there and its
+  accelerometer, which can feel you land from a jump if your floor passes the shake on (Settings, Kinect check).
+- **A live link** for its owner's Mac: read the state and the log, take a picture of the screen, press buttons, and send a
+  new build that starts by itself (below).
 
-- **GitHub builds.** The xSDK toolchain, `libxsdk.a` and the app are compiled by GitHub Actions on `ubuntu-latest`,
-  free for public repositories. The toolchain is built once and kept as a release; every later build, in this
-  repository and in every app made from it, downloads it.
-- **The Mac edits, pushes, watches and deploys,** with what macOS ships: git, curl, sh, osascript and the Keychain. One
-  command, `mac/ship.sh`, pushes your commits, follows the build, copies the new `default.xex` to the console over FTP
-  and sends a notification.
+It isn't medical advice. Stop if anything hurts, and ask a doctor first if you are unsure.
 
-The app in `src/` is a hello world: a 1280x720 screen reading "Hello from xSDK" with the console's IP address under
-it, which goes back to Aurora on B or Back.
+## Playing it
+
+The build is on the release [latest](../../releases/tag/latest): put `default.xex` in a folder of its own on a console that
+runs unsigned code, such as `Hdd1:\Apps\HealthCoachKinect360\`, and start it from Aurora.
+
+| Button | |
+|---|---|
+| A | open, start, pause |
+| B | back; on the first screen, leave |
+| Up, down | choose; on a workout's page, look through its exercises |
+| Left, right | the level; while working out, start the exercise again or skip it |
+| X, Y, Start | progress, pulse, settings |
+
+## The live link
+
+Off unless you set it up. Once, with Aurora on the console's screen:
+
+```
+mac/live.sh setup
+```
+
+That makes a random key, keeps it in your Mac's Keychain and puts a copy, `link.key`, beside the app over FTP. From the
+app's next start it listens on port 8360 of your home network, and only answers requests signed with that key. Then,
+from the Mac:
+
+| Command | |
+|---|---|
+| `mac/live.sh state` | which screen, how far into a workout, frames a second, memory, the Kinect |
+| `mac/live.sh log -f` | the log as it grows |
+| `mac/live.sh shot` | a picture of the television's screen, into `local/shots/` |
+| `mac/live.sh press down,a` | presses buttons |
+| `mac/live.sh do start core` | the coach's own commands: `open`, `start`, `step`, `skip`, `pause`, `screen` |
+| `mac/live.sh relaunch` | starts the app again |
+| `mac/ship.sh` | pushes, waits for the build and sends it over the link: the app swaps itself for the new one |
+
+It can't read or write the console's memory, reaches no file outside the app's own folder, and refuses addresses outside a
+home network. Requests are signed, not encrypted: someone on your network could read them, but not make their own. To turn
+it off, delete `link.key` from the app's folder.
+
+If the app freezes or crashes, a guard inside it starts it again within seconds, where it was. If a new build stops before
+it has run for 20 seconds, the one before it comes back.
+
+## How it is built
+
+GitHub builds, and the Mac only edits, pushes, watches and deploys, with what macOS ships:
 
 ```
   Mac                         GitHub Actions (ubuntu-latest)                Xbox 360
   edit, git commit
-  mac/ship.sh ── git push ──▶ build.yml: fetch toolchain release,
+  mac/ship.sh ── git push ──▶ build.yml: tests, pictures of every screen,
        │                      cmake + xSDK ──▶ release "latest": default.xex
        │◀── watch the run ───────────┘
-       └── curl: download default.xex ── FTP ─────────────────────────────▶ Hdd1:\Apps\<repo>\default.xex
+       └── download default.xex ── live link, or FTP under Aurora ────────▶ Hdd1:\Apps\<repo>\default.xex
 ```
 
-## What you need
+Everything but the console's own parts is plain C that GitHub's machine tests too: it plays the coach through, checks each
+exercise's figure for feet through the floor, listens to the music by numbers, and draws every screen into a picture, which
+`mac/previews.sh` fetches into `local/previews/`.
 
-- A Mac. git comes with Xcode or its Command Line Tools: if `git --version` asks you to accept Xcode's licence, run
-  `sudo xcodebuild -license` once; if it offers to install the Command Line Tools, let it.
-- An Xbox 360 that runs unsigned code (RGH, JTAG or a softmod) with the Aurora dashboard, its FTP server on, on the
-  same network as the Mac.
-- A GitHub account.
-
-## One-time setup
-
-### 1. GitHub token
-
-git on the Mac needs a token to push, and the scripts use the same one to follow builds. Make a fine-grained one that
-can reach only this repository:
-
-1. On GitHub: your picture, **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**,
-   **Generate new token** (or open <https://github.com/settings/personal-access-tokens/new>).
-2. **Token name:** something like `x360 on my Mac`. **Expiration:** your choice; when it runs out, make a new one and
-   repeat step 5.
-3. **Repository access:** **Only select repositories**, and pick this repository. When you later make an app from the
-   template, come back to this token, **Edit**, and add the new repository: the token itself doesn't change.
-4. **Permissions**, **Repository permissions**, set three to **Read and write**:
-   - **Contents**, to push commits;
-   - **Workflows**, to push changes under `.github/workflows/`;
-   - **Actions**, to follow builds, read their logs and start the Toolchain workflow.
-
-   (**Metadata: Read-only** is added by itself.) Then **Generate token** and copy it.
-5. Push once from Terminal. At git's prompts give your GitHub user name, then **paste the token as the password**:
-
-   ```
-   git push -u origin main
-   ```
-
-   macOS's git keeps it in your login Keychain (`git config credential.helper` says `osxkeychain`), so it asks only
-   this once. The scripts read it from there with `git credential fill`, and never print it. Don't put the token in a
-   file, a chat or a command line.
-
-To replace a token later: `printf 'protocol=https\nhost=github.com\n\n' | git credential-osxkeychain erase`, then
-push again and paste the new one.
-
-### 2. The console's address and FTP password
-
-```
-cp mac/.env.example mac/.env
-```
-
-Put the console's address in `mac/.env` as `XBOX_IP=...`; Aurora shows it on its home screen. git ignores that file.
-Give the console a fixed address in your router if you can, so it stays right.
-
-The scripts log in to Aurora's FTP server as `xboxftp` with Aurora's default password. If you have changed the
-password, which is worth doing, store it in the Keychain once:
-
-```
-mac/setup-keychain.sh
-```
-
-### 3. Build the toolchain, once
-
-On GitHub: **Actions**, **Toolchain**, **Run workflow**. Or from the Mac, which also follows it and notifies you:
-
-```
-mac/toolchain.sh
-```
-
-It takes about an hour and publishes the release `toolchain-<xsdk short sha>`. Until it exists, builds fail with a
-message saying so. It needs running again only when `.xsdk-version` changes.
-
-### 4. Make it a template
-
-On GitHub: **Settings**, **General**, tick **Template repository**. Keep the repository public: apps made from it
-download its toolchain release.
-
-### 5. Aurora
-
-- **FTP server on:** Aurora's settings, under its network or FTP section.
-- **Scan path:** add `Hdd1:\Apps` to Aurora's content scan paths, with a depth of at least 2, and scan. Apps the
-  scripts deploy then show up in Aurora's library. Until you do, launch them from Aurora's file browser.
-
-## The daily loop
-
-1. Edit `src/`, and commit.
-2. Ship it:
-
-   ```
-   mac/ship.sh
-   ```
-
-   It pushes, prints the build's steps as they run, and on success copies `default.xex` to
-   `Hdd1:\Apps\<repository name>\` on the console. A notification says how it ended. A failed build's log, up to its
-   first error, is printed in the terminal.
-3. On the console, launch the app from Aurora. Leave it with B or Back.
-4. Read what it logged:
-
-   ```
-   mac/log.sh
-   ```
-
-   The app writes `default.log` beside `default.xex`: its `PASS:` and `FAIL:` lines, each call that failed with its
-   status, and `exit: status 0` as the last line of a clean end.
-
-Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed.
-
-| Script | What it does |
-|---|---|
-| `mac/ship.sh [--rebuild] [--no-deploy] [ip]` | push, then follow the build and deploy; `--rebuild` builds the same commit again |
-| `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follow the build of the commit you are on, then deploy |
-| `mac/deploy.sh [ip]` | copy the latest build to the console |
-| `mac/log.sh [ip]` | print the app's log from the console |
-| `mac/toolchain.sh [--force]` | start and follow the Toolchain workflow |
-| `mac/setup-keychain.sh` | store the console's FTP password in the Keychain |
-
-Each prints its own help with `--help`.
-
-## Starting a new app
-
-1. On this repository's page: **Use this template**, **Create a new repository**. Its name becomes the app's folder on
-   the console, so keep it to 42 characters of letters, digits, `-`, `_` and `.`. GitHub builds it straight away, with
-   the template's toolchain: no toolchain run is needed.
-2. Add the new repository to your token: the token's page, **Edit**, **Repository access**.
-3. Clone it, and give it the console's address:
-
-   ```
-   git clone https://github.com/<you>/<app>.git && cd <app> && cp mac/.env.example mac/.env
-   ```
-
-4. `mac/deploy.sh` puts the first build on the console; from then on it's the daily loop.
-5. Make it yours: the text and the drawing in `src/main.c`; sources in `CMakeLists.txt`; and, for an app that keeps
-   saves or wants its own name on the dashboard, a title ID and a name in `xsdk_add_xex` there.
-
-`CLAUDE.md` tells an AI assistant working in the app how all of this fits together, and the rules to keep.
-
-## Moving to a newer xSDK
-
-`.xsdk-version` holds the xsdk commit everything is built against. To move: put the new commit's full SHA in it in
-this template repository, push, run the Toolchain workflow, then push or re-run the build. Apps made from the template
-follow by changing their own `.xsdk-version` to match.
+`CLAUDE.md` tells how the parts fit together. The repository is made from
+[x360-app-template](https://github.com/CalanGordon/x360-app-template), whose README has the one-time setup: a GitHub token
+in the Keychain, the console's address in `mac/.env`, and Aurora's FTP password (`mac/setup-keychain.sh`).
 
 ## Licences
 
-The app's start, `src/main.c`, is based on xSDK's `samples/template`, under the MIT licence
-(`LICENSES/xsdk-MIT.txt`). Every build links `libxsdk.a`, which carries code from libxenon and Xenia under the 3-clause
-BSD licence; the build publishes their notices as `NOTICES.txt` beside `default.xex`, and they should go with the
-`.xex` wherever you share it. The toolchain release's notes say where its GPL sources are.
+`src/main.c` began as xSDK's `samples/template`, under the MIT licence (`LICENSES/xsdk-MIT.txt`), and `third_party/xsdk`
+holds two of xSDK's shader pairs. Every build links `libxsdk.a`, which carries code from libxenon and Xenia under the
+3-clause BSD licence. The lettering is Poppins by Indian Type Foundry, under the SIL Open Font License 1.1, fetched as the
+app is built. Their notices are in `NOTICES.txt` beside `default.xex` on the release, and should go with it wherever you
+share it.
 
-Not affiliated with or endorsed by Microsoft. Xbox and Xbox 360 are trademarks of Microsoft.
+Not affiliated with or endorsed by Microsoft. Xbox, Xbox 360 and Kinect are trademarks of Microsoft.

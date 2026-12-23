@@ -238,10 +238,10 @@ static void skaters(float t, int side, Pose *pose)
 		const float s = sign(i);
 		// 1 while it carries, 0 while it trails.
 		const float on = 0.5f + 0.5f * s * across;
-		const Vec carries = vec(s * 0.36f, 0.085f, 0.02f);
-		const Vec trails = vec(-s * 0.52f, 0.20f, -0.34f);
-		const Vec at = vec_mix(trails, carries, on);
-		pose->leg[i] = (Limb){ .planted = true, .a = vec(at.x, at.y + 0.10f * air, at.z), .b = vec(s * 0.15f, -0.1f, 1.0f) };
+		// In the air each foot is on its own side; only as the other lands does it swing across behind.
+		const float x = s * (-0.44f + 1.58f * on - 0.78f * on * on);
+		pose->leg[i] = (Limb){ .planted = true, .a = vec(x, 0.085f + 0.115f * (1.0f - on) + 0.10f * air, 0.02f - 0.36f * (1.0f - on)),
+			.b = vec(s * 0.15f, -0.1f, 1.0f) };
 		pose->foot[i].pitch = 0.85f * (1.0f - on) + 0.2f * air;
 		// The arm of the trailing leg reaches across in front.
 		const Vec back = vec(0.62f, -0.60f, -0.55f);
@@ -754,7 +754,7 @@ static const Entry entries[MOVES] = {
 
 	[MOVE_SQUAT] = { "squat", { "Squats", "Sit back as if onto a chair, then stand up",
 		"Weight in your heels, chest up", KIND_STRENGTH, 3.0f, 1, false, false, false, 52.0f, 1.0f, squat } },
-	[MOVE_LUNGE] = { "lunge", { "Reverse lunges", "Step back, lower your knee, come up, swap",
+	[MOVE_LUNGE] = { "lunge", { "Reverse lunges", "Step back, lower your knee, then swap",
 		"Keep your front knee over your foot", KIND_STRENGTH, 5.2f, 2, false, false, false, 66.0f, 1.0f, lunge } },
 	[MOVE_PUSH_UP] = { "push-up", { "Push-ups", "Lower your chest to the floor and push up",
 		"One straight line from head to heels", KIND_STRENGTH, 2.8f, 1, false, false, true, 72.0f, 1.06f, push_up } },

@@ -139,7 +139,7 @@ void synth_play(Synth *synth, Sound sound)
 {
 	switch (sound) {
 	case SOUND_MOVE:
-		blip(synth, 81, 0.0f, 0.10f, 0.005f);
+		blip(synth, 81, 0.0f, 0.17f, 0.005f);
 		break;
 	case SOUND_PICK:
 		blip(synth, 76, 0.0f, 0.18f, 0.02f);

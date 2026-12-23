@@ -41,14 +41,26 @@ static float draw_button(DrawList *list, float x, float y, UiButton button)
 	return r * 2.0f;
 }
 
-float ui_hints(DrawList *list, const UiHint *hints, uint32_t count)
+static float draw_hints(DrawList *list, float x, float y, const UiHint *hints, uint32_t count)
 {
-	float x = UI_LEFT;
 	for (uint32_t i = 0; i < count; i++) {
-		x += draw_button(list, x, UI_HINTS_Y - font_cap(FONT_SMALL) / 2.0f, hints[i].button) + 10.0f;
-		x += draw_text(list, FONT_SMALL, x, UI_HINTS_Y, DRAW_LEFT, UI_SOFT, hints[i].label) + 30.0f;
+		x += draw_button(list, x, y - font_cap(FONT_SMALL) / 2.0f, hints[i].button) + 10.0f;
+		x += draw_text(list, FONT_SMALL, x, y, DRAW_LEFT, UI_SOFT, hints[i].label) + 30.0f;
 	}
 	return x;
+}
+
+float ui_hints(DrawList *list, const UiHint *hints, uint32_t count)
+{
+	return draw_hints(list, UI_LEFT, UI_HINTS_Y, hints, count);
+}
+
+void ui_hints_middle(DrawList *list, float x, float y, const UiHint *hints, uint32_t count)
+{
+	float width = -30.0f;
+	for (uint32_t i = 0; i < count; i++)
+		width += 70.0f + font_width(FONT_SMALL, hints[i].label);
+	(void)draw_hints(list, roundf(x - width / 2.0f), y, hints, count);
 }
 
 float ui_pill(DrawList *list, float x, float y, uint32_t ground, uint32_t ink, const char *text)
@@ -90,6 +102,9 @@ void ui_heart(DrawList *list, float x, float y, float size, uint32_t argb)
 	const DrawDisc right[2] = { { x + size * 0.235f, y - size * 0.16f, r }, tip };
 	draw_hull(list, left, 2, argb, 0.0f);
 	draw_hull(list, right, 2, argb, 0.0f);
+	// Over the hulls' corners, which show at this size.
+	draw_disc(list, left[0].x, left[0].y, r, argb);
+	draw_disc(list, right[0].x, right[0].y, r, argb);
 	const float gap[4][2] = { { x, y - size * 0.20f }, { x + size * 0.20f, y + size * 0.05f }, { x, y + size * 0.40f },
 		{ x - size * 0.20f, y + size * 0.05f } };
 	draw_shape(list, gap, 4, argb);

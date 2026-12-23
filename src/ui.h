@@ -37,6 +37,8 @@ typedef struct {
 void ui_background(DrawList *list, uint32_t accent, float x, float y);
 // What the buttons do, along the bottom; returns where they end.
 float ui_hints(DrawList *list, const UiHint *hints, uint32_t count);
+// The same with their middle at x, on the line y.
+void ui_hints_middle(DrawList *list, float x, float y, const UiHint *hints, uint32_t count);
 // A word on a coloured ground, its left end at x, its baseline at y; returns its width.
 float ui_pill(DrawList *list, float x, float y, uint32_t ground, uint32_t ink, const char *text);
 // One line in the largest face, from the title's down, that is no wider than `width`.

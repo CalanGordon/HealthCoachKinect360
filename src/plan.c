@@ -33,7 +33,7 @@ static const Entry entries[WORKOUTS] = {
 			{ MOVE_CALF_RAISE, 30, true, MOVE_NONE }, { MOVE_FOLD, 40, false, MOVE_NONE },
 			{ MOVE_CHEST, 36, false, MOVE_NONE } }, 0, 0, 0, 1 },
 	[WORKOUT_FULL_BODY] = { "full-body", { "Full body", "Legs, chest and middle, twice round",
-		"Six strength moves, two rounds, with a warm-up before and a stretch after. If you only do one workout, do this one.",
+		"Six strength moves, two rounds, with a warm-up before and a stretch after. If you only do one, do this.",
 		0xFFFF7D6B, 3 },
 		{ { MOVE_MARCH, 40, false, MOVE_NONE }, { MOVE_ARM_CIRCLES, 24, false, MOVE_NONE },
 			{ MOVE_SQUAT, 35, true, MOVE_NONE }, { MOVE_PUSH_UP, 30, true, MOVE_KNEE_PUSH_UP },

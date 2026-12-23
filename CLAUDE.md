@@ -1,9 +1,9 @@
-# An Xbox 360 homebrew app, built with xSDK
+# Health Coach, an Xbox 360 homebrew app built with xSDK
 
-This repository is, or was made from, `x360-app-template`: an app for a modified Xbox 360, written in C against
-[xSDK](https://github.com/xenosworks/xsdk), an open-source SDK that builds `.xex` titles for the retail kernel. Nothing
-here uses Microsoft's XDK or leaked SDK material, and nothing may: facts about the kernel, the GPU or the `.xex` come
-from xsdk's docs, Xenia or libxenon.
+A home workout coach for a modified Xbox 360 with a Kinect, written in C against
+[xSDK](https://github.com/xenosworks/xsdk), an open-source SDK that builds `.xex` titles for the retail kernel. The
+repository was made from `x360-app-template`. Nothing here uses Microsoft's XDK or leaked SDK material, and nothing may:
+facts about the kernel, the GPU or the `.xex` come from xsdk's docs, Xenia or libxenon.
 
 ## The split (the most important rule)
 
@@ -30,10 +30,14 @@ from xsdk's docs, Xenia or libxenon.
 2. `.github/workflows/toolchain.yml` (run by hand) builds xsdk's GCC 15.3, binutils and newlib for `powerpc-xsdk-elf`
    and `libxsdk.a` at that commit, about an hour, and publishes them as the release `toolchain-<xsdk short sha>`. It
    follows xsdk's `docs/GETTING_STARTED.md`, sections 1, 2, 3, 5 and 8.
-3. `.github/workflows/build.yml` (every push, or by hand) downloads that release from `CalanGordon/x360-app-template`,
-   so copies of the template reuse it and never build a toolchain; unpacks it at `/opt/xsdk`; builds the app with CMake
-   (`CMakeLists.txt`, `-DCMAKE_TOOLCHAIN_FILE=/opt/xsdk/xsdk/cmake/xsdk.cmake`, `xsdk_add_xex(app)`); and publishes
-   `default.xex` on the rolling release `latest`, with `build.txt` (the commit and the SHA-256) and `NOTICES.txt`.
+3. `.github/workflows/build.yml` (every push, or by hand) first runs `tests/run.sh`: it makes the lettering
+   (`tools/font.c`), tests everything that needs no console and draws every screen into a picture, published as
+   `previews.tar.gz` even when a test fails. Then it downloads the toolchain release from
+   `CalanGordon/x360-app-template`, so copies of the template reuse it and never build a toolchain; unpacks it at
+   `/opt/xsdk`; builds the app with CMake (`CMakeLists.txt`,
+   `-DCMAKE_TOOLCHAIN_FILE=/opt/xsdk/xsdk/cmake/xsdk.cmake`, `xsdk_add_xex(app)`); and publishes `default.xex` on the
+   rolling release `latest`, with `build.txt` (the commit and the SHA-256), `symbols.txt` (for finding a fault's place)
+   and `NOTICES.txt`.
 4. A build that finds no toolchain release fails saying so. The fix is to run the Toolchain workflow in the template
    repository once (`mac/toolchain.sh` there, or its Actions tab), not to build a toolchain anywhere else.
 
@@ -41,8 +45,8 @@ from xsdk's docs, Xenia or libxenon.
 push. A copy that needs a commit the template has no release for can run its own Toolchain workflow: `build.yml` looks
 for the release in its own repository first.
 
-**Not in the toolchain release:** glslang. An app that draws text (`xsdk/text.h`) or clears the screen needs no
-shaders of its own, but `xsdk_add_shaders` needs glslang, and HLSL needs glslang-xenon (xsdk's
+**Not in the toolchain release:** glslang. The app draws with two shader pairs xsdk itself ships compiled
+(`third_party/xsdk`), so it needs none of its own; `xsdk_add_shaders` would need glslang, and HLSL glslang-xenon (xsdk's
 `docs/GETTING_STARTED.md`, section 4). Adding it means a step in `toolchain.yml` and a new release: agree it with the
 user first.
 
@@ -65,13 +69,13 @@ git clone https://github.com/xenosworks/xsdk.git "$TMPDIR/xsdk" && git -C "$TMPD
 The rules the console enforces without a word, from those docs:
 
 - **The CPU is big-endian.** Data made on a PC, in files or arrays, needs its byte order swapped.
-- **A resolve undoes the render target, the shaders and texture slot 0.** Set them again every frame, as `src/main.c`
-  does with `xsdk_gpu_set_target`.
+- **A resolve undoes the render target, the shaders and texture slot 0.** `src/draw_console.c` sets them again every
+  frame, after `src/main.c`'s `xsdk_gpu_set_target`.
 - **GPU memory takes `volatile uint32_t` stores** or xsdk's `memcpy`; call `xsdk_gpu_invalidate` after writing it.
 - **Paths are relative to `game:\`,** the folder the `.xex` was launched from, or name a drive (`game:/data/a.bin`,
   `hdd:`, `usb:`). A path starting with `/` is a kernel device path, not a POSIX one.
-- **End on a button the app reads,** never by itself while the Guide may be open: that hangs the console.
-  `src/main.c`'s `exit_pressed` shows how.
+- **End on a button the app reads, or a request over the live link,** never while the Guide may be open: that hangs the
+  console. `run` in `src/main.c` shows how.
 - **Keep big arrays off the stack** (1 MB); pace frames with `xsdk_present_begin`, not sleeps; keep 32-bit colours
   out of enums.
 - Check every call that can fail and log it with its status as `0x%08X`. Code builds with `-Wall -Wextra -Werror`.
@@ -89,53 +93,82 @@ The rules the console enforces without a word, from those docs:
 
 ## Shipping
 
-`mac/ship.sh` is the whole loop: push the branch, follow the build, copy `default.xex` to the console, notify.
-Commit first; only commits ship.
+`mac/ship.sh` is the whole loop: push the branch, follow the build, put `default.xex` on the console, notify. Commit
+first; only commits ship. With the app running and its live link on, the new build goes over the link and the app swaps
+itself for it, about 45 s from commit to running; with Aurora on screen instead, it goes over FTP.
 
 | Script | What it does |
 |---|---|
 | `mac/ship.sh [--rebuild] [--no-deploy] [ip]` | `git push`, then `watch-build.sh` |
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follows the build of `HEAD` (`--rebuild` starts a new one first), prints a failed build's log up to its first error, runs `deploy.sh` on success, notifies |
-| `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
-| `mac/log.sh [ip]` | prints `default.log` from the console |
-| `mac/pull.sh [ip]` | fetches the log and the Kinect probe's `dump\` folder into `local/`, which git ignores |
-| `mac/await-run.sh [--no-deploy] [ip]` | waits for the console, runs `deploy.sh`, waits for the user's run to end, runs `pull.sh` |
+| `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, and sends it over the live link, or FTPs it to `Hdd1/Apps/<repo>/default.xex` |
+| `mac/previews.sh` | fetches the pictures the newest build drew of every exercise and screen into `local/previews/` |
+| `mac/live.sh <command>` | follows and drives the running app: `state`, `log -f`, `shot`, `press`, `do`, `set`, `relaunch`; `--help` lists all |
+| `mac/log.sh [ip]` | prints `default.log` from the console over FTP, for when the app isn't running |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 
-Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed. A running
-`.xex` can't be replaced.
+Aurora's FTP server only runs while Aurora is on screen. A running `.xex` can't be overwritten, but it can be renamed: that
+is how the app replaces itself (`src/update.c`), keeping the build before as `previous.xex`.
 
-## This app: Kinect research
+## This app
 
-xsdk has no Kinect call (its `docs/PARITY.md`, "Input"), so this app starts as a probe that asks the console's own
-system software about the sensor. What is known, with sources, is in the sessions' shared notes
-(`HealthCoachKinect360-kinect-findings.md`); the calls' shapes used so far come from Xenia Canary's `xam_nui.cc`.
+`src/main.c` runs the frames and hands the coach what it needs; everything else is one of two kinds.
 
-- **The user agreed (2026-12-23) to reading the console's own code** to find how the kernel's camera driver is asked
-  for frames. `src/main.c` copies the loaded system modules to `game:\dump`; `mac/pull.sh` fetches them into `local/`.
-- **Those copies are Microsoft's code. Never commit them, push them, paste them into an issue or a build, or send
-  them to any service.** Only what is learned from them goes into the code, as a comment saying it was read from
-  this console's kernel or XAM, with the version.
-- **Disassembling those copies is not to be resumed.** It was begun on 2026-12-23 and a safety check stopped the
-  assistant in it. How frames are asked for has to come from public sources (libfreenect, Xenia, xcn) or from the
-  user. What the probe's own log showed is in the shared notes, section 10.
+- **Plain C, with no xsdk call in it,** which `tests/run.sh` compiles and tests on GitHub's machine under the address and
+  undefined-behaviour sanitizers. Keep it so, and add new files to `tests/run.sh`'s lists as well as `CMakeLists.txt`.
+  - `coach.c` (which screen, what the buttons do), `screens.c` and `ui.c` (how it looks), `stage.c` (the figure on the
+    screen), `figure.c` and `moves.c` (how it is built and the 35 exercises), `plan.c` (the workouts), `session.c` (one under
+    way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound).
+  - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
+    small ones are the parts of the console's side that can be tested without it.
+- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `pad_console.c`, `link.c`,
+  `guard_watch.c`, `shot.c`. Each runs on the hardware thread `threads.h` gives it.
+
+What to keep in mind:
+
+- **A new exercise** is a pose function and an entry in `moves.c`; `tests/coach_test.c` then checks that hands and feet reach
+  where they're put, nothing goes under the floor and nothing jumps. Look at its picture too (`mac/previews.sh`).
+- **Whatever changes a screen** shows in `local/previews/` before it is on the console. `tests/play_test.c` holds every letter
+  to the part of the picture that televisions show.
+- **The guard** (`guard_watch.h`) starts the app again after a crash or a frame that stands for 10 s, up to three times in a
+  row, and goes back to `previous.xex` if a new build stops before it has run for 20 s. `guard_mark` before anything new
+  that can take long tells it, and the log, where the drawing thread is.
+- **The live link** (`link.h`) is off without `link.key` beside the `.xex`; the Mac's Keychain holds the same key
+  (`xbox360-live-link`). It must never be able to read or write memory, reach a file outside the app's folder, or answer an
+  address outside a home network. The key falls under the rules for secrets above.
+
+## The Kinect: what is settled
+
+xsdk has no Kinect call (its `docs/PARITY.md`, "Input"). What this console, kernel 2.0.17559, answers to an unsigned app was
+settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`HealthCoachKinect360-kinect-findings.md`).
+
+- **It works:** whether the sensor is plugged in and ready, the accelerometer, and the motor's angle, by the four XAM calls in
+  `src/sensor.c`, whose shapes come from Xenia Canary's `xam_nui.cc`. They answer HRESULTs: only a set top bit is a failure,
+  and success is often `0x10000000`. A reading takes a few microseconds.
+- **It doesn't:** colour, depth and skeleton frames. The kernel's camera driver doesn't know an app without Microsoft's
+  library, and how that library asks isn't published. Don't promise body tracking.
+- **Never call XAM's ordinal `0x8E3`** (`XamKinectGetHardwareType`): it froze this console. A call whose arguments aren't
+  known isn't guessed at: a wrong one freezes the console, and its owner has to pull it back up by hand. One unknown call a
+  run at most, and only after telling the user.
+- **The user agreed (2026-12-23) to reading the console's own code** to find how frames are asked for, and copies of some
+  system modules were made for it. **They are Microsoft's code: never commit them, push them, paste them into an issue or a
+  build, or send them to any service.** They lie in `local/`, which git ignores, and may lie in the console's `dump\`.
+- **Disassembling those copies is not to be resumed.** It was begun that day and a safety check stopped the assistant in it.
+  How frames are asked for has to come from public sources (libfreenect, Xenia, xcn) or from the user.
 - Microsoft's SDK and its Kinect library and data files stay off limits, as everywhere else here.
-- A call whose arguments aren't known yet is not guessed at on the console: a wrong one freezes it. The probe
-  marks each call on disk before making it (`probe_skip.txt` beside the `.xex`) and leaves out, on the next run, a
-  call the last run stopped in; delete that file over FTP to try such a call again.
 
 ## The console is the real test
 
-A build that passes on GitHub proves only that the code compiles and links. Nothing here can run the app: there is no
-emulator in the loop, and Xenia has no display controller and gets much else wrong. So:
+A build that passes on GitHub proves that the code compiles, links and passes its tests there. Nothing off the console runs
+the app itself: there is no emulator in the loop, and Xenia has no display controller and gets much else wrong. So:
 
-- **The user launches the app** from Aurora and says what the screen shows. Ask for a run when a change needs the
-  console to settle it, and say what they should see and do.
-- **The log is how you see it.** After the user leaves the app, `mac/log.sh` prints it. xsdk writes the first and
-  last lines; a log without `exit: status <n>` at its end hung or crashed where it stops.
-- **Have the app check itself.** `src/main.c` reads its first frame back and logs `PASS:` or `FAIL:` for what it can
-  tell, then `checks: <n> passed, <m> failed`. Add a check for each thing a change must get right, and make each one
-  able to fail.
-- A change is done when the console's log shows its checks passing and the user has seen it on the screen, not when
-  the build is green.
+- **Look for yourself over the live link** while the app runs: `mac/live.sh state`, `log` and `shot`, and press through what
+  has changed. The user only has to start the app from Aurora once and leave it running; ask for that, or for what only a
+  person in the room can tell: how it looks from the sofa, how it sounds, whether the Kinect feels a jump.
+- **The log is beside the `.xex`.** xsdk writes its first and last lines; one without `exit: status <n>` at its end hung or
+  crashed where it stops. After a restart by the guard the new log's first lines say why.
+- **Have the app check itself.** `src/main.c` reads its second frame back and logs `PASS:` or `FAIL:` for what it can tell,
+  then `checks: <n> passed, <m> failed`. Add a check for each thing a change must get right, and make each one able to fail.
+- A change is done when the console's log shows its checks passing and the picture over the link shows it, not when the build
+  is green.
