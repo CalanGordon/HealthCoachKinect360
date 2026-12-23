@@ -33,6 +33,8 @@ typedef struct {
 	uint32_t no_depth_ms;
 	// Whether a stop, or a sensor that is gone, leaves the requests for pictures where they are, rather than end them.
 	bool keeps;
+	// Only every so many requests for a picture come to what `fails` says; 0 for every one.
+	uint32_t fails_every;
 	// No picture ever comes to its end, though the sensor sends.
 	bool silent;
 	bool one_number;

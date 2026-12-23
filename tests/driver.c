@@ -403,7 +403,9 @@ static void give(const Held *held, uint32_t kind)
 	uint8_t *const room = (uint8_t *)(uintptr_t)held->copy.buffer;
 	if (room[0] != NOBODYS || memcmp(room, room + 1, held->copy.bytes - 1) != 0)
 		wrong("a room was written to while it was the driver's, for", held->copy.stream);
-	if (habits.fails[PSCAM_READ]) {
+	static uint32_t come;
+	come++;
+	if (habits.fails[PSCAM_READ] && (!habits.fails_every || come % habits.fails_every == 0)) {
 		finish(held, habits.fails[PSCAM_READ], 0);
 		return;
 	}

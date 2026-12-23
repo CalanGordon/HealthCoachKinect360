@@ -133,6 +133,10 @@ static uint32_t goal = CAMERA_OFF;
 static uint32_t aside = CAMERA_ASK_NOTHING;
 static uint32_t keep;
 
+// Where on_finished was last called.
+static volatile uint32_t called_on;
+static volatile uint32_t called_inside;
+
 // The camera's thread's own.
 static CameraStep step;
 static bool told;
@@ -171,6 +175,18 @@ static uint32_t address_of(const volatile void *memory)
 	return (uint32_t)(uintptr_t)memory;
 }
 
+// Keeps where the kernel calls from, which nobody has published: the hardware thread, and whether that is inside an
+// interrupt. Both stand in the processor's control region, whose address r13 has (xsdk:tests/probe_audio.c).
+static void keep_where(void)
+{
+#ifdef __powerpc__
+	uint32_t region;
+	__asm__ volatile("mr %0, 13" : "=r"(region));
+	called_on = *(volatile const uint8_t *)(uintptr_t)(region + 0x10C);
+	called_inside = *(volatile const uint32_t *)(uintptr_t)(region + 0x150);
+#endif
+}
+
 // The kernel calls this wherever it finishes a request, perhaps in an interrupt: whole numbers only, and nothing that
 // waits (xsdk:docs/GUIDE.md, "Input and audio through the kernel").
 static void on_finished(const PscamHeader *of, uint32_t status, uint32_t bytes)
@@ -178,6 +194,7 @@ static void on_finished(const PscamHeader *of, uint32_t status, uint32_t bytes)
 	Outcome *const outcome = (Outcome *)(uintptr_t)of->context;
 	outcome->status = status;
 	outcome->bytes = bytes;
+	keep_where();
 	__atomic_store_n(&outcome->finished, 1, __ATOMIC_RELEASE);
 	(void)KeSetEvent((void *)(uintptr_t)event_object, 0, 0);
 }
@@ -272,6 +289,8 @@ static NTSTATUS ask(Block *with, const char *what, const Outcome *later, uint32_
 			return STATUS_IO_TIMEOUT;
 		}
 		status = (NTSTATUS)later->status;
+		app_log("camera: the kernel called back on hardware thread %u, its interrupt flag 0x%08X", (unsigned)called_on,
+			(unsigned)called_inside);
 	}
 	result = (uint32_t)status;
 	app_log("camera: %s: 0x%08X, 0x%08X in the end, %u us, then %u ms; the block holds 0x%X", what, (unsigned)first,
@@ -577,9 +596,11 @@ static void take_picture(Ring *ring, const Slot *slot, uint32_t came)
 	const uint32_t bytes = slot->outcome.bytes;
 	CameraStream *const seen = &ring->seen;
 	if (seen->pictures == 0) {
-		app_log("camera: the first %s picture: %u bytes after %u ms, number %u, time %u:%u, spare %08X", ring->name,
+		app_log("camera: the first %s picture: %u bytes after %u ms, number %u, time %u:%u, spare %08X; told on hardware "
+			"thread %u, interrupt flag 0x%08X", ring->name,
 			(unsigned)bytes, (unsigned)((now - ring->came_us) / 1000), (unsigned)picture->number,
-			(unsigned)picture->time_high, (unsigned)picture->time_low, (unsigned)picture->unused);
+			(unsigned)picture->time_high, (unsigned)picture->time_low, (unsigned)picture->unused, (unsigned)called_on,
+			(unsigned)called_inside);
 		app_check(ring == &depth ? "camera: a depth picture has its size" : "camera: a colour picture has its size",
 			bytes == ring->room || (ring == &depth && bytes == DEPTH_BYTES));
 	} else {

@@ -46,6 +46,22 @@ static bool small_is(uint32_t mm)
 	return true;
 }
 
+// Whether the newest of the pictures that came together is the one made small, whenever the thread gets round to them.
+static bool newest_is_small(void)
+{
+	bool newest = true;
+	for (uint32_t i = 0; i < 12; i++) {
+		habits.late_ms = 90;
+		driver_wait(500 + i * 7);
+		habits.silent = true;
+		habits.late_ms = 0;
+		driver_wait(300);
+		newest = newest && small_is(driver_mm(seen.last_raw));
+		habits.silent = false;
+	}
+	return newest;
+}
+
 // How long it took to come to rest once it was told to, ms, or `most`.
 static uint32_t time_to_rest(uint32_t most)
 {
@@ -134,7 +150,8 @@ static void all_is_well(void)
 	camera_go(CAMERA_DEPTH);
 	driver_wait(3000);
 	now = look();
-	EXPECT(now.step == CAMERA_DEPTH && now.depth.pictures > 60 && now.depth.lost == 0 && now.colour.gap_us == 0);
+	EXPECT(now.step == CAMERA_DEPTH && now.depth.pictures > 60 && now.depth.pictures < 75 && now.depth.lost == 0);
+	EXPECT(now.colour.gap_us == 0);
 	EXPECT(seen.reads[COLOUR] == colours && seen.asked[PSCAM_START] == 2 && seen.told);
 	EXPECT(small_is(driver_mm(seen.last_raw)));
 
@@ -316,6 +333,10 @@ static void start_refused_and_kept_at(void)
 	habits.refuses[PSCAM_START] = 0;
 	driver_wait(64000);
 	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 100 && seen.told_times == 1);
+	// A picture having come, the next failure is the first of its kind again.
+	driver_sensor(PSCAM_READY, 60000);
+	driver_wait(12000);
+	EXPECT(seen.asked[PSCAM_START] == 8 && look().step == CAMERA_DEPTH && look().depth.gap_us != 0);
 	EXPECT(time_to_rest(5000) < 700);
 }
 
@@ -409,6 +430,35 @@ static void reads_fail(void)
 	EXPECT(seen.asked[PSCAM_START] == 1 && driver_out() == 0);
 }
 
+// Now and then one does, and the pictures go on.
+static void some_reads_fail(void)
+{
+	habits.fails[PSCAM_READ] = 0xC000009C;
+	habits.fails_every = 3;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(10000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.failed > 50 && look().depth.pictures > 150);
+	EXPECT(seen.asked[PSCAM_START] == 1 && look().out == 4);
+}
+
+// Told to go on while it puts things back, it does.
+static void told_to_go_on_meanwhile(void)
+{
+	habits.refuses[PSCAM_READ] = 0xC000009A;
+	habits.after[PSCAM_READ] = 2;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	while (seen.asked[PSCAM_READ] < 3)
+		driver_wait(10);
+	EXPECT(seen.asked[PSCAM_STOP] == 0 && driver_out() == 2);
+	habits.refuses[PSCAM_READ] = 0;
+	camera_go(CAMERA_COLOUR);
+	driver_wait(4000);
+	EXPECT(look().step == CAMERA_COLOUR && look().colour.pictures > 20 && seen.asked[PSCAM_START] == 2);
+	EXPECT(seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
+}
+
 static void no_memory(void)
 {
 	habits.rooms = 2;
@@ -471,6 +521,7 @@ static void one_number(void)
 	habits.late_ms = 90;
 	driver_wait(2000);
 	EXPECT(look().depth.skipped > 20 && look().depth.lost == 0);
+	EXPECT(newest_is_small());
 }
 
 static void numbers_go_round(void)
@@ -502,6 +553,7 @@ static void thread_is_late(void)
 	driver_wait(1000);
 	EXPECT(small_is(driver_mm(seen.last_raw)));
 	EXPECT(is_whole(CAMERA_LOOK_DEPTH));
+	EXPECT(newest_is_small());
 }
 
 // The sensor comes and goes ------------------------------------------------------------------------------------------
@@ -521,6 +573,18 @@ static void absent_at_first(void)
 	driver_wait(10000);
 	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 60 && look().depth.lost == 0);
 	EXPECT(seen.asked[PSCAM_START] == 1);
+}
+
+// It was ready a while ago, and is gone when it is to be started.
+static void gone_before_the_start(void)
+{
+	camera_open();
+	camera_go(CAMERA_TITLE);
+	driver_wait(1000);
+	driver_sensor(PSCAM_ABSENT, 0);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(5000);
+	EXPECT(seen.asked[PSCAM_START] == 0 && camera_off() && !seen.told);
 }
 
 static void called_off_while_it_waits(void)
@@ -788,6 +852,8 @@ static Story stories[] = {
 	{ .name = "the third request is refused", .run = third_read_refused },
 	{ .name = "a later request is refused", .run = later_read_refused },
 	{ .name = "requests come to nothing", .run = reads_fail },
+	{ .name = "some requests come to nothing", .run = some_reads_fail },
+	{ .name = "it is told to go on while it puts things back", .run = told_to_go_on_meanwhile },
 	{ .name = "there is no memory", .run = no_memory },
 	{ .name = "the driver keeps requests over a stop", .run = stop_keeps_requests },
 	{ .name = "the driver ends requests at a stop", .run = stop_ends_requests },
@@ -796,6 +862,7 @@ static Story stories[] = {
 	{ .name = "the numbers go round", .run = numbers_go_round },
 	{ .name = "the thread is late", .run = thread_is_late },
 	{ .name = "the sensor isn't there at first", .run = absent_at_first },
+	{ .name = "the sensor is gone before the start", .run = gone_before_the_start },
 	{ .name = "it is called off while it waits for the sensor", .run = called_off_while_it_waits },
 	{ .name = "the sensor is pulled out", .run = unplugged },
 	{ .name = "the sensor is pulled out and put back", .run = plugged_in_again },
