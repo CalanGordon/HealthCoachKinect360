@@ -547,6 +547,23 @@ void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output)
 	if (!(coach->screen == SCREEN_PLAYER && coach->menu_open))
 		stage_pass(&coach->stage, input->passed);
 	choose_music(coach, output);
+	output->keep = output->keep && !coach->practice;
+}
+
+// Practising is for trying things out: from "on" to "off" nothing the coach does is kept.
+static bool practise(Coach *coach, const char *value)
+{
+	const bool on = strcmp(value, "on") == 0;
+	if (!on && strcmp(value, "off") != 0)
+		return false;
+	if (on && !coach->practice)
+		coach->before = coach->store;
+	if (!on && coach->practice) {
+		coach->store = coach->before;
+		advice_for(&coach->store, coach->input.when, &coach->advice);
+	}
+	coach->practice = on;
+	return true;
 }
 
 void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const CoachInput *input)
@@ -564,6 +581,8 @@ void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const
 	look_at(coach, coach_listed(coach->choice));
 	if (resume && resume->magic == RESUME_MAGIC && resume->screen < SCREENS && resume->workout > WORKOUT_NONE &&
 		resume->workout < WORKOUTS) {
+		if (resume->practice)
+			(void)practise(coach, "on");
 		coach->choice = resume->choice % COACH_LISTED;
 		look_at(coach, (WorkoutId)resume->workout);
 		coach->level = resume->level;
@@ -593,13 +612,14 @@ void coach_resume(const Coach *coach, CoachResume *resume)
 		.level = playing ? coach->session.plan.level : coach->level,
 		.step = playing ? coach->session.step : 0,
 		.worked = playing ? (uint32_t)coach->session.worked : 0,
-		.choice = coach->choice };
+		.choice = coach->choice,
+		.practice = coach->practice };
 }
 
 // From the live link --------------------------------------------------------------------------------------------------
 
 static const char *const commands[] = { "screen", "open", "start", "level", "step", "skip", "back", "pause", "carry-on",
-	"advice" };
+	"advice", "practice" };
 
 bool coach_knows(const char *name)
 {
@@ -610,7 +630,7 @@ bool coach_knows(const char *name)
 	return false;
 }
 
-bool coach_command(Coach *coach, const char *name, const char *value, CoachOutput *output)
+static bool obey(Coach *coach, const char *name, const char *value, CoachOutput *output)
 {
 	const bool playing = coach->screen == SCREEN_PLAYER;
 	if (strcmp(name, "screen") == 0) {
@@ -644,6 +664,8 @@ bool coach_command(Coach *coach, const char *name, const char *value, CoachOutpu
 		make_plan(coach);
 		return true;
 	}
+	if (strcmp(name, "practice") == 0)
+		return practise(coach, value);
 	if (strcmp(name, "advice") == 0) {
 		advice_for(&coach->store, coach->input.when, &coach->advice);
 		return true;
@@ -668,6 +690,13 @@ bool coach_command(Coach *coach, const char *name, const char *value, CoachOutpu
 	return true;
 }
 
+bool coach_command(Coach *coach, const char *name, const char *value, CoachOutput *output)
+{
+	const bool done = obey(coach, name, value, output);
+	output->keep = output->keep && !coach->practice;
+	return done;
+}
+
 size_t coach_state(const Coach *coach, char *text, size_t bytes)
 {
 	const Session *const session = &coach->session;
@@ -678,13 +707,13 @@ size_t coach_state(const Coach *coach, char *text, size_t bytes)
 	int date;
 	day_date(when.day, &year, &month, &date);
 	size_t used = put(text, bytes, ",\"screen\":\"%s\",\"workout\":\"%s\",\"level\":%d,\"clock\":\"%04d-%02d-%02d %02u:%02u\","
-		"\"done\":%u,\"streak\":%u,\"pulses\":%u,\"advice\":\"%s\",\"music\":%u,\"sounds\":%u,\"rumble\":%s",
+		"\"done\":%u,\"streak\":%u,\"pulses\":%u,\"advice\":\"%s\",\"music\":%u,\"sounds\":%u,\"rumble\":%s,\"practice\":%s",
 		screen_name(coach->screen), workout_key(playing ? session->plan.workout : coach->workout),
 		playing ? session->plan.level : coach->level, year, month, date, (unsigned)(when.minute / 60),
 		(unsigned)(when.minute % 60), (unsigned)coach->store.done_count,
 		(unsigned)store_streak(&coach->store, when.day), (unsigned)coach->store.pulse_count,
 		workout_key(coach->advice.workout), (unsigned)coach->store.music, (unsigned)coach->store.sounds,
-		coach->store.rumble ? "true" : "false");
+		coach->store.rumble ? "true" : "false", coach->practice ? "true" : "false");
 	if (playing) {
 		static const char *const kinds[] = { [STEP_READY] = "ready", [STEP_WORK] = "work", [STEP_REST] = "rest" };
 		const Step *const step = session_step(session);

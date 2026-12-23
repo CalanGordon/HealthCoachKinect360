@@ -76,6 +76,8 @@ static CoachInput input;
 static float strays[STRAYS];
 static DrawList list;
 static CoachResume resume;
+// When someone last pressed a button of a controller, rather than over the link.
+static double touched_at;
 
 // The time from one frame to the next, smoothed, and how long the last frame's parts took: the coach's thinking, making
 // the list of shapes, and giving it to the GPU, us.
@@ -132,9 +134,10 @@ static void answer_state(void)
 	pthread_mutex_lock(&lock);
 	size_t used = put(state_text, sizeof state_text,
 		",\"fps\":%.1f,\"think_ms\":%.2f,\"list_ms\":%.2f,\"play_ms\":%.2f,\"corners\":%u,\"dropped\":%u,\"flips\":%u,"
-		"\"missed\":%u,\"sound\":{\"on\":%s,\"played\":%u,\"silent\":%u,\"fewest\":%u,\"fill_us\":%u,\"slowest_us\":%u}",
+		"\"missed\":%u,\"touched_s\":%.0f,\"sound\":{\"on\":%s,\"played\":%u,\"silent\":%u,\"fewest\":%u,\"fill_us\":%u,\"slowest_us\":%u}",
 		frame ? 1e6 / frame : 0.0, think_us / 1000.0, list_us / 1000.0, play_us / 1000.0, (unsigned)list.corner_count,
-		(unsigned)list.dropped, (unsigned)stats.flips, (unsigned)stats.missed, sound.on ? "true" : "false",
+		(unsigned)list.dropped, (unsigned)stats.flips, (unsigned)stats.missed,
+		touched_at > 0.0 ? clock_seconds() - touched_at : -1.0, sound.on ? "true" : "false",
 		(unsigned)sound.played, (unsigned)sound.silent, (unsigned)sound.fewest, (unsigned)sound.fill_us,
 		(unsigned)sound.slowest_us);
 	if (used < sizeof state_text)
@@ -181,6 +184,19 @@ static void open_coach(void)
 	coach_open(&coach, reads ? text : NULL, again ? &resume : NULL, &input);
 	app_log("app: %u workouts and %u pulses remembered; on the %s screen", (unsigned)coach.store.done_count,
 		(unsigned)coach.store.pulse_count, screen_name(coach.screen));
+}
+
+// What the console's own settings make of the time, for when the clock on screen is off.
+static void log_clock(void)
+{
+	const time_t now = time(NULL);
+	struct tm world;
+	const char *const zone = getenv("TZ");
+	if (now == (time_t)-1 || !gmtime_r(&now, &world))
+		app_log("app: the console has no time");
+	else
+		app_log("app: it is %02d:%02d UTC by the console's clock, %02u:%02u in its time zone, %s", world.tm_hour, world.tm_min,
+			(unsigned)(input.when.minute / 60), (unsigned)(input.when.minute % 60), zone ? zone : "none");
 }
 
 static void keep_store(void)
@@ -352,6 +368,8 @@ static LinkAsk run(void)
 		}
 		guard_mark(GUARD_THINK);
 		read_input(&pad, guide_open, passed_us / 1e6);
+		if (pad.pressed && !pad.from_link)
+			touched_at = input.now;
 		CoachOutput output;
 		coach_step(&coach, &input, &output);
 		take_commands(&output);
@@ -428,6 +446,7 @@ int main(void)
 	sensor_start();
 	sound_start();
 	input.when = wall_clock();
+	log_clock();
 	open_coach();
 	link_start(APP_BUILD, &(LinkHooks){ .state = link_state, .command = link_command });
 	const LinkAsk asked = run();

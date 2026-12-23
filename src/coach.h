@@ -87,6 +87,7 @@ typedef struct {
 	uint32_t step;
 	uint32_t worked;
 	uint32_t choice;
+	uint32_t practice;
 } CoachResume;
 
 typedef enum { MENU_CARRY_ON, MENU_SKIP, MENU_AGAIN, MENU_END, MENU_ITEMS } MenuItem;
@@ -147,6 +148,9 @@ typedef struct {
 	// A word at the top for a few seconds.
 	char note[COACH_NOTE_BYTES];
 	double note_left;
+	// While it practises, nothing is kept: the store as it was before, for afterwards.
+	bool practice;
+	Store before;
 } Coach;
 
 // `kept` is what the store's file holds, or NULL; `resume` what the run before handed over, or NULL.

@@ -308,6 +308,36 @@ static void test_resume(void)
 	printf("state: %s\n", state);
 }
 
+// What is only tried out leaves no trace.
+static void test_practice(void)
+{
+	start_over(NULL);
+	CoachOutput output = { .sounds = 0 };
+	check(!coach_command(&coach, "practice", "perhaps", &output) && coach_command(&coach, "practice", "on", &output),
+		"practising is on or off");
+	check(coach_command(&coach, "start", "break", &output), "a workout to try");
+	forget();
+	input.speed = 20;
+	for (int i = 0; i < 4000 && coach.screen == SCREEN_PLAYER; i++)
+		(void)frame(0, 1.0 / 60.0);
+	press(PAD_A);
+	check(coach.screen == SCREEN_HOME && coach.store.done_count == 1 && !kept, "it shows as done, but isn't kept");
+	CoachResume resume;
+	coach_resume(&coach, &resume);
+	coach_open(&coach, NULL, &resume, &input);
+	check(coach.practice, "a restart still practises");
+	check(coach_command(&coach, "start", "break", &output) && coach_command(&coach, "step", "3", &output), "another try");
+	for (int i = 0; i < 4000 && coach.screen == SCREEN_PLAYER; i++)
+		(void)frame(0, 1.0 / 60.0);
+	check(coach.store.done_count == 1, "it counts for now");
+	check(coach_command(&coach, "practice", "off", &output) && coach.store.done_count == 0, "and afterwards it never was");
+	forget();
+	press(PAD_B);
+	press(PAD_START);
+	press(PAD_RIGHT);
+	check(coach.screen == SCREEN_SETTINGS && kept, "from then on things are kept again");
+}
+
 // Buttons at random, for hours of the coach's time.
 static void test_monkey(void)
 {
@@ -355,6 +385,7 @@ int main(void)
 	test_menu();
 	test_others();
 	test_resume();
+	test_practice();
 	test_monkey();
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;

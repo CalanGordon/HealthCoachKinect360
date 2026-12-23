@@ -13,7 +13,7 @@
 #   do <name> [value]   one of the coach's own commands:
 #                         screen home|detail|pulse|progress|settings|kinect
 #                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
-#                         advice (what it suggests today)
+#                         practice on, practice off (in between, nothing it does is kept)
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still
 #   exit                ends the app, back to Aurora

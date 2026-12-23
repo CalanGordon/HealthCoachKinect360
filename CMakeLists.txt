@@ -52,6 +52,10 @@ add_executable(app
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(app PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)
 target_include_directories(app PRIVATE third_party/xsdk)
+# Working out a frame's shapes is most of what a frame takes: no infinities and no errno to look out for there, which leaves
+# the CPU's own instructions for square roots and for the greater of two.
+set_source_files_properties(src/draw.c src/figure.c src/font.c src/moves.c src/screens.c src/stage.c src/synth.c src/ui.c
+	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
 # The lettering goes into the image as it is.
 set_source_files_properties(src/font_data.S PROPERTIES COMPILE_OPTIONS "-Wa,-I,${APP_ASSETS}"
 	OBJECT_DEPENDS "${APP_ASSETS}/font.bin")

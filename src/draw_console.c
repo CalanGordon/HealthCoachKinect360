@@ -36,7 +36,8 @@ static XsdkShader letter_vertex;
 static XsdkShader letter_pixel;
 static XsdkTexture atlas;
 static XsdkSamplerState sampler;
-static XsdkBlendState blend;
+static XsdkBlendState shape_blend;
+static XsdkBlendState letter_blend;
 static XsdkDepthStencilState depth_stencil;
 static XsdkRasterState raster;
 static Block blocks[BLOCKS];
@@ -122,14 +123,17 @@ bool draw_open(void)
 		release();
 		return false;
 	}
-	const XsdkBlend over = { .color_source = XSDK_BLEND_SRC_ALPHA,
+	XsdkBlend over = { .color_source = XSDK_BLEND_SRC_ALPHA,
 		.color_dest = XSDK_BLEND_ONE_MINUS_SRC_ALPHA,
 		.color_op = XSDK_BLEND_OP_ADD,
 		.alpha_source = XSDK_BLEND_ONE,
 		.alpha_dest = XSDK_BLEND_ONE_MINUS_SRC_ALPHA,
 		.alpha_op = XSDK_BLEND_OP_ADD,
 		.write_mask = XSDK_WRITE_ALL };
-	xsdk_gpu_blend_state(&blend, &over);
+	xsdk_gpu_blend_state(&shape_blend, &over);
+	// The letters' shader multiplies all of the colour by how much of a pixel a letter covers (xsdk:src/text.frag).
+	over.color_source = XSDK_BLEND_ONE;
+	xsdk_gpu_blend_state(&letter_blend, &over);
 	xsdk_gpu_depth_stencil_state(&depth_stencil, &(const XsdkDepthStencil){ .depth_test = false });
 	xsdk_gpu_raster_state(&raster, &(const XsdkRaster){ .cull = XSDK_CULL_NONE });
 	open = true;
@@ -190,7 +194,6 @@ void draw_play(const DrawList *list, uint32_t width, uint32_t height)
 		}
 	}
 	write_block(block, list, width, height);
-	xsdk_gpu_set_blend(&blend);
 	xsdk_gpu_set_depth_stencil(&depth_stencil);
 	xsdk_gpu_set_raster(&raster);
 	const float to_clip[4] = { 2.0f / (float)width, -2.0f / (float)height, -1.0f, 1.0f };
@@ -200,16 +203,19 @@ void draw_play(const DrawList *list, uint32_t width, uint32_t height)
 		if (command->letters) {
 			if (kind != 1) {
 				xsdk_gpu_set_shaders(&letter_vertex, &letter_pixel);
+				xsdk_gpu_set_blend(&letter_blend);
 				xsdk_built_shader_set_literals(&text_vert);
 				xsdk_built_shader_set_literals(&text_frag);
 				xsdk_gpu_set_vertex_constants(TEXT_VERT_PUSH, to_clip, TEXT_VERT_PUSH_REGISTERS);
 				xsdk_gpu_set_texture(TEXT_FRAG_SAMPLER_0_0, &atlas, &sampler);
 			}
-			const float colour[4] = { share(command->argb, 16), share(command->argb, 8), share(command->argb, 0),
-				share(command->argb, 24) };
+			const float alpha = share(command->argb, 24);
+			const float colour[4] = { share(command->argb, 16) * alpha, share(command->argb, 8) * alpha,
+				share(command->argb, 0) * alpha, alpha };
 			xsdk_gpu_set_pixel_constants(TEXT_FRAG_PUSH, colour, TEXT_FRAG_PUSH_REGISTERS);
 		} else if (kind != 0) {
 			xsdk_gpu_set_shaders(&shape_vertex, &shape_pixel);
+			xsdk_gpu_set_blend(&shape_blend);
 		}
 		kind = command->letters;
 		const uint32_t stride = (command->letters ? LETTER_WORDS : CORNER_WORDS) * 4;

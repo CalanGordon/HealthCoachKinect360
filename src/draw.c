@@ -26,32 +26,45 @@ static uint32_t channel(uint32_t argb, uint32_t shift)
 	return argb >> shift & 0xFF;
 }
 
-static uint32_t to_byte(float value)
-{
-	return (uint32_t)(clamp(value, 0.0f, 255.0f) + 0.5f);
-}
 
+// These run for every corner of a frame. The console is slow to turn whole numbers into fractions and back, so what is
+// all there or not at all is told apart first, and the rest goes by whole numbers.
 uint32_t argb_mix(uint32_t from, uint32_t to, float share)
 {
-	const float t = clamp(share, 0.0f, 1.0f);
+	if (share <= 0.0f || from == to)
+		return from;
+	if (share >= 1.0f)
+		return to;
+	const int32_t part = (int32_t)(share * 65536.0f);
 	uint32_t argb = 0;
 	for (uint32_t shift = 0; shift < 32; shift += 8) {
-		const float a = (float)channel(from, shift);
-		argb |= to_byte(a + ((float)channel(to, shift) - a) * t) << shift;
+		const int32_t a = (int32_t)channel(from, shift);
+		const int32_t b = (int32_t)channel(to, shift);
+		argb |= (uint32_t)((a * 65536 + (b - a) * part + 32768) / 65536) << shift;
 	}
 	return argb;
 }
 
 uint32_t argb_fade(uint32_t argb, float share)
 {
-	return (argb & 0x00FFFFFF) | to_byte((float)(argb >> 24) * clamp(share, 0.0f, 1.0f)) << 24;
+	if (share >= 1.0f)
+		return argb;
+	if (share <= 0.0f)
+		return argb & 0x00FFFFFF;
+	const uint32_t part = (uint32_t)(share * 65536.0f);
+	return (argb & 0x00FFFFFF) | ((argb >> 24) * part + 32768) >> 16 << 24;
 }
 
 uint32_t argb_light(uint32_t argb, float light)
 {
+	if (light == 1.0f)
+		return argb;
+	const uint32_t part = (uint32_t)(clamp(light, 0.0f, 255.0f) * 65536.0f);
 	uint32_t made = argb & 0xFF000000;
-	for (uint32_t shift = 0; shift < 24; shift += 8)
-		made |= to_byte((float)channel(argb, shift) * light) << shift;
+	for (uint32_t shift = 0; shift < 24; shift += 8) {
+		const uint32_t lit = (channel(argb, shift) * part + 32768) >> 16;
+		made |= (lit < 255 ? lit : 255) << shift;
+	}
 	return made;
 }
 
@@ -101,8 +114,8 @@ static Point outward(Point before, Point at, Point after, float turn)
 {
 	Point first = { at.y - before.y, before.x - at.x };
 	Point second = { after.y - at.y, at.x - after.x };
-	const float first_length = hypotf(first.x, first.y);
-	const float second_length = hypotf(second.x, second.y);
+	const float first_length = sqrtf(first.x * first.x + first.y * first.y);
+	const float second_length = sqrtf(second.x * second.x + second.y * second.y);
 	if (first_length < 1e-4f)
 		first = second;
 	if (second_length < 1e-4f)
@@ -152,19 +165,41 @@ void draw_rect(DrawList *list, float x, float y, float width, float height, uint
 		(Point){ x, y + height }, bottom);
 }
 
+// The points of a circle of radius 1, `steps` of them from the right clockwise, worked out once for each number of steps.
+static const Point *circle(uint32_t steps)
+{
+	enum { KINDS = 12 };
+	static struct {
+		uint32_t steps;
+		Point at[DRAW_HULL_MAX];
+	} kept[KINDS];
+	uint32_t i = 0;
+	while (i < KINDS - 1 && kept[i].steps && kept[i].steps != steps)
+		i++;
+	if (kept[i].steps != steps) {
+		kept[i].steps = steps;
+		for (uint32_t step = 0; step < steps; step++) {
+			const float angle = 2.0f * PI * (float)step / (float)steps;
+			kept[i].at[step] = (Point){ cosf(angle), sinf(angle) };
+		}
+	}
+	return kept[i].at;
+}
+
 // The corners of a rectangle with round corners, clockwise from the top left's start.
 static uint32_t round_corners(Point *points, float x, float y, float width, float height, float radius)
 {
 	const float r = clamp(radius, 0.0f, fminf(width, height) / 2.0f);
 	const uint32_t steps = r < 1.0f ? 0 : r < 8.0f ? 4 : r < 24.0f ? 8 : 14;
+	const Point *const around = steps ? circle(steps * 4) : NULL;
 	const Point centres[4] = { { x + r, y + r }, { x + width - r, y + r }, { x + width - r, y + height - r },
 		{ x + r, y + height - r } };
 	uint32_t count = 0;
 	for (uint32_t corner = 0; corner < 4; corner++) {
 		for (uint32_t i = 0; i <= steps; i++) {
-			const float turn = (float)corner + (steps ? (float)i / (float)steps : 0.5f);
-			const float angle = PI + turn * PI / 2.0f;
-			points[count++] = (Point){ centres[corner].x + r * cosf(angle), centres[corner].y + r * sinf(angle) };
+			// Half way round is the left, where the first corner starts.
+			const Point way = steps ? around[(steps * (2 + corner) + i) % (steps * 4)] : (Point){ 0.0f, 0.0f };
+			points[count++] = (Point){ centres[corner].x + r * way.x, centres[corner].y + r * way.y };
 		}
 	}
 	return count;
@@ -224,9 +259,9 @@ void draw_disc(DrawList *list, float x, float y, float radius, uint32_t argb)
 	Point points[DRAW_HULL_MAX];
 	uint32_t colours[DRAW_HULL_MAX];
 	const uint32_t steps = circle_steps(radius);
+	const Point *const around = circle(steps);
 	for (uint32_t i = 0; i < steps; i++) {
-		const float angle = 2.0f * PI * (float)i / (float)steps;
-		points[i] = (Point){ x + radius * cosf(angle), y + radius * sinf(angle) };
+		points[i] = (Point){ x + radius * around[i].x, y + radius * around[i].y };
 		colours[i] = argb;
 	}
 	add_convex(list, points, colours, steps, (Point){ x, y }, argb);
@@ -239,14 +274,18 @@ void draw_glow(DrawList *list, float x, float y, float radius, float flat, uint3
 	// A bell's shape, in a few straight pieces.
 	static const float at[RINGS] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
 	static const float strong[RINGS] = { 1.0f, 0.82f, 0.42f, 0.11f, 0.0f };
+	uint32_t colours[RINGS];
+	for (uint32_t ring = 0; ring < RINGS; ring++)
+		colours[ring] = argb_fade(argb, strong[ring]);
+	const Point *const around = circle(steps);
 	for (uint32_t i = 0; i < steps; i++) {
-		const float a = 2.0f * PI * (float)i / (float)steps;
-		const float b = 2.0f * PI * (float)(i + 1) / (float)steps;
-		const Point a_way = { cosf(a) * radius, sinf(a) * radius * flat };
-		const Point b_way = { cosf(b) * radius, sinf(b) * radius * flat };
+		const Point a = around[i];
+		const Point b = around[(i + 1) % steps];
+		const Point a_way = { a.x * radius, a.y * radius * flat };
+		const Point b_way = { b.x * radius, b.y * radius * flat };
 		for (uint32_t ring = 0; ring + 1 < RINGS; ring++) {
-			const uint32_t in = argb_fade(argb, strong[ring]);
-			const uint32_t out = argb_fade(argb, strong[ring + 1]);
+			const uint32_t in = colours[ring];
+			const uint32_t out = colours[ring + 1];
 			const Point inner_a = { x + a_way.x * at[ring], y + a_way.y * at[ring] };
 			const Point inner_b = { x + b_way.x * at[ring], y + b_way.y * at[ring] };
 			const Point outer_a = { x + a_way.x * at[ring + 1], y + a_way.y * at[ring + 1] };
@@ -353,7 +392,7 @@ void draw_hull(DrawList *list, const DrawDisc *discs, uint32_t count, uint32_t a
 		float light = 1.0f;
 		if (relief > 0.0f) {
 			const Point out = outward(hull[(i + hull_count - 1) % hull_count], hull[i], hull[(i + 1) % hull_count], 1.0f);
-			const float length = fmaxf(hypotf(out.x, out.y), 1e-3f);
+			const float length = fmaxf(sqrtf(out.x * out.x + out.y * out.y), 1e-3f);
 			// The light stands at the upper left.
 			light = 1.0f - relief * (0.45f + 0.55f * (out.x * 0.5f + out.y * 0.866f) / length);
 		}
