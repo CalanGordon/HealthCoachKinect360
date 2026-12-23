@@ -120,6 +120,13 @@ void figure_solve(const Pose *pose, Skeleton *skeleton)
 	}
 }
 
+Vec figure_hip(const Pose *pose, int side)
+{
+	const Basis room = { RIGHTWARD, UPWARD, FORWARD };
+	const Basis hips = turned(room, pose->yaw, pose->pitch, pose->roll);
+	return vec_along(vec_along(pose->hips, hips.right, side == LEFT ? -HIP_HALF : HIP_HALF), hips.up, -HIP_DROP);
+}
+
 float figure_lowest(const Skeleton *skeleton)
 {
 	float lowest = skeleton->skull.y - 0.100f;
@@ -199,6 +206,12 @@ static void add_part(Group *group, const View *view, const Ball *balls, uint32_t
 	part->near += nearer;
 }
 
+// Draws the group's last part right over the one at `under`, which it is worn on.
+static void wear(Group *group, uint32_t under)
+{
+	group->parts[group->count - 1].near = group->parts[under].near + 0.004f;
+}
+
 static void make_arm(Group *group, const View *view, const Skeleton *skeleton, const Look *look, int side)
 {
 	const Vec shoulder = skeleton->shoulder[side];
@@ -211,7 +224,8 @@ static void make_arm(Group *group, const View *view, const Skeleton *skeleton, c
 	add_part(group, view, (const Ball[]){ { vec_mix(wrist, hand, 0.35f), 0.030f }, { hand, 0.034f } }, 2, look->skin,
 		0.005f);
 	add_part(group, view, (const Ball[]){ { shoulder, 0.064f }, { vec_mix(shoulder, elbow, 0.48f), 0.055f } }, 2,
-		look->shirt, 0.02f);
+		look->shirt, 0.0f);
+	wear(group, 0);
 }
 
 static void make_leg(Group *group, const View *view, const Skeleton *skeleton, const Look *look, int side)
@@ -229,7 +243,8 @@ static void make_leg(Group *group, const View *view, const Skeleton *skeleton, c
 	add_part(group, view, (const Ball[]){ { knee, 0.052f }, { calf, 0.053f }, { ankle, 0.034f } }, 3, look->skin, 0.0f);
 	add_part(group, view, (const Ball[]){ { skeleton->heel[side], 0.040f }, { skeleton->toe[side], 0.030f },
 		{ ankle, 0.038f } }, 3, look->shoes, 0.01f);
-	add_part(group, view, (const Ball[]){ { hip, 0.090f }, { vec_mix(hip, knee, 0.62f), 0.076f } }, 2, look->shorts, 0.02f);
+	add_part(group, view, (const Ball[]){ { hip, 0.090f }, { vec_mix(hip, knee, 0.62f), 0.076f } }, 2, look->shorts, 0.0f);
+	wear(group, 0);
 }
 
 static void make_trunk(Group *group, const View *view, const Pose *pose, const Skeleton *skeleton, const Look *look)

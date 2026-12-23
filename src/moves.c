@@ -6,6 +6,12 @@
 static const float PI = 3.14159265f;
 static const float TAU = 6.28318531f;
 
+// How high an ankle is over toes that touch the floor, the heel up by `pitch`.
+static float over_toes(float pitch)
+{
+	return 0.030f + 0.055f * cosf(pitch) + 0.135f * sinf(pitch);
+}
+
 static float sign(int side)
 {
 	return side == LEFT ? -1.0f : 1.0f;
@@ -26,6 +32,12 @@ static float wave(float t)
 static float press(float t)
 {
 	return t < 0.40f ? ease(t / 0.40f) : t < 0.52f ? 1.0f : t < 0.92f ? 1.0f - ease((t - 0.52f) / 0.40f) : 0.0f;
+}
+
+float move_breath(float t)
+{
+	t -= floorf(t);
+	return t < 0.4f ? ease(t / 0.4f) : 1.0f - ease((t - 0.4f) / 0.6f);
 }
 
 // Out for a long while: a stretch.
@@ -66,6 +78,14 @@ static void leg_ways(Pose *pose, int side, Vec upper, Vec lower)
 	pose->leg[side] = (Limb){ .planted = false, .a = to_side(side, upper), .b = to_side(side, lower) };
 }
 
+// A leg stretched out that way from the hip, which must be where it belongs by now.
+static void leg_straight(Pose *pose, int side, Vec way, Vec knee)
+{
+	pose->leg[side] = (Limb){ .planted = true,
+		.a = vec_along(figure_hip(pose, side), vec_unit(to_side(side, way), vec(0.0f, -1.0f, 0.0f)), 0.8270f),
+		.b = to_side(side, knee) };
+}
+
 static void both_arms(Pose *pose, Vec upper, Vec lower)
 {
 	arm_ways(pose, LEFT, upper, lower);
@@ -100,7 +120,9 @@ static void march(float t, int side, Pose *pose)
 	knee_up(pose, RIGHT, fmaxf(-beat, 0.0f));
 	runner_arm(pose, LEFT, -beat);
 	runner_arm(pose, RIGHT, beat);
+	// A little below straight, so that a knee doesn't snap as it takes the weight.
 	pose->hips.x = beat * 0.022f;
+	pose->hips.y -= 0.022f;
 	pose->twist = beat * 0.10f;
 }
 
@@ -146,13 +168,13 @@ static void high_knees(float t, int side, Pose *pose)
 {
 	(void)side;
 	const float beat = sinf(TAU * t);
-	const float hop = 0.055f * fabsf(cosf(TAU * t));
-	knee_up(pose, LEFT, 1.12f * fmaxf(beat, 0.0f));
-	knee_up(pose, RIGHT, 1.12f * fmaxf(-beat, 0.0f));
-	pose->hips.y += hop - 0.01f;
+	const float hop = 0.050f * fabsf(cosf(TAU * t));
+	knee_up(pose, LEFT, 1.10f * fmaxf(beat, 0.0f));
+	knee_up(pose, RIGHT, 1.10f * fmaxf(-beat, 0.0f));
+	pose->hips.y += hop - 0.010f;
 	for (int i = LEFT; i <= RIGHT; i++) {
-		pose->leg[i].a.y += hop;
 		pose->foot[i].pitch = fmaxf(pose->foot[i].pitch, 0.30f);
+		pose->leg[i].a.y += hop + over_toes(0.30f) - 0.085f;
 	}
 	runner_arm(pose, LEFT, -beat * 1.25f);
 	runner_arm(pose, RIGHT, beat * 1.25f);
@@ -165,11 +187,11 @@ static void butt_kicks(float t, int side, Pose *pose)
 	(void)side;
 	const float beat = sinf(TAU * t);
 	const float hop = 0.045f * fabsf(cosf(TAU * t));
-	pose->hips.y += hop - 0.01f;
+	pose->hips.y += hop - 0.008f;
 	pose->pitch = 0.10f;
 	for (int i = LEFT; i <= RIGHT; i++) {
 		const float lift = fmaxf(i == LEFT ? beat : -beat, 0.0f);
-		leg_plant(pose, i, vec(0.10f, 0.085f + hop + 0.52f * lift, -0.37f * lift), vec(0.06f, -0.35f * lift, 1.0f));
+		leg_plant(pose, i, vec(0.10f, over_toes(0.25f) + hop + 0.48f * lift, -0.37f * lift), vec(0.06f, -0.35f * lift, 1.0f));
 		pose->foot[i].pitch = 0.25f + 1.25f * lift;
 	}
 	runner_arm(pose, LEFT, -beat);
@@ -265,7 +287,7 @@ static void lunge(float t, int side, Pose *pose)
 // A straight line from the ankles, at feet_z, up to the chest: a plank's.
 static void prone(Pose *pose, float chest_y, float feet_z)
 {
-	const float feet_y = 0.130f;
+	const float feet_y = 0.175f;
 	const float to_hips = 0.868f;
 	const float rise = asinf((chest_y - feet_y) / (to_hips + 0.46f));
 	const Vec up = vec(0.0f, sinf(rise), cosf(rise));
@@ -273,7 +295,7 @@ static void prone(Pose *pose, float chest_y, float feet_z)
 	pose->hips = vec_along(vec(0.0f, feet_y, feet_z), up, to_hips);
 	for (int i = LEFT; i <= RIGHT; i++) {
 		leg_plant(pose, i, vec(0.075f, feet_y, feet_z), vec(0.0f, -1.0f, 0.0f));
-		pose->foot[i] = (Foot){ .pitch = 1.30f };
+		pose->foot[i] = (Foot){ .pitch = 1.25f };
 	}
 	pose->nod = -0.30f;
 }
@@ -331,12 +353,13 @@ static void bridge(float t, int side, Pose *pose)
 	(void)side;
 	const float up = press(t);
 	supine(pose);
-	// The shoulders stay where they are, and the hips rise.
+	// The shoulders stay where they are, the hips rise, and the head stays level.
+	const float chest_y = 0.112f + 0.016f * up;
 	const float high = 0.112f + 0.300f * up;
-	const float slope = asinf((high - 0.112f) / 0.46f);
+	const float slope = asinf((high - chest_y) / 0.46f);
 	pose->hips = vec(0.0f, high, -0.36f + 0.46f * cosf(slope));
 	pose->pitch = -PI / 2.0f - slope;
-	pose->nod = 0.45f * up;
+	pose->nod = slope + 0.05f * up;
 }
 
 static void hands_behind_head(Pose *pose)
@@ -474,8 +497,8 @@ static void climbers(float t, int side, Pose *pose)
 	hands_down(pose, 0.205f, 0.60f);
 	for (int i = LEFT; i <= RIGHT; i++) {
 		const float in = ease(fmaxf(i == LEFT ? beat : -beat, 0.0f));
-		leg_plant(pose, i, vec_mix(vec(0.075f, 0.130f, -0.66f), vec(0.085f, 0.170f, 0.02f), in), vec(0.05f, -0.55f, 1.0f * in + 0.05f));
-		pose->foot[i].pitch = 1.30f - 0.35f * in;
+		leg_plant(pose, i, vec_mix(vec(0.075f, 0.175f, -0.66f), vec(0.085f, 0.180f, 0.0f), in), vec(0.05f, -0.55f, in + 0.05f));
+		pose->foot[i].pitch = 1.25f - 0.30f * in;
 	}
 }
 
@@ -518,10 +541,10 @@ static void superman(float t, int side, Pose *pose)
 	pose->bend = -0.42f * up;
 	pose->nod = -0.10f - 0.10f * up;
 	for (int i = LEFT; i <= RIGHT; i++) {
-		leg_plant(pose, i, vec(0.10f, 0.075f + 0.235f * up, -0.900f + 0.02f * up), vec(0.0f, -1.0f, 0.0f));
+		leg_straight(pose, i, vec(0.01f, -0.035f + 0.29f * up, -1.0f), vec(0.0f, -1.0f, 0.0f));
 		pose->foot[i] = (Foot){ .hung = true, .pitch = 0.95f };
-		both_arms(pose, vec(0.12f, 1.0f, 0.02f + 0.05f * up), vec(-0.05f, 1.0f, 0.02f + 0.05f * up));
 	}
+	both_arms(pose, vec(0.12f, 1.0f, 0.02f + 0.05f * up), vec(-0.05f, 1.0f, 0.02f + 0.05f * up));
 }
 
 static void arm_circles(float t, int side, Pose *pose)
@@ -547,7 +570,8 @@ static void twist(float t, int side, Pose *pose)
 		leg_plant(pose, i, vec(0.17f, 0.085f, 0.0f), vec(0.25f, 0.0f, 1.0f));
 		pose->foot[i].out = 0.25f;
 	}
-	both_arms(pose, vec(0.92f, -0.22f, 0.32f), vec(-0.86f, 0.05f, 0.55f));
+	// The hands together in front of the chest.
+	both_arms(pose, vec(0.72f, -0.62f, 0.34f), vec(-0.92f, 0.26f, 0.30f));
 }
 
 static void hip_circles(float t, int side, Pose *pose)
@@ -614,24 +638,25 @@ static void forward_fold(float t, int side, Pose *pose)
 	pose->pitch = 1.62f * down;
 	pose->bend = 0.62f * down;
 	pose->nod = 0.20f * down;
-	pose->hips = vec(0.0f, 0.952f - 0.030f * down, -0.13f * down);
+	pose->hips = vec(0.0f, 0.952f - 0.068f * down, -0.12f * down);
 	for (int i = LEFT; i <= RIGHT; i++)
 		leg_plant(pose, i, vec(0.10f, 0.085f, 0.0f), vec(0.10f, 0.0f, 1.0f));
 	// The arms hang straight down, whichever way the chest leans.
 	const float lean = pose->pitch + pose->bend;
-	both_arms(pose, vec(0.10f - 0.04f * down, -cosf(lean), sinf(lean)), vec(0.02f, -cosf(lean) , sinf(lean) + 0.16f * (1.0f - down)));
+	both_arms(pose, vec(0.10f - 0.04f * down, -cosf(lean), sinf(lean)), vec(0.02f, -cosf(lean), sinf(lean) + 0.16f * (1.0f - down)));
 }
 
 static void quad(float t, int side, Pose *pose)
 {
 	const float s = sign(side);
-	const float held = 0.92f + 0.08f * wave(t);
+	const float held = wave(t);
 	pose->hips.x = -s * 0.035f;
-	pose->pitch = 0.07f;
-	pose->breath = wave(t);
-	pose->leg[side] = (Limb){ .planted = true, .a = vec(s * 0.075f, 0.745f + 0.03f * held, -0.27f), .b = vec(0.0f, -1.0f, 0.42f) };
+	pose->pitch = 0.03f;
+	pose->bend = -0.03f;
+	pose->breath = held;
+	pose->leg[side] = (Limb){ .planted = true, .a = vec(s * 0.075f, 0.775f + 0.012f * held, -0.245f), .b = vec(0.0f, -1.0f, 0.42f) };
 	pose->foot[side] = (Foot){ .hung = true, .pitch = 0.70f };
-	pose->arm[side] = (Limb){ .planted = true, .a = vec(s * 0.120f, 0.895f + 0.02f * held, -0.245f), .b = vec(s * 0.8f, 0.0f, -0.8f) };
+	pose->arm[side] = (Limb){ .planted = true, .a = vec(s * 0.130f, 0.930f + 0.012f * held, -0.215f), .b = vec(s * 0.8f, 0.0f, -0.8f) };
 	// The other arm out for balance.
 	const int other = side == LEFT ? RIGHT : LEFT;
 	arm_ways(pose, other, vec(0.95f, -0.10f, 0.25f), vec(0.90f, 0.10f, 0.35f));
@@ -654,15 +679,16 @@ static void cat_cow(float t, int side, Pose *pose)
 static void child(float t, int side, Pose *pose)
 {
 	(void)side;
-	pose->hips = vec(0.0f, 0.285f, -0.26f);
-	pose->pitch = 1.72f;
-	pose->bend = 0.10f;
-	pose->nod = 0.10f;
+	// The shins flat, the seat on the heels.
+	pose->hips = vec(0.0f, 0.268f, -0.325f);
+	pose->pitch = 1.70f;
+	pose->bend = 0.08f;
+	pose->nod = 0.02f;
 	pose->breath = wave(t);
 	for (int i = LEFT; i <= RIGHT; i++) {
-		leg_plant(pose, i, vec(0.115f, 0.060f, -0.42f), vec(0.10f, -0.35f, 1.0f));
+		leg_plant(pose, i, vec(0.115f, 0.062f, -0.41f), vec(0.10f, -0.10f, 1.0f));
 		pose->foot[i] = (Foot){ .hung = true, .pitch = 0.95f };
-		arm_plant(pose, i, vec(0.190f, 0.050f, 0.700f), vec(0.6f, 0.5f, 0.0f));
+		arm_plant(pose, i, vec(0.190f, 0.050f, 0.625f), vec(0.6f, 0.5f, 0.0f));
 		pose->palm[i] = vec(0.0f, -0.10f, 1.0f);
 	}
 }
@@ -677,7 +703,7 @@ static void cobra(float t, int side, Pose *pose)
 	pose->nod = -0.10f - 0.12f * up;
 	pose->breath = up;
 	for (int i = LEFT; i <= RIGHT; i++) {
-		leg_plant(pose, i, vec(0.09f, 0.070f, -0.955f), vec(0.0f, -1.0f, 0.0f));
+		leg_straight(pose, i, vec(0.0f, -0.035f - 0.015f * up, -1.0f), vec(0.0f, -1.0f, 0.0f));
 		pose->foot[i] = (Foot){ .hung = true, .pitch = 0.95f };
 		arm_plant(pose, i, vec(0.235f, 0.050f, 0.285f), vec(0.35f, 0.45f, -1.0f));
 		pose->palm[i] = vec(0.0f, -0.25f, 1.0f);
@@ -687,8 +713,8 @@ static void cobra(float t, int side, Pose *pose)
 static void breathe(float t, int side, Pose *pose)
 {
 	(void)side;
-	// Cross-legged, hands on the knees.
-	const float full = wave(t);
+	// Cross-legged, hands on the knees; in for four tenths of the round and out for six.
+	const float full = move_breath(t);
 	pose->hips = vec(0.0f, 0.115f, 0.0f);
 	pose->pitch = -0.02f;
 	pose->bend = 0.04f - 0.05f * full;
@@ -717,7 +743,7 @@ static const Entry entries[MOVES] = {
 	[MOVE_JACKS] = { "jacks", { "Jumping jacks", "Jump your feet out as your arms go up",
 		"Too much? Step out instead of jumping", KIND_CARDIO, 0.95f, 1, false, true, false, 0.0f, 0.94f, jacks } },
 	[MOVE_HIGH_KNEES] = { "high-knees", { "High knees", "Run on the spot, knees up to your hips",
-		"Land softly on the balls of your feet", KIND_CARDIO, 0.68f, 2, false, true, false, 32.0f, 1.0f, high_knees } },
+		"Land softly on the balls of your feet", KIND_CARDIO, 0.76f, 2, false, true, false, 32.0f, 1.0f, high_knees } },
 	[MOVE_BUTT_KICKS] = { "butt-kicks", { "Heel kicks", "Jog on the spot, heels up behind you",
 		"Keep your knees pointing down", KIND_CARDIO, 0.72f, 2, false, true, false, 72.0f, 1.0f, butt_kicks } },
 	[MOVE_BOXING] = { "boxing", { "Shadow boxing", "Left, right, left, right: punch the air",
@@ -750,7 +776,7 @@ static const Entry entries[MOVES] = {
 	[MOVE_CRUNCH] = { "crunch", { "Crunches", "Curl your shoulders off the floor",
 		"Look at the ceiling, don't pull your neck", KIND_CORE, 2.6f, 1, false, false, true, 72.0f, 1.16f, crunch } },
 	[MOVE_CLIMBERS] = { "climbers", { "Mountain climbers", "From a push-up, run your knees to your chest",
-		"Hips low, shoulders over your hands", KIND_CORE, 0.95f, 2, false, false, true, 72.0f, 1.06f, climbers } },
+		"Hips low, shoulders over your hands", KIND_CORE, 1.20f, 2, false, false, true, 72.0f, 1.06f, climbers } },
 	[MOVE_DEAD_BUG] = { "dead-bug", { "Dead bug", "Stretch one arm and the other leg, then swap",
 		"Keep your lower back on the floor", KIND_CORE, 5.6f, 2, false, false, true, 72.0f, 1.04f, dead_bug } },
 	[MOVE_BIRD_DOG] = { "bird-dog", { "Bird dog", "On all fours, reach one arm and the other leg",
@@ -783,7 +809,7 @@ static const Entry entries[MOVES] = {
 	[MOVE_COBRA] = { "cobra", { "Cobra", "On your belly, press your chest up",
 		"Hips stay on the floor", KIND_STRETCH, 9.0f, 0, false, false, true, 70.0f, 1.02f, cobra } },
 	[MOVE_BREATHE] = { "breathe", { "Breathe", "Sit comfortably and follow the circle",
-		"In through your nose, out through your mouth", KIND_BREATH, 8.0f, 0, false, false, true, 0.0f, 1.25f, breathe } },
+		"In through your nose, out through your mouth", KIND_BREATH, 10.0f, 0, false, false, true, 0.0f, 1.25f, breathe } },
 };
 
 const Move *move_get(MoveId id)
@@ -810,4 +836,37 @@ void move_pose(MoveId id, float t, int side, Pose *pose)
 	pose_stand(pose);
 	if (id > MOVE_NONE && id < MOVES)
 		entries[id].move.pose(part(t, 1.0f), side, pose);
+}
+
+View move_view(MoveId id, int side, float x, float y, float scale)
+{
+	const Move *const move = move_get(id);
+	const float yaw = move->yaw * PI / 180.0f;
+	return (View){ .x = x, .y = y, .scale = scale * move->zoom, .yaw = move->sided && side == RIGHT ? -yaw : yaw,
+		.pitch = 0.17f };
+}
+
+static void draw_slab(DrawList *list, const View *view, const Vec corners[4], uint32_t argb)
+{
+	float points[4][2];
+	for (int i = 0; i < 4; i++)
+		view_place(view, corners[i], &points[i][0], &points[i][1]);
+	draw_shape(list, (const float (*)[2])points, 4, argb);
+}
+
+void move_scene(DrawList *list, MoveId id, const View *view, uint32_t argb)
+{
+	if (id == MOVE_WALL_SIT) {
+		const float back = -0.19f;
+		draw_slab(list, view, (const Vec[]){ { -0.62f, 0.0f, back }, { -0.62f, 1.75f, back }, { 0.62f, 1.75f, back },
+			{ 0.62f, 0.0f, back } }, argb_fade(argb, 0.22f));
+	}
+	if (!move_get(id)->mat)
+		return;
+	// As long as the figure lies, across it or along it.
+	const bool across = id == MOVE_SIDE_PLANK;
+	const float wide = across ? 0.98f : id == MOVE_BREATHE ? 0.62f : 0.36f;
+	const float far = across ? 0.34f : id == MOVE_BREATHE ? 0.44f : 1.02f;
+	draw_slab(list, view, (const Vec[]){ { -wide, 0.0f, -far }, { -wide, 0.0f, far }, { wide, 0.0f, far },
+		{ wide, 0.0f, -far } }, argb_fade(argb, 0.30f));
 }

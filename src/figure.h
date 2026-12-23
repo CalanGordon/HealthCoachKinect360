@@ -78,6 +78,8 @@ void figure_solve(const Pose *pose, Skeleton *skeleton);
 void figure_draw(DrawList *list, const Pose *pose, const View *view, const Look *look);
 // A place in the room on the screen.
 void view_place(const View *view, Vec at, float *x, float *y);
+// Where a leg hangs from.
+Vec figure_hip(const Pose *pose, int side);
 // The lowest any part of the figure reaches, metres above the floor.
 float figure_lowest(const Skeleton *skeleton);
 

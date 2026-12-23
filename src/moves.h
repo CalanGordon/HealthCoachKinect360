@@ -83,6 +83,13 @@ typedef struct {
 } Move;
 
 const Move *move_get(MoveId id);
+// How full the lungs are t of the way through MOVE_BREATHE, 0 to 1.
+float move_breath(float t);
+// How the figure is looked at for a move: a sided one from the side it is done on. `x` and `y` are where the middle of
+// the floor is on the screen, `scale` the pixels to a metre.
+View move_view(MoveId id, int side, float x, float y, float scale);
+// What stands or lies around the figure: a mat, or the wall to sit against.
+void move_scene(DrawList *list, MoveId id, const View *view, uint32_t argb);
 // The name a move goes by in the log, the history file and over the live link, and the move of such a name, or
 // MOVE_NONE.
 const char *move_key(MoveId id);

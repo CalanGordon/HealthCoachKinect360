@@ -19,7 +19,8 @@ cc -std=gnu17 -O2 -w -I"$fetched" -o "$work/font" tools/font.c -lm
 flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # The parts with no xsdk call in them.
 parts="src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
-coach="src/draw.c src/figure.c src/font.c src/moves.c src/put.c"
+coach="src/draw.c src/figure.c src/font.c src/moves.c src/plan.c src/pulse.c src/put.c src/session.c src/store.c \
+	src/thud.c"
 font="src/font_data.S -Wa,-I,$assets"
 
 host_test() {

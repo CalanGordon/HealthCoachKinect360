@@ -58,8 +58,9 @@ static void gallery(void)
 		for (uint32_t time = 0; time < TIMES; time++) {
 			Pose pose;
 			move_pose((MoveId)id, 0.02f + (float)time * (move->reps == 2 || move->seconds > 8.0f ? 0.25f : 0.155f), RIGHT, &pose);
-			const View view = { .x = left + 84.0f + (float)time * 157.0f, .y = top + 214.0f, .scale = 98.0f * move->zoom,
-				.yaw = move->yaw * 0.0174533f, .pitch = 0.17f };
+			const View view = move_view((MoveId)id, RIGHT, left + 84.0f + (float)time * 157.0f, top + 206.0f, 92.0f);
+			if (time == 0)
+				move_scene(&list, (MoveId)id, &view, 0xFF35C6A0);
 			figure_draw(&list, &pose, &view, &look);
 		}
 		picture_draw(&picture, &list);
