@@ -105,6 +105,10 @@ static void test_workout(void)
 	start_over(NULL);
 	check(coach.screen == SCREEN_HOME && coach.workout == WORKOUT_WAKE_UP, "the first day begins with a soft workout");
 	look("home, new");
+	input.pad_connected = false;
+	press(0);
+	look("home, with the controller off");
+	input.pad_connected = true;
 	for (int i = 0; i < COACH_LISTED; i++) {
 		press(PAD_DOWN);
 		look(workout_get(coach.workout)->name);
@@ -357,6 +361,7 @@ static void test_monkey(void)
 		input.kinect.thuds += dice % 61 == 0;
 		input.kinect.stray_count = dice % 181;
 		input.kinect.plugged = dice % 311 != 0;
+		input.pad_connected = dice % 401 != 0;
 		if (dice % 499 == 0) {
 			input.when.minute = (input.when.minute + 317) % 1440;
 			input.when.day += dice % 3;

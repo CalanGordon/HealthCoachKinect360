@@ -362,11 +362,19 @@ link_busy() {
 
 # link_push <a .xex> [the build it should then say it is]: sends the app a new build, which it checks, puts in its own
 # place and starts; then waits for the run that follows to answer. Fails if another build does: the app goes back to
-# the one before when a new one stops before it has settled.
+# the one before when a new one stops before it has settled. A build that breaks off on the way is sent again, twice at most:
+# the app keeps running and has taken nothing until every byte is there and its SHA-256 is right.
 link_push() {
 	_push_bytes=$(wc -c <"$1" | tr -d ' ')
 	_push_sum=$(openssl dgst -sha256 -r "$1" | cut -d' ' -f1)
-	link_curl "/xex?size=$_push_bytes&sha256=$_push_sum" --max-time 600 -T "$1" || return 1
+	_push_tries=1
+	until link_curl "/xex?size=$_push_bytes&sha256=$_push_sum" --max-time 600 -T "$1"; do
+		[ "$_push_tries" -lt 3 ] || return 1
+		_push_tries=$((_push_tries + 1))
+		warn "the build didn't arrive whole; sending it again"
+		sleep 3
+		link_wait 20 || return 1
+	done
 	_push_at=$(date +%s)
 	while :; do
 		sleep 2

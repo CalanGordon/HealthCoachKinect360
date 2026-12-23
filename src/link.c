@@ -37,6 +37,8 @@ enum {
 	LOOK_MS = 250,
 	RETRY_MS = 1000,
 	RECEIVE_SECONDS = 5,
+	// A build is a megabyte, and a home's wireless network can stand still for seconds.
+	BODY_SECONDS = 20,
 	SEND_SECONDS = 15,
 	HEAD_SECONDS = 10,
 	RECEIVE_BUFFER = 255 * 1024,
@@ -63,6 +65,8 @@ typedef struct {
 	const char *early;
 	size_t early_bytes;
 	uint32_t body_left;
+	// Why the body broke off: 0 if the other side closed.
+	int broke;
 } Call;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -173,8 +177,10 @@ static size_t next_body(Call *call, const uint8_t **bytes)
 	}
 	const size_t most = call->body_left < sizeof work ? call->body_left : sizeof work;
 	const ssize_t got = recv(call->fd, work, most, 0);
-	if (got <= 0)
+	if (got <= 0) {
+		call->broke = got < 0 ? errno : 0;
 		return 0;
+	}
 	*bytes = work;
 	call->body_left -= (uint32_t)got;
 	return (size_t)got;
@@ -489,6 +495,8 @@ static void serve_update(Call *call)
 		return;
 	}
 	app_log("link: a new build of %u bytes is arriving", (unsigned)size);
+	const struct timeval patience = { .tv_sec = BODY_SECONDS };
+	(void)setsockopt(call->fd, SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof patience);
 	const double began = clock_seconds();
 	if (call->request.expects_continue) {
 		static const char go_on[] = "HTTP/1.1 100 Continue\r\n\r\n";
@@ -504,8 +512,14 @@ static void serve_update(Call *call)
 	else
 		wrong = update_finish(&update, &new_image, &kept);
 	if (wrong) {
-		app_log("link: the new build isn't taken: %s", wrong);
-		answer_text(call->fd, 422, wrong);
+		char why[160];
+		if (call->body_left > 0)
+			(void)put(why, sizeof why, "%s: %u of %u after %.1f s, errno %d", wrong, (unsigned)(size - call->body_left),
+				(unsigned)size, clock_seconds() - began, call->broke);
+		else
+			(void)put(why, sizeof why, "%s", wrong);
+		app_log("link: the new build isn't taken: %s", why);
+		answer_text(call->fd, 422, why);
 		return;
 	}
 	char text[128];

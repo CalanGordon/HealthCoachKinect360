@@ -104,6 +104,15 @@ static float draw_footer(const Coach *coach, DrawList *list, uint32_t argb, cons
 	return draw_text(list, FONT_SMALL, UI_RIGHT, UI_HINTS_Y, DRAW_RIGHT, argb_fade(argb, 1.0f - note_share(coach)), text);
 }
 
+// What the buttons do, or why nothing answers them: controllers turn themselves off after a while.
+static void draw_hints(const Coach *coach, DrawList *list, const UiHint *hints, uint32_t count)
+{
+	if (coach->input.pad_connected)
+		(void)ui_hints(list, hints, count);
+	else
+		(void)draw_text(list, FONT_SMALL, UI_LEFT, UI_HINTS_Y, DRAW_LEFT, UI_SOFT, "Controller off. Hold its Guide button to turn it on.");
+}
+
 static void draw_kinect_chip(const Coach *coach, DrawList *list)
 {
 	const CoachKinect *const kinect = &coach->input.kinect;
@@ -172,7 +181,7 @@ static void draw_home(const Coach *coach, DrawList *list)
 
 	static const UiHint hints[] = { { UI_A, "Open" }, { UI_X, "Progress" }, { UI_Y, "Pulse" }, { UI_START, "Settings" },
 		{ UI_B, "Leave" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 	draw_kinect_chip(coach, list);
 	if (coach->leaving) {
 		draw_curtain(list, 1.0f);
@@ -228,7 +237,7 @@ static void draw_detail(const Coach *coach, DrawList *list)
 	(void)draw_text(list, FONT_HEAD, 900.0f, 578.0f, DRAW_CENTRE, UI_TEXT, move->name);
 	(void)draw_text(list, FONT_SMALL, 900.0f, 610.0f, DRAW_CENTRE, UI_SOFT, move->cue);
 	static const UiHint hints[] = { { UI_A, "Start" }, { UI_ACROSS, "Level" }, { UI_UPRIGHT, "Moves" }, { UI_B, "Back" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 	(void)draw_footer(coach, list, UI_DIM, "Stop if anything hurts. Unsure? Ask your doctor first.");
 }
 
@@ -357,7 +366,7 @@ static void draw_player(const Coach *coach, DrawList *list)
 
 	draw_steps(coach, list);
 	static const UiHint hints[] = { { UI_A, "Pause" }, { UI_ACROSS, "Back or skip" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 	put_clock(text, sizeof text, session_all_left(session));
 	const float width = draw_footer(coach, list, UI_SOFT, "to go");
 	(void)draw_text(list, FONT_BODY, UI_RIGHT - width - 8.0f, UI_HINTS_Y, DRAW_RIGHT, argb_fade(UI_TEXT, 1.0f - note_share(coach)), text);
@@ -434,7 +443,7 @@ static void draw_done(const Coach *coach, DrawList *list)
 		? "Then the next one is a little longer." : next < result->level ? "Then the next one is a little shorter."
 		: "Then the next one stays as it is.");
 	static const UiHint hints[] = { { UI_A, "Save" }, { UI_ACROSS, "Choose" }, { UI_B, "Skip this" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 }
 
 // Pulse ---------------------------------------------------------------------------------------------------------------
@@ -509,7 +518,7 @@ static void draw_pulse(const Coach *coach, DrawList *list)
 		draw_disc(list, 568.0f + (float)i * 28.0f, 420.0f, 8.0f, i < coach->taps.count ? coach->accent : UI_LINE);
 	draw_pulse_history(coach, list);
 	static const UiHint hints[] = { { UI_A, "Every beat" }, { UI_X, "Start over" }, { UI_B, "Back" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 	(void)draw_footer(coach, list, UI_DIM, "Your own count, not a medical reading.");
 }
 
@@ -593,7 +602,7 @@ static void draw_progress(const Coach *coach, DrawList *list)
 		(void)draw_text(list, FONT_SMALL, 1198.0f, base, DRAW_RIGHT, UI_DIM, done->whole ? feel_words[done->feel] : "part");
 	}
 	static const UiHint hints[] = { { UI_B, "Back" } };
-	(void)ui_hints(list, hints, 1);
+	draw_hints(coach, list, hints, 1);
 	const Pulse *const pulse = store_resting_pulse(store);
 	if (pulse) {
 		(void)put(text, sizeof text, "Last pulse at rest: %u", (unsigned)pulse->bpm);
@@ -641,7 +650,7 @@ static void draw_settings(const Coach *coach, DrawList *list)
 		? coach->input.link_used ? "The live link to your Mac is on, and in use." : "The live link to your Mac is on."
 		: "The live link is off.");
 	static const UiHint hints[] = { { UI_ACROSS, "Change" }, { UI_UPRIGHT, "Choose" }, { UI_B, "Back" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 	draw_kinect_chip(coach, list);
 }
 
@@ -683,7 +692,7 @@ static void draw_kinect(const Coach *coach, DrawList *list)
 	(void)draw_text_box(list, FONT_SMALL, left, 548.0f, 1100.0f, DRAW_LEFT, UI_SOFT,
 		"It can only feel you if the floor or the shelf it stands on passes the shake on. If the bars never reach the blue line, the coach simply goes without: nothing else needs it.");
 	static const UiHint hints[] = { { UI_X, "Count from zero" }, { UI_B, "Back" } };
-	(void)ui_hints(list, hints, sizeof hints / sizeof hints[0]);
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 }
 
 // All of it -----------------------------------------------------------------------------------------------------------

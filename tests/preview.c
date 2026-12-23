@@ -241,6 +241,9 @@ static void screens(void)
 	input.kinect.thuds += 4;
 	pass(0.1);
 	shoot("screen-21-kinect");
+	input.pad_connected = false;
+	order("screen", "home", 1.0);
+	shoot("screen-22-controller-off");
 }
 
 int main(int argc, char **argv)

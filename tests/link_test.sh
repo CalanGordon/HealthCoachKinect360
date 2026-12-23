@@ -99,6 +99,11 @@ sum=$(sha256sum new.xex | cut -d' ' -f1)
 check "a build with another hash" "$(code -T new.xex "$url/xex?size=3000004&sha256=$(printf '%064d' 0)")" 422
 check "a build of another size" "$(code -T new.xex "$url/xex?size=3000005&sha256=$sum")" 400
 check "the old build stays" "$(cmp default.xex was.xex && echo same)" same
+# One that breaks off on the way: curl gives up after a second, with most of it still to come.
+signed -o /dev/null --limit-rate 400k --max-time 1 -T new.xex "$url/xex?size=3000004&sha256=$sum" 2> /dev/null || true
+check "still there after a build that broke off" "$(code "$url/state")" 200
+check "the old build stays again" "$(cmp default.xex was.xex && echo same)" same
+check "no part is left of it" "$(ls | grep -c 'part$' || true)" 0
 tail -c +2 new.xex > not.xex
 check "not a build" "$(code -T not.xex "$url/xex?size=3000003&sha256=$(sha256sum not.xex | cut -d' ' -f1)")" 422
 check "a build" "$(code -T new.xex "$url/xex?size=3000004&sha256=$sum")" 200
@@ -118,6 +123,7 @@ holds "pressed" "$(cat out.txt)" "press 1000 for 200 ms"
 holds "pressed two at once" "$(cat out.txt)" "press 0300 for 200 ms"
 holds "commanded" "$(cat out.txt)" "command go, value far away"
 holds "asked for the update" "$(cat out.txt)" "asked 3, image default.xex"
+holds "says how far a build got" "$(cat out.txt)" "of 3000004 after"
 holds "refused" "$(cat out.txt)" "signed with another key"
 check "the key isn't in the output" "$(grep -c "$key" out.txt || true)" 0
 [ "$failed" -eq 0 ] || cat out.txt
