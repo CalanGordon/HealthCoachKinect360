@@ -24,6 +24,7 @@ add_executable(app
 	src/draw_console.c
 	src/figure.c
 	src/files.c
+	src/follow.c
 	src/font.c
 	src/font_data.S
 	src/guard.c
@@ -32,6 +33,7 @@ add_executable(app
 	src/link_proto.c
 	src/main.c
 	src/moves.c
+	src/outline.c
 	src/pad.c
 	src/pad_console.c
 	src/plan.c
@@ -55,9 +57,11 @@ add_executable(app
 set_target_properties(app PROPERTIES C_STANDARD 17 C_EXTENSIONS ON)
 target_compile_options(app PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)
 target_include_directories(app PRIVATE third_party/xsdk)
-# Working out a frame's shapes is most of what a frame takes: no infinities and no errno to look out for there, which leaves
-# the CPU's own instructions for square roots and for the greater of two.
-set_source_files_properties(src/draw.c src/figure.c src/font.c src/moves.c src/screens.c src/stage.c src/synth.c src/ui.c
+# Working out a frame's shapes is most of what a frame takes, and following the player's joints most of what a picture of the
+# Kinect's does: no infinities and no errno to look out for there, which leaves the CPU's own instructions for square roots
+# and for the greater of two.
+set_source_files_properties(src/draw.c src/figure.c src/follow.c src/font.c src/moves.c src/outline.c src/screens.c
+	src/stage.c src/synth.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
 # So is making the Kinect's pictures small: whole numbers only, in loops that the CPU's vector unit takes eight at a time.
 set_source_files_properties(src/depth.c PROPERTIES COMPILE_OPTIONS "-O3")

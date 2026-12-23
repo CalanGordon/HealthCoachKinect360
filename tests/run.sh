@@ -52,6 +52,21 @@ coach_test() {
 play_test() {
 	cc $flags -o "$work/play_test" tests/play_test.c $coach $font -lm && "$work/play_test"
 }
+# The tracker at its full speed, through every exercise; and through some of them with the sanitizers.
+tracker="tests/body_test.c tests/scene.c tests/picture.c src/app_log.c $coach $font"
+body_test() {
+	for file in outline follow depth; do
+		cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
+			-c -o "$work/fast_$file.o" "src/$file.c" || return 1
+	done
+	cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
+		"$work/fast_outline.o" "$work/fast_follow.o" "$work/fast_depth.o" -lm && "$work/body_test" "$pictures"
+}
+body_check() {
+	mkdir -p "$work/unseen" &&
+		cc $flags -pthread -isystem "$fetched" -o "$work/body_check" $tracker src/depth.c src/outline.c src/follow.c -lm &&
+		"$work/body_check" "$work/unseen" 5
+}
 synth_test() {
 	cc $flags -o "$work/synth_test" tests/synth_test.c src/synth.c src/put.c -lm && "$work/synth_test"
 }
@@ -60,7 +75,7 @@ preview() {
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test coach_test play_test synth_test preview"
+jobs="host_test link_test depth_test camera_test coach_test play_test body_test body_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done
