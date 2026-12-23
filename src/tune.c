@@ -9,7 +9,7 @@ static struct {
 	uint32_t most;
 } tunes[TUNES] = {
 	[TUNE_SPEED] = { "speed", 1, 1, 60 },
-	[TUNE_TILT_HZ] = { "tilt_hz", 2, 0, 100 },
+	[TUNE_TILT_HZ] = { "tilt_hz", 100, 0, 100 },
 };
 
 uint32_t tune(Tune which)

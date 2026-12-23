@@ -92,6 +92,21 @@ static void solve_foot(const Pose *pose, Skeleton *skeleton, int side)
 	skeleton->toe[side] = vec_along(vec_along(skeleton->ankle[side], sole, 0.055f), toward, 0.135f);
 }
 
+// The trunk, the head and where the limbs begin, by the three ways they stand and where the hips are.
+static void stack(Skeleton *skeleton)
+{
+	skeleton->waist = vec_along(skeleton->hips_at, skeleton->hips.up, LOW_SPINE);
+	skeleton->chest_at = vec_along(skeleton->waist, skeleton->chest.up, HIGH_SPINE + 0.008f * skeleton->breath);
+	skeleton->neck = vec_along(skeleton->chest_at, skeleton->chest.up, 0.070f);
+	skeleton->skull = vec_along(vec_along(skeleton->neck, skeleton->head.up, 0.155f), skeleton->head.forward, 0.012f);
+	for (int side = LEFT; side <= RIGHT; side++) {
+		const float s = side == LEFT ? -1.0f : 1.0f;
+		skeleton->shoulder[side] = vec_along(skeleton->chest_at, skeleton->chest.right, s * SHOULDER_HALF);
+		skeleton->hip[side] = vec_along(vec_along(skeleton->hips_at, skeleton->hips.right, s * HIP_HALF),
+			skeleton->hips.up, -HIP_DROP);
+	}
+}
+
 void figure_solve(const Pose *pose, Skeleton *skeleton)
 {
 	const Basis room = { RIGHTWARD, UPWARD, FORWARD };
@@ -100,15 +115,9 @@ void figure_solve(const Pose *pose, Skeleton *skeleton)
 	skeleton->chest = turned(skeleton->hips, pose->twist, pose->bend, pose->side);
 	skeleton->head = turned(skeleton->chest, pose->look, pose->nod, pose->tilt);
 	skeleton->hips_at = pose->hips;
-	skeleton->waist = vec_along(pose->hips, skeleton->hips.up, LOW_SPINE);
-	skeleton->chest_at = vec_along(skeleton->waist, skeleton->chest.up, HIGH_SPINE + 0.008f * pose->breath);
-	skeleton->neck = vec_along(skeleton->chest_at, skeleton->chest.up, 0.070f);
-	skeleton->skull = vec_along(vec_along(skeleton->neck, skeleton->head.up, 0.155f), skeleton->head.forward, 0.012f);
+	skeleton->breath = pose->breath;
+	stack(skeleton);
 	for (int side = LEFT; side <= RIGHT; side++) {
-		const float s = side == LEFT ? -1.0f : 1.0f;
-		skeleton->shoulder[side] = vec_along(skeleton->chest_at, skeleton->chest.right, s * SHOULDER_HALF);
-		skeleton->hip[side] = vec_along(vec_along(pose->hips, skeleton->hips.right, s * HIP_HALF), skeleton->hips.up,
-			-HIP_DROP);
 		const float arm = solve_limb(&pose->arm[side], &skeleton->chest, skeleton->shoulder[side], UPPER_ARM, FOREARM,
 			&skeleton->elbow[side], &skeleton->wrist[side]);
 		const float leg = solve_limb(&pose->leg[side], &skeleton->hips, skeleton->hip[side], THIGH, SHIN,
@@ -118,6 +127,72 @@ void figure_solve(const Pose *pose, Skeleton *skeleton)
 		skeleton->hand[side] = vec_along(skeleton->wrist[side], vec_unit(pose->palm[side], forearm), 0.065f);
 		solve_foot(pose, skeleton, side);
 	}
+}
+
+static Basis basis_between(const Basis *from, const Basis *to, float share)
+{
+	// From lying on the back to lying on the belly is by way of sitting up, facing the viewer.
+	const float midway = 4.0f * share * (1.0f - share);
+	Basis made;
+	made.up = vec_unit(vec_along(vec_mix(from->up, to->up, share), UPWARD, 0.4f * midway), UPWARD);
+	made.forward = vec_square(vec_along(vec_mix(from->forward, to->forward, share), FORWARD, 0.3f * midway), made.up,
+		to->forward);
+	made.right = vec_cross(made.up, made.forward);
+	return made;
+}
+
+// The end of a bone that points from the way it had to the way it gets, swinging out where those are opposite.
+static Vec bone_between(Vec at, float length, Vec from, Vec from_end, Vec to, Vec to_end, float share, Vec out)
+{
+	const Vec before = vec_unit(vec_sub(from_end, from), out);
+	const Vec after = vec_unit(vec_sub(to_end, to), out);
+	const Vec way = vec_along(vec_mix(before, after, share), out, 0.8f * share * (1.0f - share));
+	return vec_along(at, vec_unit(way, out), length);
+}
+
+static void lift(Skeleton *skeleton, float by)
+{
+	Vec *const singles[] = { &skeleton->hips_at, &skeleton->waist, &skeleton->chest_at, &skeleton->neck, &skeleton->skull };
+	for (uint32_t i = 0; i < sizeof singles / sizeof singles[0]; i++)
+		singles[i]->y += by;
+	Vec *const pairs[] = { skeleton->shoulder, skeleton->elbow, skeleton->wrist, skeleton->hand, skeleton->hip,
+		skeleton->knee, skeleton->ankle, skeleton->heel, skeleton->toe };
+	for (uint32_t i = 0; i < sizeof pairs / sizeof pairs[0]; i++) {
+		pairs[i][LEFT].y += by;
+		pairs[i][RIGHT].y += by;
+	}
+}
+
+void figure_between(const Skeleton *from, const Skeleton *to, float share, Skeleton *made)
+{
+	made->short_by = 0.0f;
+	made->breath = from->breath + (to->breath - from->breath) * share;
+	made->hips = basis_between(&from->hips, &to->hips, share);
+	made->chest = basis_between(&from->chest, &to->chest, share);
+	made->head = basis_between(&from->head, &to->head, share);
+	made->hips_at = vec_mix(from->hips_at, to->hips_at, share);
+	stack(made);
+	for (int side = LEFT; side <= RIGHT; side++) {
+		const Vec out = vec_scale(made->chest.right, side == LEFT ? -1.0f : 1.0f);
+		made->elbow[side] = bone_between(made->shoulder[side], UPPER_ARM, from->shoulder[side], from->elbow[side],
+			to->shoulder[side], to->elbow[side], share, out);
+		made->wrist[side] = bone_between(made->elbow[side], FOREARM, from->elbow[side], from->wrist[side],
+			to->elbow[side], to->wrist[side], share, out);
+		made->hand[side] = bone_between(made->wrist[side], 0.065f, from->wrist[side], from->hand[side],
+			to->wrist[side], to->hand[side], share, out);
+		made->knee[side] = bone_between(made->hip[side], THIGH, from->hip[side], from->knee[side], to->hip[side],
+			to->knee[side], share, made->hips.forward);
+		made->ankle[side] = bone_between(made->knee[side], SHIN, from->knee[side], from->ankle[side], to->knee[side],
+			to->ankle[side], share, vec_scale(made->hips.forward, -1.0f));
+		made->heel[side] = vec_add(made->ankle[side], vec_mix(vec_sub(from->heel[side], from->ankle[side]),
+			vec_sub(to->heel[side], to->ankle[side]), share));
+		made->toe[side] = vec_add(made->ankle[side], vec_mix(vec_sub(from->toe[side], from->ankle[side]),
+			vec_sub(to->toe[side], to->ankle[side]), share));
+	}
+	// Never through the floor, by more than a pose of its own may be.
+	const float under = -0.030f - figure_lowest(made);
+	if (under > 0.0f)
+		lift(made, under);
 }
 
 Vec figure_hip(const Pose *pose, int side)
@@ -247,11 +322,11 @@ static void make_leg(Group *group, const View *view, const Skeleton *skeleton, c
 	wear(group, 0);
 }
 
-static void make_trunk(Group *group, const View *view, const Pose *pose, const Skeleton *skeleton, const Look *look)
+static void make_trunk(Group *group, const View *view, const Skeleton *skeleton, const Look *look)
 {
 	const Basis *const chest = &skeleton->chest;
 	const Vec ribs = vec_along(skeleton->chest_at, chest->up, -0.115f);
-	const float full = 0.092f + 0.010f * pose->breath;
+	const float full = 0.092f + 0.010f * skeleton->breath;
 	add_part(group, view, (const Ball[]){ { skeleton->hip[LEFT], 0.088f }, { skeleton->hip[RIGHT], 0.088f },
 		{ vec_along(skeleton->waist, skeleton->hips.up, -0.06f), 0.112f } }, 3, look->shorts, 0.0f);
 	add_part(group, view, (const Ball[]){ { vec_along(skeleton->chest_at, chest->up, 0.02f), 0.050f },
@@ -317,15 +392,20 @@ void figure_draw(DrawList *list, const Pose *pose, const View *view, const Look 
 {
 	Skeleton skeleton;
 	figure_solve(pose, &skeleton);
-	draw_shadow(list, view, &skeleton);
+	figure_draw_solved(list, &skeleton, view, look);
+}
+
+void figure_draw_solved(DrawList *list, const Skeleton *skeleton, const View *view, const Look *look)
+{
+	draw_shadow(list, view, skeleton);
 	static Group groups[GROUPS];
 	memset(groups, 0, sizeof groups);
-	make_trunk(&groups[0], view, pose, &skeleton, look);
-	make_head(&groups[1], view, &skeleton, look);
-	make_leg(&groups[2], view, &skeleton, look, LEFT);
-	make_leg(&groups[3], view, &skeleton, look, RIGHT);
-	make_arm(&groups[4], view, &skeleton, look, LEFT);
-	make_arm(&groups[5], view, &skeleton, look, RIGHT);
+	make_trunk(&groups[0], view, skeleton, look);
+	make_head(&groups[1], view, skeleton, look);
+	make_leg(&groups[2], view, skeleton, look, LEFT);
+	make_leg(&groups[3], view, skeleton, look, RIGHT);
+	make_arm(&groups[4], view, skeleton, look, LEFT);
+	make_arm(&groups[5], view, skeleton, look, RIGHT);
 	uint32_t order[GROUPS];
 	for (uint32_t i = 0; i < GROUPS; i++) {
 		groups[i].near /= (float)groups[i].count;

@@ -87,7 +87,10 @@ void draw_shape(DrawList *list, const float (*points)[2], uint32_t count, uint32
 float draw_text(DrawList *list, FontFace face, float x, float y, DrawAlign align, uint32_t argb, const char *utf8);
 // The same, `scale` times the size, about its middle on the baseline.
 void draw_text_scaled(DrawList *list, FontFace face, float x, float y, float scale, uint32_t argb, const char *utf8);
-// Lines no wider than `width`, broken between words, the first baseline at y; returns the last one's.
-float draw_text_box(DrawList *list, FontFace face, float x, float y, float width, uint32_t argb, const char *utf8);
+// Lines no wider than `width`, broken between words, each set to x as `align` says, the first baseline at y; returns the
+// last one's. And how many lines that makes.
+float draw_text_box(DrawList *list, FontFace face, float x, float y, float width, DrawAlign align, uint32_t argb,
+	const char *utf8);
+uint32_t draw_text_lines(FontFace face, float width, const char *utf8);
 
 #endif

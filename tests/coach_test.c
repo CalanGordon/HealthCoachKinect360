@@ -50,9 +50,11 @@ static void test_moves(void)
 		const Move *const move = move_get((MoveId)id);
 		check(move->name && move->cue && move->tip && move->pose && move->seconds > 0.0f, move_key((MoveId)id));
 		check(move_find(move_key((MoveId)id)) == (MoveId)id, "a move is found by its key");
-		check(font_width(FONT_TITLE, move->name) <= 620.0f, move->name);
-		check(font_width(FONT_BODY, move->cue) <= 640.0f, move->cue);
-		check(font_width(FONT_SMALL, move->tip) <= 640.0f, move->tip);
+		// As the workout's screen and a workout's own page set them (src/screens.c).
+		(void)put(what, sizeof what, "%s%s", move->name, move->sided ? " \xC2\xB7 right" : "");
+		check(font_width(FONT_HEAD, what) <= 480.0f, what);
+		check(draw_text_lines(FONT_BODY, 470.0f, move->cue) <= 2 && font_width(FONT_SMALL, move->cue) <= 620.0f, move->cue);
+		check(draw_text_lines(FONT_SMALL, 470.0f, move->tip) <= 2, move->tip);
 		for (int side = LEFT; side <= (move->sided ? RIGHT : LEFT); side++) {
 			float short_by = 0.0f;
 			float lowest = 1.0f;
@@ -97,6 +99,43 @@ static void test_moves(void)
 	}
 }
 
+// Going from any move to any other: it starts as the one and ends as the other, and its bones keep their length.
+static void test_between(void)
+{
+	float worst = 0.0f;
+	float apart = 0.0f;
+	float lowest = 1.0f;
+	for (int from = MOVE_NONE + 1; from < MOVES; from++) {
+		for (int to = MOVE_NONE + 1; to < MOVES; to++) {
+			Pose pose;
+			Skeleton a;
+			Skeleton b;
+			move_pose((MoveId)from, 0.3f, LEFT, &pose);
+			figure_solve(&pose, &a);
+			move_pose((MoveId)to, 0.1f, RIGHT, &pose);
+			figure_solve(&pose, &b);
+			for (int i = 0; i <= 10; i++) {
+				Skeleton made;
+				figure_between(&a, &b, (float)i / 10.0f, &made);
+				for (int side = LEFT; side <= RIGHT; side++) {
+					worst = fmaxf(worst, fabsf(vec_length(vec_sub(made.knee[side], made.hip[side])) - 0.420f));
+					worst = fmaxf(worst, fabsf(vec_length(vec_sub(made.elbow[side], made.shoulder[side])) - 0.280f));
+				}
+				lowest = fminf(lowest, figure_lowest(&made));
+				if (i == 0)
+					apart = fmaxf(apart, farthest_joint(&a, &made));
+				if (i == 10)
+					apart = fmaxf(apart, farthest_joint(&b, &made));
+			}
+		}
+	}
+	printf("between moves: bones off by %.1f mm, ends by %.1f mm, lowest %.0f mm\n", (double)worst * 1000.0,
+		(double)apart * 1000.0, (double)lowest * 1000.0);
+	check(worst < 0.002f, "bones keep their length between two moves");
+	check(apart < 0.012f, "it starts and ends where the moves are");
+	check(lowest > -0.032f, "it stays above the floor in between");
+}
+
 static void test_font(void)
 {
 	check(font_open(font_data, font_data_bytes()), "the lettering reads");
@@ -115,6 +154,10 @@ static void test_plans(void)
 	for (int id = WORKOUT_NONE + 1; id < WORKOUTS; id++) {
 		const Workout *const workout = workout_get((WorkoutId)id);
 		check(workout->name && workout->line && workout->about && workout->argb >> 24 == 0xFF, workout_key((WorkoutId)id));
+		// As the first screen's panel and the workout's own page set them.
+		check(font_width(FONT_TITLE, workout->name) <= 620.0f, workout->name);
+		check(draw_text_lines(FONT_BODY, 310.0f, workout->line) <= 3, workout->line);
+		check(draw_text_lines(FONT_SMALL, 500.0f, workout->about) <= 4, workout->about);
 		check(workout_find(workout_key((WorkoutId)id)) == (WorkoutId)id, "a workout is found by its key");
 		uint32_t before = 0;
 		for (int level = LEVEL_LOWEST; level <= LEVEL_HIGHEST; level++) {
@@ -338,6 +381,7 @@ int main(void)
 {
 	test_font();
 	test_moves();
+	test_between();
 	test_plans();
 	test_session();
 	test_store();

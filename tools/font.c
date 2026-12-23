@@ -26,8 +26,8 @@ typedef struct {
 
 // In the order of src/font.h's FontFace.
 static const FaceSpec specs[] = {
-	{ 0, 21.0f, 2, false }, { 0, 27.0f, 2, false }, { 1, 34.0f, 2, false }, { 1, 56.0f, 1, false },
-	{ 1, 148.0f, 1, true },
+	{ 0, 25.0f, 2, false }, { 0, 31.0f, 2, false }, { 1, 38.0f, 2, false }, { 1, 62.0f, 1, false },
+	{ 1, 184.0f, 1, true },
 };
 enum { FACES = sizeof specs / sizeof specs[0] };
 

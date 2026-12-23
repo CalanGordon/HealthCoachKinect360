@@ -1,0 +1,170 @@
+// The coach itself: which screen is up, what the buttons do there and what comes of it. It knows nothing of the
+// console: once a frame src/main.c tells it the time, the buttons and what the Kinect says, and does what it asks for;
+// src/screens.c draws it. No xsdk call in it, so GitHub's machine plays it through (tests/coach_test.c).
+
+#ifndef APP_COACH_H
+#define APP_COACH_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "draw.h"
+#include "plan.h"
+#include "pulse.h"
+#include "session.h"
+#include "stage.h"
+#include "store.h"
+#include "synth.h"
+
+typedef enum {
+	SCREEN_HOME,
+	SCREEN_DETAIL,
+	SCREEN_PLAYER,
+	SCREEN_DONE,
+	SCREEN_PULSE,
+	SCREEN_PROGRESS,
+	SCREEN_SETTINGS,
+	SCREEN_KINECT,
+	SCREENS,
+} Screen;
+
+// What the Kinect says, as far as an app like this one may ask it.
+typedef struct {
+	// Asked yet, plugged in, and ready.
+	bool known;
+	bool plugged;
+	bool ready;
+	int32_t angle;
+	uint32_t reads;
+	// Landings its accelerometer has felt since the app began; how far it strays from rest now, and what counts as one.
+	uint32_t thuds;
+	float stray;
+	float threshold;
+	// How far it strayed of late, the oldest first.
+	const float *strays;
+	uint32_t stray_count;
+} CoachKinect;
+
+typedef struct {
+	// Seconds since the last frame; on a clock that only goes forward; and how many times as fast a workout runs, for
+	// trying one out.
+	double passed;
+	double now;
+	uint32_t speed;
+	When when;
+	// PAD_* bits: gone down since the last frame, and the directions again and again while held.
+	uint16_t pressed;
+	uint16_t repeated;
+	bool pad_connected;
+	bool guide_open;
+	CoachKinect kinect;
+	// Whether the live link is on, and in use.
+	bool link_on;
+	bool link_used;
+} CoachInput;
+
+typedef struct {
+	// A bit for each SOUND_* to play, and the music to be heard.
+	uint32_t sounds;
+	Music music;
+	bool resting;
+	// The motors, 0 to 1, for so long.
+	float shake_low;
+	float shake_high;
+	uint32_t shake_ms;
+	// The store has changed; the user wants to leave.
+	bool keep;
+	bool leave;
+} CoachOutput;
+
+// What a run hands to the next one, if the app has to start again.
+typedef struct {
+	uint32_t magic;
+	uint32_t screen;
+	uint32_t workout;
+	int32_t level;
+	uint32_t step;
+	uint32_t worked;
+	uint32_t choice;
+} CoachResume;
+
+typedef enum { MENU_CARRY_ON, MENU_SKIP, MENU_AGAIN, MENU_END, MENU_ITEMS } MenuItem;
+typedef enum { SETTING_MUSIC, SETTING_SOUNDS, SETTING_RUMBLE, SETTING_KINECT, SETTINGS } Setting;
+
+enum {
+	COACH_MOVES_MAX = 16,
+	COACH_NOTE_BYTES = 80,
+};
+
+typedef struct {
+	Store store;
+	CoachInput input;
+	Screen screen;
+	// Since the screen came up, and since the coach began, seconds.
+	double screen_age;
+	double age;
+	Stage stage;
+	// The colour of it all, going over to the one wanted.
+	uint32_t accent;
+	// Home: which workout is picked, 0 for the first, and where the marker is on its way there; what the coach advises.
+	uint32_t choice;
+	float choice_at;
+	Advice advice;
+	// Whether it asks if the user really wants to leave.
+	bool leaving;
+	// A workout's own page: which, how hard, what that comes to, each of its moves once, and the one being shown.
+	WorkoutId workout;
+	int level;
+	Plan plan;
+	MoveId moves[COACH_MOVES_MAX];
+	uint32_t move_count;
+	uint32_t move_at;
+	double move_age;
+	// The workout under way. Its menu is open while it stands still.
+	Session session;
+	bool menu_open;
+	double menu_age;
+	uint32_t menu;
+	float menu_at;
+	// Landings felt in moves that jump, and when the last one was, on the coach's age.
+	uint32_t landings;
+	double landing_age;
+	uint32_t thuds_before;
+	bool breathing_in;
+	// How it went, and how it felt.
+	Done result;
+	Feel feel;
+	// The pulse being counted.
+	PulseTaps taps;
+	double tap_age;
+	bool pulse_after;
+	uint32_t pulse_kept;
+	uint32_t setting;
+	float setting_at;
+	// The landings before the Kinect's page was opened or set back.
+	uint32_t thuds_from;
+	// A word at the top for a few seconds.
+	char note[COACH_NOTE_BYTES];
+	double note_left;
+} Coach;
+
+// `kept` is what the store's file holds, or NULL; `resume` what the run before handed over, or NULL.
+void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const CoachInput *input);
+void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output);
+void coach_resume(const Coach *coach, CoachResume *resume);
+// Something to do from the live link (mac/live.sh do); coach_knows says whether there is a command of that name at all.
+bool coach_command(Coach *coach, const char *name, const char *value, CoachOutput *output);
+bool coach_knows(const char *name);
+// The coach's part of the app's state as JSON fields, each after a comma.
+size_t coach_state(const Coach *coach, char *text, size_t bytes);
+const char *screen_name(Screen screen);
+
+// The workout at a place in the home screen's list.
+WorkoutId coach_listed(uint32_t place);
+enum { COACH_LISTED = WORKOUTS - 1 };
+
+// src/screens.c: the whole picture.
+void screens_draw(const Coach *coach, DrawList *list);
+
+#endif

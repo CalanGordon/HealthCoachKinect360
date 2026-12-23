@@ -33,6 +33,13 @@ typedef struct {
 	uint32_t slowest_us;
 	// How much the readings jump about lately: the mean step between one and the next.
 	float shake;
+	// Landings felt since the app began, when the last one was, ms from then, and how strong at its most; how far the last
+	// reading strayed from rest, and what counts as a landing, all in the accelerometer's counts.
+	uint32_t thuds;
+	uint32_t thud_at_ms;
+	float strength;
+	float stray;
+	float threshold;
 	// How often the plug's state has changed.
 	uint32_t plug_changes;
 } SensorState;
@@ -40,6 +47,8 @@ typedef struct {
 void sensor_start(void);
 void sensor_stop(void);
 void sensor_read(SensorState *state);
+// How far the readings strayed of late, up to `most` of them, the oldest first; how many there were.
+uint32_t sensor_strays(float *to, uint32_t most);
 // The readings of late as lines of text, "ms,x,y,z,us", oldest first, from the first after since_ms; the length.
 size_t sensor_trace(char *text, size_t bytes, uint32_t since_ms);
 

@@ -1,26 +1,37 @@
-// Health Coach for a modified Xbox 360 with a Kinect: opens the display and runs the frames. The parts it holds
-// together are the guard (src/guard_watch.h), which starts the app again if it stops, the sensor (src/sensor.h), the
-// controllers (src/pad.h) and the live link (src/link.h), through which its owner's computer follows and drives it.
+// Health Coach for a modified Xbox 360 with a Kinect: opens the display and runs the frames. The coach itself
+// (src/coach.h) knows nothing of the console; this hands it the time, the buttons and what the Kinect says, shows and
+// plays what it asks for, and keeps its file. The other parts held together here are the guard (src/guard_watch.h),
+// which starts the app again if it stops, the sensor (src/sensor.h), the controllers (src/pad.h), the sound
+// (src/sound.h) and the live link (src/link.h), through which the owner's computer follows and drives it all.
 
 #include <errno.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "app_log.h"
 #include "clock.h"
+#include "coach.h"
+#include "draw_console.h"
+#include "files.h"
 #include "guard_watch.h"
 #include "link.h"
 #include "pad.h"
 #include "put.h"
 #include "sensor.h"
 #include "shot.h"
+#include "sound.h"
+#include "tune.h"
+#include "ui.h"
 #include "xsdk/gpu.h"
 #include "xsdk/log.h"
 #include "xsdk/present.h"
 #include "xsdk/splash.h"
-#include "xsdk/text.h"
 #include "xsdk/texture.h"
+#include "xsdk/thread.h"
 #include "xsdk/xam.h"
 
 // The commit the workflow built.
@@ -28,139 +39,291 @@
 #define APP_BUILD "unnamed"
 #endif
 
+// The store's file, and where one goes that doesn't read as one, so that it isn't lost.
+#define STORE_ODD_PATH "coach-unread.txt"
+
 enum {
 	BUFFERS = 2,
 	SWAP_INTERVAL = 1,
 	BEGIN_TIMEOUT_MS = 3000,
 	FENCE_TIMEOUT_MS = 2000,
 	SPLASH_MS = 1200,
-	MAX_WIDTH = 1280,
-	LINES = 8,
-	LINE_BYTES = 80,
+	// The first frames show the app's name alone, and the second of them is read back.
+	OPENING_FRAMES = 2,
+	SOUND_CHECK_FRAME = 300,
+	// The sensor's readings the coach is shown.
+	STRAYS = 180,
+	COMMANDS = 8,
+	STATE_BYTES = 1024,
+	STATE_WAIT_MS = 200,
+	BAR_X = 520,
+	BAR_Y = 400,
+	BAR_WIDTH = 240,
+	BAR_HEIGHT = 6,
 };
 
 static const char TITLE[] = "Health Coach";
-static const uint32_t BACKGROUND_ARGB = 0xFF10151F;
-static const uint32_t TITLE_ARGB = 0xFF7CE0B8;
-static const uint32_t TEXT_ARGB = 0xFFE9EDF2;
-static const uint32_t DIM_ARGB = 0xFF8A97A8;
 
 typedef struct {
-	uint32_t width;
-	uint32_t height;
-	uint32_t line_scale;
-	uint32_t title_scale;
-	int32_t margin_x;
-	int32_t title_y;
-	int32_t lines_y;
-	int32_t line_step;
-} Layout;
+	char name[24];
+	char value[40];
+} Command;
 
-static Layout layout;
-static char lines[LINES][LINE_BYTES];
-static uint32_t line_count;
-// The time from one frame to the next, smoothed, and the last frame's work before it was handed over, us.
+static uint32_t screen_width;
+static uint32_t screen_height;
+static Coach coach;
+static CoachInput input;
+static float strays[STRAYS];
+static DrawList list;
+static CoachResume resume;
+
+// The time from one frame to the next, smoothed, and how long the last frame's parts took: the coach's thinking, making
+// the list of shapes, and giving it to the GPU, us.
 static volatile uint32_t frame_us;
-static volatile uint32_t work_us;
+static volatile uint32_t think_us;
+static volatile uint32_t list_us;
+static volatile uint32_t play_us;
 
-static Layout layout_for(uint32_t width, uint32_t height)
+// Between the link's thread and the drawing thread.
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static Command commands[COMMANDS];
+static uint32_t command_count;
+static char state_text[STATE_BYTES];
+static volatile uint32_t state_wanted;
+
+// The link's side ----------------------------------------------------------------------------------------------------
+
+static bool link_command(const char *name, const char *value)
 {
-	Layout made = { .width = width, .height = height };
-	made.line_scale = width >= MAX_WIDTH ? 2 : 1;
-	made.title_scale = made.line_scale * 2;
-	const int32_t line_height = (int32_t)(XSDK_TEXT_CELL_HEIGHT * made.line_scale);
-	// A twentieth of the width at each side stays clear, for televisions that cut the edges off: 57 columns are left.
-	made.margin_x = (int32_t)(width / 20);
-	made.title_y = line_height;
-	made.lines_y = line_height * 4;
-	made.line_step = line_height + line_height / 4;
-	return made;
+	if (!coach_knows(name))
+		return false;
+	pthread_mutex_lock(&lock);
+	const bool room = command_count < COMMANDS;
+	if (room) {
+		Command *const command = &commands[command_count++];
+		(void)put(command->name, sizeof command->name, "%s", name);
+		(void)put(command->value, sizeof command->value, "%s", value);
+	}
+	pthread_mutex_unlock(&lock);
+	return room;
 }
 
-// What the screen says, a line at a time, 57 characters at most each.
-static void write_lines(const Pad *pad)
+// The app's part of the state, as the drawing thread tells it between two frames, or as it last did if that stands.
+static size_t link_state(char *text, size_t bytes)
 {
+	state_wanted = 1;
+	for (uint32_t waited = 0; state_wanted && waited < STATE_WAIT_MS; waited += 5)
+		(void)xsdk_thread_sleep(5);
+	pthread_mutex_lock(&lock);
+	const size_t used = put(text, bytes, "%s", state_text);
+	pthread_mutex_unlock(&lock);
+	return used;
+}
+
+static void answer_state(void)
+{
+	if (!state_wanted)
+		return;
+	XsdkPresentStats stats;
+	xsdk_present_stats(&stats);
+	SoundState sound;
+	sound_read(&sound);
+	const uint32_t frame = frame_us;
+	pthread_mutex_lock(&lock);
+	size_t used = put(state_text, sizeof state_text,
+		",\"fps\":%.1f,\"think_ms\":%.2f,\"list_ms\":%.2f,\"play_ms\":%.2f,\"corners\":%u,\"dropped\":%u,\"flips\":%u,"
+		"\"missed\":%u,\"sound\":{\"on\":%s,\"played\":%u,\"silent\":%u,\"fewest\":%u,\"fill_us\":%u,\"slowest_us\":%u}",
+		frame ? 1e6 / frame : 0.0, think_us / 1000.0, list_us / 1000.0, play_us / 1000.0, (unsigned)list.corner_count,
+		(unsigned)list.dropped, (unsigned)stats.flips, (unsigned)stats.missed, sound.on ? "true" : "false",
+		(unsigned)sound.played, (unsigned)sound.silent, (unsigned)sound.fewest, (unsigned)sound.fill_us,
+		(unsigned)sound.slowest_us);
+	if (used < sizeof state_text)
+		used += coach_state(&coach, state_text + used, sizeof state_text - used);
+	pthread_mutex_unlock(&lock);
+	state_wanted = 0;
+}
+
+static void take_commands(CoachOutput *output)
+{
+	Command taken[COMMANDS];
+	pthread_mutex_lock(&lock);
+	const uint32_t count = command_count;
+	memcpy(taken, commands, count * sizeof taken[0]);
+	command_count = 0;
+	pthread_mutex_unlock(&lock);
+	for (uint32_t i = 0; i < count; i++) {
+		const bool done = coach_command(&coach, taken[i].name, taken[i].value, output);
+		app_log("app: %s %s over the link%s", taken[i].name, taken[i].value, done ? "" : ": not here, or no such thing");
+	}
+}
+
+// The coach's file ---------------------------------------------------------------------------------------------------
+
+static void open_coach(void)
+{
+	size_t bytes = 0;
+	uint8_t *const file = files_read(STORE_PATH, STORE_BYTES, &bytes);
+	static char text[STORE_BYTES + 1];
+	if (file)
+		memcpy(text, file, bytes);
+	free(file);
+	static Store store;
+	const bool reads = file && store_parse(&store, text);
+	if (!reads && files_there(STORE_PATH))
+		app_log("app: %s doesn't read; %s", STORE_PATH, files_copy(STORE_PATH, STORE_ODD_PATH)
+			? "kept as " STORE_ODD_PATH : "and couldn't be copied");
+	static GuardCarry carry;
+	const bool started = guard_started_by(&carry);
+	// One that keeps stopping starts from its first screen, in case the one it was on is what stops it.
+	const bool again = started && carry.resume_bytes == sizeof resume && !(carry.kind == CARRY_STOPPED && carry.restarts > 1);
+	if (again)
+		memcpy(&resume, carry.resume, sizeof resume);
+	coach_open(&coach, reads ? text : NULL, again ? &resume : NULL, &input);
+	app_log("app: %u workouts and %u pulses remembered; on the %s screen", (unsigned)coach.store.done_count,
+		(unsigned)coach.store.pulse_count, screen_name(coach.screen));
+}
+
+static void keep_store(void)
+{
+	static char text[STORE_BYTES];
+	const size_t bytes = store_write(&coach.store, text, sizeof text);
+	if (!files_keep(STORE_PATH, text, bytes))
+		app_log("app: couldn't keep %s: errno %d", STORE_PATH, errno);
+}
+
+// The frames ---------------------------------------------------------------------------------------------------------
+
+static When wall_clock(void)
+{
+	const time_t now = time(NULL);
+	struct tm local;
+	if (now == (time_t)-1 || !localtime_r(&now, &local))
+		return (When){ .day = 0 };
+	return (When){ .day = day_of(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday),
+		.minute = (uint32_t)(local.tm_hour * 60 + local.tm_min) };
+}
+
+static void read_input(const Pad *pad, bool guide_open, double passed)
+{
+	static double clock_at;
+	input.passed = passed;
+	input.now = clock_seconds();
+	input.speed = tune(TUNE_SPEED);
+	if (input.now >= clock_at) {
+		input.when = wall_clock();
+		clock_at = input.now + 1.0;
+	}
+	input.pressed = pad->pressed;
+	input.repeated = pad->repeated | (pad->pressed & PAD_DIRECTIONS);
+	input.pad_connected = pad->connected;
+	input.guide_open = guide_open;
 	SensorState sensor;
 	sensor_read(&sensor);
+	input.kinect = (CoachKinect){ .known = sensor.known,
+		.plugged = sensor.plugged,
+		.ready = sensor.ready,
+		.angle = sensor.angle,
+		.reads = sensor.reads,
+		.thuds = sensor.thuds,
+		.stray = sensor.stray,
+		.threshold = sensor.threshold,
+		.strays = strays,
+		.stray_count = coach.screen == SCREEN_KINECT ? sensor_strays(strays, STRAYS) : 0 };
 	LinkState link;
 	link_read(&link);
-	line_count = 0;
-	(void)put(lines[line_count++], LINE_BYTES, "Kinect     %s", !sensor.known ? "looking for it"
-		: !sensor.plugged ? "not plugged in" : sensor.ready ? "plugged in and ready" : "plugged in, warming up");
-	(void)put(lines[line_count++], LINE_BYTES, "Controller %s", pad->connected ? "connected" : "none connected");
-	(void)put(lines[line_count++], LINE_BYTES, "Live link  %s", !link.on ? "off"
-		: !link.listening ? "waiting for the network"
-		: link.last_at > 0.0 ? "connected to your Mac" : "on, waiting for your Mac");
-	lines[line_count++][0] = 0;
-	(void)put(lines[line_count++], LINE_BYTES, "%s", link.on
-		? "You can put the controller down. The coach itself will"
-		: "Press B to go back to Aurora.");
-	(void)put(lines[line_count++], LINE_BYTES, "%s", link.on ? "arrive here by itself, over your network." : "");
-	(void)put(lines[line_count++], LINE_BYTES, "%s", link.on ? "Press B if you want to leave." : "");
+	input.link_on = link.on;
+	input.link_used = link.last_at > 0.0 && input.now - link.last_at < 60.0;
 }
 
-static void draw_lines(void)
+static void act_on(const CoachOutput *output)
 {
-	xsdk_text_draw(layout.margin_x, layout.title_y, layout.title_scale, TITLE_ARGB, TITLE);
-	for (uint32_t i = 0; i < line_count; i++) {
-		if (lines[i][0])
-			xsdk_text_draw(layout.margin_x, layout.lines_y + (int32_t)i * layout.line_step, layout.line_scale,
-				i >= 4 ? DIM_ARGB : TEXT_ARGB, lines[i]);
+	sound_levels(coach.store.music, coach.store.sounds);
+	sound_music(output->music, output->resting);
+	sound_play(output->sounds);
+	if (output->shake_ms > 0)
+		pad_rumble(output->shake_low, output->shake_high, output->shake_ms);
+	if (output->keep)
+		keep_store();
+	CoachResume now;
+	memset(&now, 0, sizeof now);
+	coach_resume(&coach, &now);
+	if (memcmp(&now, &resume, sizeof now) != 0) {
+		resume = now;
+		guard_resume(&resume, sizeof resume);
 	}
+}
+
+// The name and a bar on a plain ground.
+static void draw_opening(void)
+{
+	draw_start(&list);
+	draw_rect(&list, 0.0f, 0.0f, DRAW_WIDTH, DRAW_HEIGHT, UI_INK, UI_INK);
+	(void)draw_text(&list, FONT_TITLE, DRAW_WIDTH / 2.0f, BAR_Y - 34.0f, DRAW_CENTRE, UI_TEXT, TITLE);
+	draw_rect(&list, BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, UI_GOOD, UI_GOOD);
 }
 
 // Row y of a frame the GPU has resolved into row, each pixel as 0xAARRGGBB. The frame lies in memory as a tiled texture
 // does, so a download untiles it, and holds each pixel's bytes B, G, R, then A (xsdk:docs/HARDWARE.md, "A title's
 // buffer on screen").
-static bool frame_row(uint32_t address, uint32_t y, uint32_t row[MAX_WIDTH])
+static bool frame_row(uint32_t address, uint32_t y, uint32_t row[DRAW_WIDTH])
 {
 	XsdkTexture frame;
-	if (layout.width > MAX_WIDTH || y >= layout.height ||
-		!NT_SUCCESS(xsdk_texture_init(&frame, XSDK_FORMAT_A8R8G8B8, layout.width, layout.height, 1, true)))
+	if (screen_width != DRAW_WIDTH || y >= screen_height ||
+		!NT_SUCCESS(xsdk_texture_init(&frame, XSDK_FORMAT_A8R8G8B8, screen_width, screen_height, 1, true)))
 		return false;
 	xsdk_texture_attach(&frame, xsdk_present_pixels(address));
-	xsdk_texture_download_rows(&frame, 0, y, 1, row, MAX_WIDTH * sizeof row[0]);
-	for (uint32_t x = 0; x < layout.width; x++)
+	xsdk_texture_download_rows(&frame, 0, y, 1, row, DRAW_WIDTH * sizeof row[0]);
+	for (uint32_t x = 0; x < DRAW_WIDTH; x++)
 		row[x] = __builtin_bswap32(row[x]);
 	return true;
 }
 
-// Once the GPU has finished the frame: the row above the title holds the background alone, and a row through the
-// middle of the title holds the title's colour on the background.
+// The pixels of a row that hold a colour, give or take what rounding does to it. Their alpha isn't the frame's to say.
+static uint32_t count_colour(const uint32_t row[DRAW_WIDTH], uint32_t from, uint32_t to, uint32_t argb)
+{
+	uint32_t count = 0;
+	for (uint32_t x = from; x < to; x++) {
+		bool same = true;
+		for (uint32_t shift = 0; shift < 24; shift += 8)
+			same = same && abs((int)(row[x] >> shift & 0xFF) - (int)(argb >> shift & 0xFF)) <= 1;
+		count += same;
+	}
+	return count;
+}
+
+// Once the GPU has finished the opening's second frame: the bar is where it belongs and as wide as it should be, the
+// ground is about it, and a row through the name holds both its colour and the ground's.
 static void check_frame(uint32_t address)
 {
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
 	if (!NT_SUCCESS(status))
 		app_log("app: xsdk_gpu_wait failed: 0x%08X", (unsigned)status);
-	static uint32_t row[MAX_WIDTH];
-	uint32_t background = 0;
-	bool got = NT_SUCCESS(status) && frame_row(address, (uint32_t)layout.title_y / 2, row);
-	for (uint32_t x = 0; got && x < layout.width; x++)
-		background += row[x] == BACKGROUND_ARGB;
-	app_check("app: a resolved frame holds the background above the title", got && background == layout.width);
-	uint32_t title = 0;
-	background = 0;
-	got = NT_SUCCESS(status) &&
-		frame_row(address, (uint32_t)layout.title_y + XSDK_TEXT_CELL_HEIGHT * layout.title_scale / 2, row);
-	for (uint32_t x = 0; got && x < layout.width; x++) {
-		// The colour alone: what blending leaves in a pixel's alpha isn't the text's to say.
-		title += (row[x] & 0x00FFFFFF) == (TITLE_ARGB & 0x00FFFFFF);
-		background += row[x] == BACKGROUND_ARGB;
-	}
-	app_check("app: a resolved frame holds the title on the background", got && title > 0 && background > 0);
+	static uint32_t row[DRAW_WIDTH];
+	bool got = NT_SUCCESS(status) && frame_row(address, BAR_Y + BAR_HEIGHT / 2, row);
+	const uint32_t bar = got ? count_colour(row, BAR_X, BAR_X + BAR_WIDTH, UI_GOOD) : 0;
+	const uint32_t about = got ? count_colour(row, 0, BAR_X, UI_INK) + count_colour(row, BAR_X + BAR_WIDTH, DRAW_WIDTH, UI_INK) : 0;
+	app_check("app: a frame holds a shape, pixel for pixel, on its ground", bar == BAR_WIDTH && about == DRAW_WIDTH - BAR_WIDTH);
+	if (got && (bar != BAR_WIDTH || about != DRAW_WIDTH - BAR_WIDTH))
+		app_log("app: the bar has %u pixels of its colour, the rest %u; row %08X %08X %08X", (unsigned)bar, (unsigned)about,
+			(unsigned)row[0], (unsigned)row[BAR_X], (unsigned)row[BAR_X + BAR_WIDTH / 2]);
+	got = NT_SUCCESS(status) && frame_row(address, BAR_Y - 34 - (uint32_t)(font_cap(FONT_TITLE) / 2.0f), row);
+	const uint32_t ink = got ? count_colour(row, 0, DRAW_WIDTH, UI_TEXT) : 0;
+	const uint32_t ground = got ? count_colour(row, 0, DRAW_WIDTH, UI_INK) : 0;
+	app_check("app: a frame holds the name's letters on their ground", ink > 20 && ground > DRAW_WIDTH / 2);
 }
 
-// The live link's part of the app's state.
-static size_t link_state(char *text, size_t bytes)
+static void check_sound(void)
 {
-	const uint32_t frame = frame_us;
-	XsdkPresentStats stats;
-	xsdk_present_stats(&stats);
-	return put(text, bytes, ",\"screen\":\"status\",\"fps\":%.1f,\"work_ms\":%.2f,\"flips\":%u,\"missed\":%u",
-		frame ? 1e6 / frame : 0.0, work_us / 1000.0, (unsigned)stats.flips, (unsigned)stats.missed);
+	SoundState sound;
+	sound_read(&sound);
+	// Nearly five seconds in, at 187.5 frames a second.
+	app_check("sound: the kernel plays what it's given, and never waits for it", sound.played > 600 && sound.silent == 0);
+	app_log("sound: %u frames played, %u silent, at least %u waiting; making one takes %u us, at most %u",
+		(unsigned)sound.played, (unsigned)sound.silent, (unsigned)sound.fewest, (unsigned)sound.fill_us,
+		(unsigned)sound.slowest_us);
 }
 
-// Runs frames until the app is asked to end, by a button or over the link; returns what was asked.
+// Runs frames until the app is asked to end, by its user or over the link; returns what was asked.
 static LinkAsk run(void)
 {
 	Pad pad;
@@ -177,10 +340,6 @@ static LinkAsk run(void)
 		pad_poll(guide_open, &pad);
 		if (asked == LINK_ASKS_NOTHING)
 			asked = link_asked();
-		if (pad.pressed & (PAD_B | PAD_BACK)) {
-			app_log("app: %s pressed%s", pad.pressed & PAD_B ? "B" : "Back", pad.from_link ? " over the link" : "");
-			return LINK_ASKS_EXIT;
-		}
 		// A title that ends under the Guide hangs the console (xsdk:docs/PITFALLS.md), so whatever was asked waits.
 		if (asked != LINK_ASKS_NOTHING && !guide_open) {
 			if (asked == LINK_ASKS_FAULT)
@@ -192,7 +351,24 @@ static LinkAsk run(void)
 			asked = LINK_ASKS_NOTHING;
 		}
 		guard_mark(GUARD_THINK);
-		write_lines(&pad);
+		read_input(&pad, guide_open, passed_us / 1e6);
+		CoachOutput output;
+		coach_step(&coach, &input, &output);
+		take_commands(&output);
+		act_on(&output);
+		if (output.leave && !guide_open) {
+			app_log("app: left by %s", pad.from_link ? "the link" : "its user");
+			return LINK_ASKS_EXIT;
+		}
+		const uint32_t thought_us = clock_us();
+		if (frame < OPENING_FRAMES)
+			draw_opening();
+		else
+			screens_draw(&coach, &list);
+		const uint32_t listed_us = clock_us();
+		think_us = thought_us - now_us;
+		list_us = listed_us - thought_us;
+		answer_state();
 		guard_mark(GUARD_PRESENT);
 		uint32_t address;
 		const NTSTATUS status = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
@@ -203,18 +379,19 @@ static LinkAsk run(void)
 		}
 		guard_mark(GUARD_DRAW);
 		const uint32_t began_us = clock_us();
-		// A resolve undoes the target and the text's state, so both are set again every frame.
-		xsdk_gpu_set_target(layout.width, layout.height);
-		draw_lines();
+		// A resolve undoes the target and all that draws into it, so they are set again every frame.
+		xsdk_gpu_set_target(screen_width, screen_height);
+		draw_play(&list, DRAW_WIDTH, DRAW_HEIGHT);
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
-		xsdk_gpu_resolve(address, layout.width, layout.height, BACKGROUND_ARGB);
-		work_us = clock_us() - began_us;
-		// Frame 0's text lands on whatever eDRAM held; frame 1's, on the first clear.
-		if (frame == 1 || shot_wanted())
+		xsdk_gpu_resolve(address, screen_width, screen_height, UI_INK);
+		play_us = clock_us() - began_us;
+		if (frame + 1 == OPENING_FRAMES || shot_wanted())
 			guard_mark(GUARD_CHECK);
-		if (frame == 1)
+		if (frame + 1 == OPENING_FRAMES)
 			check_frame(address);
-		shot_frame(address, layout.width, layout.height);
+		if (frame == SOUND_CHECK_FRAME)
+			check_sound();
+		shot_frame(address, screen_width, screen_height);
 		guard_mark(GUARD_PRESENT_END);
 		xsdk_present_end();
 	}
@@ -231,20 +408,14 @@ static bool open_display(void)
 		return false;
 	}
 	// From here the title's exit gives back whatever is still open.
-	status = xsdk_text_open();
-	if (!NT_SUCCESS(status)) {
-		app_log("app: xsdk_text_open failed: 0x%08X", (unsigned)status);
+	if (!draw_open())
 		return false;
-	}
-	uint32_t width = 0;
-	uint32_t height = 0;
-	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &width, &height);
+	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &screen_width, &screen_height);
 	if (!NT_SUCCESS(status)) {
 		app_log("app: xsdk_present_open failed: 0x%08X", (unsigned)status);
 		return false;
 	}
-	app_log("app: the display is %ux%u", (unsigned)width, (unsigned)height);
-	layout = layout_for(width, height);
+	app_log("app: the display is %ux%u", (unsigned)screen_width, (unsigned)screen_height);
 	return true;
 }
 
@@ -255,7 +426,10 @@ int main(void)
 	if (!open_display())
 		return 1;
 	sensor_start();
-	link_start(APP_BUILD, &(LinkHooks){ .state = link_state });
+	sound_start();
+	input.when = wall_clock();
+	open_coach();
+	link_start(APP_BUILD, &(LinkHooks){ .state = link_state, .command = link_command });
 	const LinkAsk asked = run();
 
 	const bool update = asked == LINK_ASKS_UPDATE;
@@ -264,10 +438,11 @@ int main(void)
 	guard_leave(update ? CARRY_UPDATE : again ? CARRY_ASKED : CARRY_NONE, next,
 		update ? "a new build arrived" : "asked to");
 	pad_quiet();
+	sound_stop();
 	link_stop();
 	sensor_stop();
 	xsdk_present_close();
-	xsdk_text_close();
+	draw_close();
 	const NTSTATUS closed = xsdk_gpu_close();
 	if (!NT_SUCCESS(closed))
 		app_log("app: xsdk_gpu_close failed: 0x%08X", (unsigned)closed);

@@ -19,8 +19,8 @@ cc -std=gnu17 -O2 -w -I"$fetched" -o "$work/font" tools/font.c -lm
 flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # The parts with no xsdk call in them.
 parts="src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
-coach="src/draw.c src/figure.c src/font.c src/moves.c src/plan.c src/pulse.c src/put.c src/session.c src/store.c \
-	src/thud.c"
+coach="src/coach.c src/draw.c src/figure.c src/font.c src/moves.c src/plan.c src/pulse.c src/put.c src/screens.c \
+	src/session.c src/stage.c src/store.c src/thud.c src/ui.c"
 font="src/font_data.S -Wa,-I,$assets"
 
 host_test() {
@@ -36,12 +36,18 @@ coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $font -lm &&
 		mkdir -p "$work/coach" && (cd "$work/coach" && "$work/coach_test")
 }
+play_test() {
+	cc $flags -o "$work/play_test" tests/play_test.c $coach $font -lm && "$work/play_test"
+}
+synth_test() {
+	cc $flags -o "$work/synth_test" tests/synth_test.c src/synth.c src/put.c -lm && "$work/synth_test"
+}
 preview() {
 	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c $coach $font -lm &&
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test coach_test preview"
+jobs="host_test link_test coach_test play_test synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

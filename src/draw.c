@@ -423,37 +423,61 @@ void draw_text_scaled(DrawList *list, FontFace face, float x, float y, float sca
 		utf8 + strlen(utf8));
 }
 
-float draw_text_box(DrawList *list, FontFace face, float x, float y, float width, uint32_t argb, const char *utf8)
+// One line of text no wider than `width`, broken between words: where it ends, and, returned, where the next begins.
+static const char *break_line(FontFace face, const char *line, float width, const char **end)
 {
-	const char *line = utf8;
-	while (*line) {
-		// The longest run of whole words that fits; a word wider than the box stands alone.
-		const char *end = line;
-		const char *next = line;
-		float used = 0.0f;
-		uint32_t before = 0;
-		const char *at = line;
-		while (*at && *at != '\n') {
-			const char *word_end = at;
-			const uint32_t point = font_next(&word_end);
-			used += font_kern(face, before, point) + font_glyph(face, point)->advance;
-			before = point;
-			if (point == ' ') {
-				end = at;
-				next = word_end;
+	// The longest run of whole words that fits; a word wider than the box stands alone.
+	const char *next = line;
+	float used = 0.0f;
+	uint32_t before = 0;
+	const char *at = line;
+	*end = line;
+	while (*at && *at != '\n') {
+		const char *word_end = at;
+		const uint32_t point = font_next(&word_end);
+		used += font_kern(face, before, point) + font_glyph(face, point)->advance;
+		before = point;
+		if (point == ' ') {
+			*end = at;
+			next = word_end;
+		}
+		if (used > width && *end > line && point != ' ')
+			return next;
+		at = word_end;
+	}
+	*end = at;
+	return *at ? at + 1 : at;
+}
+
+uint32_t draw_text_lines(FontFace face, float width, const char *utf8)
+{
+	uint32_t lines = 0;
+	for (const char *end; *utf8; lines++)
+		utf8 = break_line(face, utf8, width, &end);
+	return lines;
+}
+
+float draw_text_box(DrawList *list, FontFace face, float x, float y, float width, DrawAlign align, uint32_t argb,
+	const char *utf8)
+{
+	while (*utf8) {
+		const char *end;
+		const char *const next = break_line(face, utf8, width, &end);
+		float left = x;
+		if (align != DRAW_LEFT) {
+			float wide = 0.0f;
+			uint32_t before = 0;
+			for (const char *at = utf8; at < end;) {
+				const uint32_t point = font_next(&at);
+				wide += font_kern(face, before, point) + font_glyph(face, point)->advance;
+				before = point;
 			}
-			if (used > width && end > line && point != ' ')
-				break;
-			at = word_end;
+			left = align == DRAW_CENTRE ? x - wide / 2.0f : x - wide;
 		}
-		if (!*at || *at == '\n') {
-			end = at;
-			next = *at ? at + 1 : at;
-		}
-		add_letters(list, face, roundf(x), roundf(y), 1.0f, argb, line, end);
+		add_letters(list, face, roundf(left), roundf(y), 1.0f, argb, utf8, end);
 		if (!*next)
 			break;
-		line = next;
+		utf8 = next;
 		y += font_line(face);
 	}
 	return y;

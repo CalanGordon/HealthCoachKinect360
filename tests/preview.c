@@ -2,6 +2,7 @@
 // (mac/previews.sh fetches them):
 //   preview <folder>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,11 +10,13 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+#include "../src/coach.h"
 #include "../src/draw.h"
 #include "../src/figure.h"
 #include "../src/font.h"
 #include "../src/font_data.h"
 #include "../src/moves.h"
+#include "../src/pad.h"
 #include "../src/put.h"
 #include "picture.h"
 
@@ -73,6 +76,173 @@ static void gallery(void)
 	}
 }
 
+// How the figure gets from one move to another, in six steps.
+static void between(void)
+{
+	static const MoveId pairs[6][2] = { { MOVE_SQUAT, MOVE_PUSH_UP }, { MOVE_BRIDGE, MOVE_SUPERMAN }, { MOVE_JACKS, MOVE_LUNGE },
+		{ MOVE_CRUNCH, MOVE_COBRA }, { MOVE_CHILD, MOVE_FOLD }, { MOVE_PLANK, MOVE_SIDE_PLANK } };
+	picture_clear(&picture, 0xFF1A2233);
+	draw_start(&list);
+	for (uint32_t pair = 0; pair < 6; pair++) {
+		const float left = (float)(pair % 2) * DRAW_WIDTH / 2.0f;
+		const float top = (float)(pair / 2) * DRAW_HEIGHT / 3.0f;
+		for (uint32_t i = 0; i < 6; i++) {
+			// A list holds a few figures at most.
+			draw_start(&list);
+			static Stage stage;
+			stage = (Stage){ .started = false };
+			stage_aim(&stage, left + 76.0f + (float)i * 100.0f, top + 200.0f, 82.0f, 0xFF35C6A0, true);
+			stage_show(&stage, pairs[pair][0], LEFT);
+			stage_pass(&stage, 0.4);
+			stage_show(&stage, pairs[pair][1], LEFT);
+			stage_pass(&stage, 0.55 * (double)i / 5.0);
+			stage_draw(&stage, &list);
+			picture_draw(&picture, &list);
+		}
+	}
+	save("between");
+}
+
+static Coach coach;
+static CoachInput input;
+
+static void pass(double seconds)
+{
+	CoachOutput output;
+	for (double left = seconds; left > 0.0; left -= 1.0 / 60.0) {
+		input.passed = 1.0 / 60.0;
+		input.now += input.passed;
+		coach_step(&coach, &input, &output);
+		input.pressed = 0;
+		input.repeated = 0;
+	}
+}
+
+static void press(uint16_t buttons, double then)
+{
+	input.pressed = buttons;
+	input.repeated = buttons & PAD_DIRECTIONS;
+	pass(then);
+}
+
+static void order(const char *name, const char *value, double then)
+{
+	CoachOutput output = { .sounds = 0 };
+	if (!coach_command(&coach, name, value, &output)) {
+		fprintf(stderr, "preview: %s %s was refused\n", name, value);
+		exit(1);
+	}
+	pass(then);
+}
+
+static void shoot(const char *name)
+{
+	screens_draw(&coach, &list);
+	picture_clear(&picture, 0xFF000000);
+	picture_draw(&picture, &list);
+	save(name);
+}
+
+static void screens(void)
+{
+	input = (CoachInput){ .now = 1000.0, .speed = 1, .when = { day_of(2026, 12, 23), 21 * 60 + 12 }, .pad_connected = true,
+		.link_on = true, .link_used = true };
+	input.kinect = (CoachKinect){ .known = true, .plugged = true, .ready = true, .threshold = 4.0f };
+	coach_open(&coach, NULL, NULL, &input);
+	pass(1.4);
+	shoot("screen-01-first");
+	// Three weeks of someone doing their best.
+	static const struct {
+		int ago;
+		WorkoutId workout;
+		uint32_t seconds;
+		Feel feel;
+	} past[] = { { 24, WORKOUT_WAKE_UP, 300, FEEL_EASY }, { 22, WORKOUT_FULL_BODY, 620, FEEL_HARD }, { 21, WORKOUT_STRETCH, 330, FEEL_GOOD },
+		{ 18, WORKOUT_CARDIO, 480, FEEL_GOOD }, { 17, WORKOUT_CORE, 400, FEEL_GOOD }, { 16, WORKOUT_BREAK, 100, FEEL_NONE },
+		{ 13, WORKOUT_FULL_BODY, 640, FEEL_GOOD }, { 11, WORKOUT_GENTLE, 290, FEEL_EASY }, { 10, WORKOUT_CARDIO, 500, FEEL_HARD },
+		{ 8, WORKOUT_CORE, 420, FEEL_GOOD }, { 5, WORKOUT_FULL_BODY, 650, FEEL_GOOD }, { 3, WORKOUT_CARDIO, 520, FEEL_GOOD },
+		{ 2, WORKOUT_CORE, 430, FEEL_EASY }, { 1, WORKOUT_GENTLE, 300, FEEL_GOOD } };
+	store_reset(&coach.store);
+	for (uint32_t i = 0; i < sizeof past / sizeof past[0]; i++)
+		store_add_done(&coach.store, &(Done){ .when = { input.when.day - past[i].ago, 1100 }, .workout = past[i].workout,
+			.seconds = past[i].seconds, .moves = 9, .whole = i != 5, .feel = past[i].feel });
+	static const uint32_t pulses[] = { 74, 72, 75, 71, 70, 68, 69, 66 };
+	for (uint32_t i = 0; i < 8; i++)
+		store_add_pulse(&coach.store, &(Pulse){ { input.when.day - 16 + (int32_t)i * 2, 500 }, pulses[i], false });
+	input.when.minute = 16 * 60 + 5;
+	static char text[STORE_BYTES];
+	(void)store_write(&coach.store, text, sizeof text);
+	coach_open(&coach, text, NULL, &input);
+	pass(2.2);
+	shoot("screen-02-home");
+	press(PAD_DOWN, 0.10);
+	press(PAD_DOWN, 1.6);
+	shoot("screen-03-home-other");
+	press(PAD_B, 0.5);
+	shoot("screen-04-leaving");
+	press(PAD_B, 0.5);
+	order("open", "full-body", 1.0);
+	press(PAD_DOWN, 0.2);
+	press(PAD_DOWN, 1.7);
+	shoot("screen-05-detail");
+	press(PAD_A, 3.4);
+	shoot("screen-06-ready");
+	order("step", "5", 9.3);
+	shoot("screen-07-work");
+	order("step", "8", 4.0);
+	shoot("screen-08-rest");
+	order("step", "9", 32.2);
+	shoot("screen-09-last-seconds");
+	press(PAD_A, 0.6);
+	shoot("screen-10-paused");
+	order("start", "cardio", 0.5);
+	order("step", "5", 6.4);
+	input.kinect.thuds += 9;
+	pass(0.1);
+	shoot("screen-11-jumping");
+	order("start", "breathe", 0.5);
+	order("step", "1", 33.6);
+	shoot("screen-12-breathe");
+	order("start", "stretch", 0.5);
+	order("step", "8", 2.6);
+	shoot("screen-13-side");
+	order("start", "break", 0.5);
+	input.speed = 20;
+	pass(9.0);
+	input.speed = 1;
+	pass(2.0);
+	shoot("screen-14-done");
+	press(PAD_A, 1.2);
+	shoot("screen-15-home-after");
+	press(PAD_Y, 1.0);
+	shoot("screen-16-pulse");
+	for (int i = 0; i < 9; i++)
+		press(PAD_A, 0.85);
+	press(PAD_A, 0.04);
+	shoot("screen-17-pulse-counting");
+	for (int i = 0; i < 8; i++)
+		press(PAD_A, 0.85);
+	shoot("screen-18-pulse-kept");
+	press(PAD_B, 0.4);
+	press(PAD_X, 1.0);
+	shoot("screen-19-progress");
+	press(PAD_B, 0.4);
+	press(PAD_START, 1.0);
+	shoot("screen-20-settings");
+	press(PAD_UP, 0.4);
+	press(PAD_A, 0.6);
+	static float strays[180];
+	for (int i = 0; i < 180; i++) {
+		const int since = i % 44;
+		strays[i] = 0.6f + 0.5f * (float)(i * 7 % 5) / 5.0f + (since < 14 ? 11.0f * powf(0.78f, (float)since) : 0.0f);
+	}
+	input.kinect.strays = strays;
+	input.kinect.stray_count = 180;
+	input.kinect.thuds += 4;
+	pass(0.1);
+	shoot("screen-21-kinect");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -85,5 +255,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	gallery();
+	between();
+	screens();
 	return 0;
 }

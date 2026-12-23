@@ -8,6 +8,7 @@
 #include "clock.h"
 #include "put.h"
 #include "threads.h"
+#include "thud.h"
 #include "tune.h"
 #include "xsdk/kernel.h"
 #include "xsdk/thread.h"
@@ -26,6 +27,7 @@ enum {
 	TILT_GRAVITY_WORD = 8,
 	TILT_FLAGS_WORD = 11,
 	SAMPLES = 8192,
+	STRAYS = 256,
 	IDLE_MS = 50,
 };
 
@@ -59,6 +61,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static SensorState shared;
 static Sample samples[SAMPLES];
 static uint32_t sample_count;
+static Thud thud;
+static float strays[STRAYS];
+static uint32_t strayed;
 
 static pthread_t thread;
 static bool running;
@@ -160,6 +165,13 @@ static void ask_tilt(void)
 	shared.changes += step != 0;
 	shared.shake += ((float)step - shared.shake) * 0.1f;
 	memcpy(shared.gravity, gravity, sizeof shared.gravity);
+	if (thud_add(&thud, gravity, clock_seconds()))
+		shared.thud_at_ms = (uint32_t)((clock_seconds() - started) * 1000.0);
+	shared.thuds = thud.count;
+	shared.stray = thud.stray;
+	shared.threshold = thud.threshold;
+	shared.strength = thud.strength;
+	strays[strayed++ % STRAYS] = thud.stray;
 	shared.motor_flags = words[TILT_FLAGS_WORD];
 	shared.read_us = took;
 	if (took > shared.slowest_us)
@@ -240,6 +252,17 @@ void sensor_read(SensorState *state)
 	pthread_mutex_lock(&lock);
 	*state = shared;
 	pthread_mutex_unlock(&lock);
+}
+
+uint32_t sensor_strays(float *to, uint32_t most)
+{
+	pthread_mutex_lock(&lock);
+	uint32_t count = strayed < STRAYS ? strayed : STRAYS;
+	count = count < most ? count : most;
+	for (uint32_t i = 0; i < count; i++)
+		to[i] = strays[(strayed - count + i) % STRAYS];
+	pthread_mutex_unlock(&lock);
+	return count;
 }
 
 size_t sensor_trace(char *text, size_t bytes, uint32_t since_ms)

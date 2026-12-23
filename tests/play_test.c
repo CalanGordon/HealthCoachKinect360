@@ -1,0 +1,361 @@
+// Plays the coach through on GitHub's machine: whole workouts, its other screens, a restart half way, and a long while
+// of buttons pressed at random, drawing as it goes.
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../src/coach.h"
+#include "../src/font.h"
+#include "../src/font_data.h"
+#include "../src/pad.h"
+#include "../src/put.h"
+#include "../src/ui.h"
+
+static unsigned passed;
+static unsigned failed;
+static Coach coach;
+static CoachInput input;
+static DrawList list;
+// What has been asked for since the last look.
+static uint32_t sounds;
+static bool kept;
+static bool left;
+static uint32_t shakes;
+
+static void check(bool good, const char *what)
+{
+	if (good) {
+		passed++;
+		return;
+	}
+	failed++;
+	printf("FAIL: %s\n", what);
+}
+
+static void forget(void)
+{
+	sounds = 0;
+	kept = false;
+	left = false;
+	shakes = 0;
+}
+
+static CoachOutput frame(uint16_t pressed, double seconds)
+{
+	input.passed = seconds;
+	input.now += seconds;
+	input.pressed = pressed;
+	input.repeated = pressed & PAD_DIRECTIONS;
+	CoachOutput output;
+	coach_step(&coach, &input, &output);
+	sounds |= output.sounds;
+	kept = kept || output.keep;
+	left = left || output.leave;
+	shakes += output.shake_ms > 0;
+	return output;
+}
+
+static void press(uint16_t buttons)
+{
+	(void)frame(buttons, 1.0 / 60.0);
+	for (int i = 0; i < 6; i++)
+		(void)frame(0, 1.0 / 60.0);
+}
+
+// Every letter must stay where a television shows it, and everything must fit the list.
+static void look(const char *where)
+{
+	screens_draw(&coach, &list);
+	char what[160];
+	(void)put(what, sizeof what, "%s: %u triangles found no room", where, (unsigned)list.dropped);
+	check(list.dropped == 0, what);
+	float x0 = 640.0f;
+	float x1 = 640.0f;
+	float y0 = 360.0f;
+	float y1 = 360.0f;
+	for (uint32_t i = 0; i < list.letter_count; i++) {
+		x0 = fminf(x0, list.letters[i].x);
+		x1 = fmaxf(x1, list.letters[i].x);
+		y0 = fminf(y0, list.letters[i].y);
+		y1 = fmaxf(y1, list.letters[i].y);
+	}
+	(void)put(what, sizeof what, "%s: letters from %.0f, %.0f to %.0f, %.0f", where, (double)x0, (double)y0, (double)x1, (double)y1);
+	check(x0 >= UI_LEFT - 4 && x1 <= UI_RIGHT + 4 && y0 >= 30.0f && y1 <= 690.0f, what);
+	for (uint32_t i = 0; i < list.corner_count; i++) {
+		if (!isfinite(list.corners[i].x) || !isfinite(list.corners[i].y)) {
+			(void)put(what, sizeof what, "%s: a corner is nowhere", where);
+			check(false, what);
+			break;
+		}
+	}
+}
+
+static void start_over(const char *text)
+{
+	input = (CoachInput){ .now = 1000.0, .speed = 1, .when = { day_of(2026, 12, 23), 15 * 60 }, .pad_connected = true };
+	input.kinect = (CoachKinect){ .known = true, .plugged = true, .ready = true, .threshold = 4.0f };
+	coach_open(&coach, text, NULL, &input);
+	forget();
+}
+
+static void test_workout(void)
+{
+	start_over(NULL);
+	check(coach.screen == SCREEN_HOME && coach.workout == WORKOUT_WAKE_UP, "the first day begins with a soft workout");
+	look("home, new");
+	for (int i = 0; i < COACH_LISTED; i++) {
+		press(PAD_DOWN);
+		look(workout_get(coach.workout)->name);
+	}
+	check(coach.workout == WORKOUT_WAKE_UP, "the list goes round");
+	press(PAD_DOWN);
+	press(PAD_A);
+	check(coach.screen == SCREEN_DETAIL && coach.workout == WORKOUT_FULL_BODY, "A opens the one picked");
+	const uint32_t before = coach.plan.seconds;
+	press(PAD_RIGHT);
+	press(PAD_RIGHT);
+	check(coach.level == 2 && coach.plan.seconds != before, "a level changes the workout");
+	look("detail");
+	forget();
+	press(PAD_A);
+	check(coach.screen == SCREEN_PLAYER && kept && coach.store.level[WORKOUT_FULL_BODY] == 2, "A starts it at that level");
+	forget();
+	// Through all of it, a few times as fast, with a look now and then.
+	input.speed = 6;
+	uint32_t frames = 0;
+	bool rested = false;
+	bool drove = false;
+	while (coach.screen == SCREEN_PLAYER && frames < 200000) {
+		const CoachOutput output = frame(0, 1.0 / 60.0);
+		rested = rested || (output.music == MUSIC_DRIVE && output.resting);
+		drove = drove || (output.music == MUSIC_DRIVE && !output.resting);
+		if (move_get(session_step(&coach.session)->move)->jumps && frames % 40 == 0)
+			input.kinect.thuds++;
+		if (frames++ % 90 == 0)
+			look("player");
+	}
+	const uint32_t wanted = 1u << SOUND_COUNT | 1u << SOUND_GO | 1u << SOUND_REST | 1u << SOUND_DONE | 1u << SOUND_HALF;
+	check((sounds & wanted) == wanted && shakes > 10 && rested && drove, "it sounds, shakes and plays along");
+	check(coach.screen == SCREEN_DONE && kept && coach.store.done_count == 1, "it ends, and is kept at once");
+	check(coach.store.done[0].whole && coach.store.done[0].feel == FEEL_NONE && coach.store.done[0].moves == coach.session.plan.moves,
+		"all of it counts");
+	input.speed = 1;
+	for (int i = 0; i < 40; i++) {
+		(void)frame(0, 0.1);
+		look("done");
+	}
+	press(PAD_RIGHT);
+	press(PAD_RIGHT);
+	forget();
+	press(PAD_A);
+	check(coach.screen == SCREEN_HOME && kept && coach.store.done[0].feel == FEEL_HARD && coach.store.level[WORKOUT_FULL_BODY] == 1,
+		"too hard makes the next one easier");
+	check(coach.advice.workout == WORKOUT_STRETCH && coach.workout == WORKOUT_STRETCH, "and a stretch is next");
+	look("home, after a workout");
+}
+
+static void test_menu(void)
+{
+	start_over(NULL);
+	press(PAD_A);
+	press(PAD_A);
+	for (int i = 0; i < 60; i++)
+		(void)frame(0, 0.1);
+	press(PAD_A);
+	const double at = coach.session.elapsed;
+	const double stood = coach.stage.shown;
+	check(coach.menu_open, "A pauses");
+	for (int i = 0; i < 100; i++)
+		(void)frame(0, 0.1);
+	check(coach.session.elapsed == at && coach.stage.shown == stood, "nothing moves while it stands still");
+	look("menu");
+	press(PAD_B);
+	check(!coach.menu_open && coach.session.elapsed > at, "B carries on");
+	const uint32_t step = coach.session.step;
+	press(PAD_RIGHT);
+	check(coach.session.step == step + 1, "right skips");
+	press(PAD_START);
+	press(PAD_DOWN);
+	press(PAD_A);
+	check(coach.session.step == step + 2 && !coach.menu_open, "so does the menu");
+	input.guide_open = true;
+	press(0);
+	check(coach.menu_open, "the Guide pauses it");
+	input.guide_open = false;
+	press(PAD_UP);
+	press(PAD_A);
+	check(coach.screen == SCREEN_HOME && coach.store.done_count == 0, "one ended at once doesn't count");
+	press(PAD_A);
+	press(PAD_A);
+	for (int i = 0; i < 600; i++)
+		(void)frame(0, 0.1);
+	press(PAD_B);
+	press(PAD_UP);
+	press(PAD_A);
+	check(coach.screen == SCREEN_DONE && coach.store.done_count == 1 && !coach.store.done[0].whole, "one ended early counts in part");
+	look("done, in part");
+	press(PAD_B);
+	check(coach.screen == SCREEN_HOME && coach.store.done[0].feel == FEEL_NONE, "B keeps it without a word");
+}
+
+static void test_others(void)
+{
+	start_over(NULL);
+	press(PAD_B);
+	look("leaving");
+	press(PAD_B);
+	check(!left && !coach.leaving, "B twice stays");
+	press(PAD_BACK);
+	press(PAD_A);
+	check(left, "A leaves");
+
+	start_over(NULL);
+	press(PAD_X);
+	check(coach.screen == SCREEN_PROGRESS, "X shows the progress");
+	look("progress, empty");
+	press(PAD_B);
+	press(PAD_Y);
+	check(coach.screen == SCREEN_PULSE, "Y counts a pulse");
+	look("pulse, empty");
+	// 75 a minute.
+	for (int i = 0; i < PULSE_TAPS_WANTED; i++) {
+		(void)frame(PAD_A, 0.05);
+		look("pulse");
+		for (int more = 0; more < 15; more++)
+			(void)frame(0, 0.05);
+	}
+	check(kept && coach.store.pulse_count == 1 && coach.store.pulses[0].bpm == 75 && !coach.store.pulses[0].after,
+		"a pulse is counted and kept");
+	press(PAD_B);
+	press(PAD_START);
+	check(coach.screen == SCREEN_SETTINGS && frame(0, 0.01).music != MUSIC_NONE, "Start opens the settings, and music is heard there");
+	look("settings");
+	forget();
+	press(PAD_RIGHT);
+	press(PAD_RIGHT);
+	check(coach.store.music == 3 && kept, "right is louder, up to a point");
+	press(PAD_DOWN);
+	press(PAD_LEFT);
+	press(PAD_LEFT);
+	press(PAD_LEFT);
+	check(coach.store.sounds == 0, "left is quieter, down to nothing");
+	press(PAD_DOWN);
+	press(PAD_A);
+	check(!coach.store.rumble, "A turns the rumble off");
+	press(PAD_DOWN);
+	press(PAD_A);
+	check(coach.screen == SCREEN_KINECT, "the Kinect has a page of its own");
+	static float strays[180];
+	for (int i = 0; i < 180; i++)
+		strays[i] = i % 40 < 3 ? 9.0f : 1.0f;
+	input.kinect.strays = strays;
+	input.kinect.stray_count = 180;
+	input.kinect.thuds += 3;
+	press(0);
+	look("kinect");
+	check(input.kinect.thuds - coach.thuds_from == 3 && sounds & 1u << SOUND_THUD, "landings are counted and heard");
+	press(PAD_X);
+	check(input.kinect.thuds == coach.thuds_from, "X counts from zero");
+	press(PAD_B);
+	press(PAD_B);
+	check(coach.screen == SCREEN_HOME, "B goes back, and back");
+}
+
+static void test_resume(void)
+{
+	start_over(NULL);
+	CoachOutput output = { .sounds = 0 };
+	check(coach_command(&coach, "start", "cardio", &output), "the link starts a workout");
+	check(coach_command(&coach, "step", "7", &output) && coach.session.step == 7, "and goes to a step");
+	for (int i = 0; i < 50; i++)
+		(void)frame(0, 0.1);
+	CoachResume resume;
+	coach_resume(&coach, &resume);
+	static char text[STORE_BYTES];
+	(void)store_write(&coach.store, text, sizeof text);
+	coach_open(&coach, text, &resume, &input);
+	check(coach.screen == SCREEN_PLAYER && coach.menu_open && coach.session.step == 7 &&
+		coach.session.plan.workout == WORKOUT_CARDIO && coach.note_left > 0.0, "a restart picks the workout up, standing still");
+	look("picked up");
+	press(PAD_A);
+	check(!coach.menu_open, "and A carries on");
+	resume.magic = 1;
+	coach_open(&coach, text, &resume, &input);
+	check(coach.screen == SCREEN_HOME, "something else is no place to go on from");
+	resume = (CoachResume){ .magic = 0 };
+	for (int screen = 0; screen < SCREENS; screen++) {
+		coach_resume(&coach, &resume);
+		resume.screen = (uint32_t)screen;
+		coach_open(&coach, NULL, &resume, &input);
+		look(screen_name((Screen)screen));
+	}
+
+	check(coach_knows("skip") && !coach_knows("format"), "the link's commands are known, others aren't");
+	check(!coach_command(&coach, "skip", "", &output) || coach.screen == SCREEN_PLAYER, "a skip needs a workout");
+	check(!coach_command(&coach, "screen", "nowhere", &output) && !coach_command(&coach, "open", "nothing", &output),
+		"nonsense from the link is refused");
+	check(coach_command(&coach, "open", "core", &output) && coach_command(&coach, "level", "-2", &output) && coach.level == -2,
+		"a page and its level");
+	look("detail, by the link");
+	static char state[1024];
+	check(coach_command(&coach, "start", "full-body", &output), "another one starts");
+	(void)frame(0, 0.1);
+	const size_t length = coach_state(&coach, state, sizeof state);
+	check(length < 800 && state[0] == ',' && strstr(state, "\"screen\":\"player\"") && strstr(state, "\"move\":\"march\""),
+		"the state says where it is");
+	printf("state: %s\n", state);
+}
+
+// Buttons at random, for hours of the coach's time.
+static void test_monkey(void)
+{
+	start_over(NULL);
+	uint32_t seed = 20261223;
+	uint32_t seen[SCREENS] = { 0 };
+	static float strays[180];
+	input.kinect.strays = strays;
+	for (uint32_t i = 0; i < 60000; i++) {
+		seed = seed * 1664525u + 1013904223u;
+		const uint32_t dice = seed >> 12;
+		static const uint16_t buttons[] = { PAD_A, PAD_A, PAD_A, PAD_B, PAD_X, PAD_Y, PAD_START, PAD_UP, PAD_DOWN, PAD_LEFT, PAD_RIGHT,
+			PAD_BACK };
+		const uint16_t pressed = dice % 23 == 0 ? buttons[dice / 23 % 12] : 0;
+		input.speed = dice % 5 == 0 ? 60 : 1;
+		input.guide_open = dice % 977 == 0;
+		input.kinect.thuds += dice % 61 == 0;
+		input.kinect.stray_count = dice % 181;
+		input.kinect.plugged = dice % 311 != 0;
+		if (dice % 499 == 0) {
+			input.when.minute = (input.when.minute + 317) % 1440;
+			input.when.day += dice % 3;
+		}
+		(void)frame(pressed, dice % 97 == 0 ? 0.4 : 1.0 / 60.0);
+		seen[coach.screen]++;
+		if (i % 50 == 0)
+			look(screen_name(coach.screen));
+		if (dice % 3001 == 0) {
+			CoachResume resume;
+			coach_resume(&coach, &resume);
+			static char text[STORE_BYTES];
+			check(store_write(&coach.store, text, sizeof text) < sizeof text - 1, "the store fits its file");
+			coach_open(&coach, text, &resume, &input);
+		}
+	}
+	for (int i = 0; i < SCREENS; i++)
+		check(seen[i] > 0, screen_name((Screen)i));
+	printf("at random: %u workouts, %u pulses\n", (unsigned)coach.store.done_count, (unsigned)coach.store.pulse_count);
+}
+
+int main(void)
+{
+	check(font_open(font_data, font_data_bytes()), "the lettering reads");
+	test_workout();
+	test_menu();
+	test_others();
+	test_resume();
+	test_monkey();
+	printf("%u passed, %u failed\n", passed, failed);
+	return failed != 0;
+}

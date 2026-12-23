@@ -54,6 +54,8 @@ typedef struct {
 	Vec hips_at, waist, chest_at, neck, skull;
 	Vec shoulder[2], elbow[2], wrist[2], hand[2];
 	Vec hip[2], knee[2], ankle[2], heel[2], toe[2];
+	// How full the lungs are, 0 to 1.
+	float breath;
 	// How far the worst planted limb fell short of its place.
 	float short_by;
 } Skeleton;
@@ -74,8 +76,11 @@ typedef struct {
 // Upright, arms hanging.
 void pose_stand(Pose *pose);
 void figure_solve(const Pose *pose, Skeleton *skeleton);
+// `share` of the way from one to the other, its bones as long as ever.
+void figure_between(const Skeleton *from, const Skeleton *to, float share, Skeleton *made);
 // The shadow on the floor, then the figure.
 void figure_draw(DrawList *list, const Pose *pose, const View *view, const Look *look);
+void figure_draw_solved(DrawList *list, const Skeleton *skeleton, const View *view, const Look *look);
 // A place in the room on the screen.
 void view_place(const View *view, Vec at, float *x, float *y);
 // Where a leg hangs from.
