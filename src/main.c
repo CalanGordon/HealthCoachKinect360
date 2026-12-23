@@ -778,7 +778,6 @@ static void ask_buffer(TargetId id, uintptr_t second)
 	uint32_t result = 0;
 	if (!invoke(id, (uintptr_t)buffer, second, &result))
 		return;
-	xsdk_log_write("probe: %s returned %08X", targets[id].name, (unsigned)result);
 	dump_buffer(targets[id].name, (const uint8_t *)buffer, sizeof buffer);
 }
 
@@ -808,18 +807,14 @@ static void ask_once(void)
 	known = false;
 	poll_number(HUD_FLAGS, &known, &held);
 
-	// The static facts about this sensor. The length argument (256) is harmless for the calls that ignore it, and the
-	// room a serial or support string needs for the ones that use it.
+	// The static facts that read cleanly on this console (kernel 2.0.17559.0): the sensor's serial and the support
+	// string (hardware codes, a firmware version and the serial). The length argument (256) is the room a serial or
+	// string needs and is harmless to a call that ignores it.
 	ask_buffer(SERIAL, SCRATCH_BYTES);
 	ask_buffer(SUPPORT_STRING, SCRATCH_BYTES);
-	ask_buffer(HARDWARE_TYPE, 0);
-	ask_buffer(FAN_RATE, 0);
-	ask_buffer(TRUE_COLOR_INFO, 0);
-	ask_buffer(CAMERA_INTRINSICS, 0);
-	ask_buffer(LOADED_CALIBRATION, 0);
-	// XamNuiCameraSetFlags(flags, unk): asked with zero, to read what it returns without guessing flag bits.
-	if (invoke(SET_FLAGS, 0, 0, &result))
-		xsdk_log_write("probe: XamNuiCameraSetFlags(0, 0) returned %08X", (unsigned)result);
+	// XamKinectGetHardwareType (0x8E3) froze this console on 2026-12-23 (its argument shape isn't confirmed), so it is
+	// left out, and so are the other get-calls whose shapes aren't confirmed (fan rate, true-colour info, camera
+	// intrinsics, loaded calibration) and XamNuiCameraSetFlags, rather than risk another freeze for little in return.
 }
 
 // Every system notification, the Kinect's hardware status (0x00060019) among them.
