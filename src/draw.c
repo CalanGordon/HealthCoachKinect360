@@ -1,0 +1,460 @@
+#include "draw.h"
+
+#include <math.h>
+#include <string.h>
+
+static const float PI = 3.14159265f;
+
+void draw_start(DrawList *list)
+{
+	list->corner_count = 0;
+	list->letter_count = 0;
+	list->command_count = 0;
+	list->dropped = 0;
+	list->alpha = 1.0f;
+	list->dx = 0.0f;
+	list->dy = 0.0f;
+}
+
+static float clamp(float value, float low, float high)
+{
+	return value < low ? low : value > high ? high : value;
+}
+
+static uint32_t channel(uint32_t argb, uint32_t shift)
+{
+	return argb >> shift & 0xFF;
+}
+
+static uint32_t to_byte(float value)
+{
+	return (uint32_t)(clamp(value, 0.0f, 255.0f) + 0.5f);
+}
+
+uint32_t argb_mix(uint32_t from, uint32_t to, float share)
+{
+	const float t = clamp(share, 0.0f, 1.0f);
+	uint32_t argb = 0;
+	for (uint32_t shift = 0; shift < 32; shift += 8) {
+		const float a = (float)channel(from, shift);
+		argb |= to_byte(a + ((float)channel(to, shift) - a) * t) << shift;
+	}
+	return argb;
+}
+
+uint32_t argb_fade(uint32_t argb, float share)
+{
+	return (argb & 0x00FFFFFF) | to_byte((float)(argb >> 24) * clamp(share, 0.0f, 1.0f)) << 24;
+}
+
+uint32_t argb_light(uint32_t argb, float light)
+{
+	uint32_t made = argb & 0xFF000000;
+	for (uint32_t shift = 0; shift < 24; shift += 8)
+		made |= to_byte((float)channel(argb, shift) * light) << shift;
+	return made;
+}
+
+// Room for so many corners more, in the last command if it is of the same kind and colour; NULL if there is none.
+static DrawCommand *command_for(DrawList *list, bool letters, uint32_t argb, uint32_t count)
+{
+	const uint32_t used = letters ? list->letter_count : list->corner_count;
+	const uint32_t most = letters ? DRAW_LETTERS_MAX : DRAW_CORNERS_MAX;
+	DrawCommand *last = list->command_count ? &list->commands[list->command_count - 1] : NULL;
+	const bool fits = last && last->letters == letters && (!letters || last->argb == argb);
+	if (used + count > most || (!fits && list->command_count == DRAW_COMMANDS_MAX)) {
+		list->dropped += count / 3;
+		return NULL;
+	}
+	if (!fits) {
+		last = &list->commands[list->command_count++];
+		*last = (DrawCommand){ .letters = letters, .first = used, .argb = argb };
+	}
+	last->count += count;
+	return last;
+}
+
+typedef struct {
+	float x, y;
+} Point;
+
+static void add_triangle(DrawList *list, Point a, uint32_t a_argb, Point b, uint32_t b_argb, Point c, uint32_t c_argb)
+{
+	if (!command_for(list, false, 0, 3))
+		return;
+	DrawCorner *const corner = &list->corners[list->corner_count];
+	corner[0] = (DrawCorner){ a.x + list->dx, a.y + list->dy, argb_fade(a_argb, list->alpha) };
+	corner[1] = (DrawCorner){ b.x + list->dx, b.y + list->dy, argb_fade(b_argb, list->alpha) };
+	corner[2] = (DrawCorner){ c.x + list->dx, c.y + list->dy, argb_fade(c_argb, list->alpha) };
+	list->corner_count += 3;
+}
+
+static void add_quad(DrawList *list, Point a, uint32_t a_argb, Point b, uint32_t b_argb, Point c, uint32_t c_argb, Point d,
+	uint32_t d_argb)
+{
+	add_triangle(list, a, a_argb, b, b_argb, c, c_argb);
+	add_triangle(list, a, a_argb, c, c_argb, d, d_argb);
+}
+
+// How far a corner moves for its two sides to move out by one pixel.
+static Point outward(Point before, Point at, Point after, float turn)
+{
+	Point first = { at.y - before.y, before.x - at.x };
+	Point second = { after.y - at.y, at.x - after.x };
+	const float first_length = hypotf(first.x, first.y);
+	const float second_length = hypotf(second.x, second.y);
+	if (first_length < 1e-4f)
+		first = second;
+	if (second_length < 1e-4f)
+		second = first;
+	const float a = first_length < 1e-4f ? second_length : first_length;
+	const float b = second_length < 1e-4f ? first_length : second_length;
+	if (a < 1e-4f || b < 1e-4f)
+		return (Point){ 0.0f, 0.0f };
+	first = (Point){ first.x / a, first.y / a };
+	second = (Point){ second.x / b, second.y / b };
+	// A sharp corner's would run far out.
+	const float along = fmaxf(1.0f + first.x * second.x + first.y * second.y, 0.35f);
+	return (Point){ (first.x + second.x) / along * turn, (first.y + second.y) / along * turn };
+}
+
+// A convex shape: its corners in order, each with its colour, about a middle with its own.
+static void add_convex(DrawList *list, const Point *points, const uint32_t *argb, uint32_t count, Point middle,
+	uint32_t middle_argb)
+{
+	if (count < 3)
+		return;
+	float area = 0.0f;
+	for (uint32_t i = 0; i < count; i++) {
+		const Point a = points[i];
+		const Point b = points[(i + 1) % count];
+		area += a.x * b.y - b.x * a.y;
+	}
+	const float turn = area >= 0.0f ? 0.5f : -0.5f;
+	Point inner[DRAW_HULL_MAX];
+	Point outer[DRAW_HULL_MAX];
+	for (uint32_t i = 0; i < count; i++) {
+		const Point out = outward(points[(i + count - 1) % count], points[i], points[(i + 1) % count], turn);
+		inner[i] = (Point){ points[i].x - out.x, points[i].y - out.y };
+		outer[i] = (Point){ points[i].x + out.x, points[i].y + out.y };
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		const uint32_t next = (i + 1) % count;
+		add_triangle(list, middle, middle_argb, inner[i], argb[i], inner[next], argb[next]);
+		add_quad(list, inner[i], argb[i], outer[i], argb_fade(argb[i], 0.0f), outer[next], argb_fade(argb[next], 0.0f),
+			inner[next], argb[next]);
+	}
+}
+
+void draw_rect(DrawList *list, float x, float y, float width, float height, uint32_t top, uint32_t bottom)
+{
+	add_quad(list, (Point){ x, y }, top, (Point){ x + width, y }, top, (Point){ x + width, y + height }, bottom,
+		(Point){ x, y + height }, bottom);
+}
+
+// The corners of a rectangle with round corners, clockwise from the top left's start.
+static uint32_t round_corners(Point *points, float x, float y, float width, float height, float radius)
+{
+	const float r = clamp(radius, 0.0f, fminf(width, height) / 2.0f);
+	const uint32_t steps = r < 1.0f ? 0 : r < 8.0f ? 4 : r < 24.0f ? 8 : 14;
+	const Point centres[4] = { { x + r, y + r }, { x + width - r, y + r }, { x + width - r, y + height - r },
+		{ x + r, y + height - r } };
+	uint32_t count = 0;
+	for (uint32_t corner = 0; corner < 4; corner++) {
+		for (uint32_t i = 0; i <= steps; i++) {
+			const float turn = (float)corner + (steps ? (float)i / (float)steps : 0.5f);
+			const float angle = PI + turn * PI / 2.0f;
+			points[count++] = (Point){ centres[corner].x + r * cosf(angle), centres[corner].y + r * sinf(angle) };
+		}
+	}
+	return count;
+}
+
+void draw_panel(DrawList *list, float x, float y, float width, float height, float radius, uint32_t top, uint32_t bottom)
+{
+	Point points[DRAW_HULL_MAX];
+	uint32_t argb[DRAW_HULL_MAX];
+	const uint32_t count = round_corners(points, x, y, width, height, radius);
+	for (uint32_t i = 0; i < count; i++)
+		argb[i] = argb_mix(top, bottom, (points[i].y - y) / height);
+	add_convex(list, points, argb, count, (Point){ x + width / 2.0f, y + height / 2.0f }, argb_mix(top, bottom, 0.5f));
+}
+
+// A band along a line of points, faded at both its sides.
+static void add_band(DrawList *list, const Point *points, const Point *normals, uint32_t count, bool closed, float thickness,
+	uint32_t argb)
+{
+	const float half = thickness / 2.0f;
+	const float at[4] = { -half - 0.5f, -half + 0.5f, half - 0.5f, half + 0.5f };
+	const uint32_t clear = argb_fade(argb, 0.0f);
+	const uint32_t colours[4] = { clear, argb, argb, clear };
+	for (uint32_t i = 0; i + (closed ? 0 : 1) < count; i++) {
+		const uint32_t next = (i + 1) % count;
+		for (uint32_t side = 0; side < 3; side++) {
+			const Point a = { points[i].x + normals[i].x * at[side], points[i].y + normals[i].y * at[side] };
+			const Point b = { points[i].x + normals[i].x * at[side + 1], points[i].y + normals[i].y * at[side + 1] };
+			const Point c = { points[next].x + normals[next].x * at[side + 1],
+				points[next].y + normals[next].y * at[side + 1] };
+			const Point d = { points[next].x + normals[next].x * at[side], points[next].y + normals[next].y * at[side] };
+			add_quad(list, a, colours[side], b, colours[side + 1], c, colours[side + 1], d, colours[side]);
+		}
+	}
+}
+
+void draw_outline(DrawList *list, float x, float y, float width, float height, float radius, float thickness,
+	uint32_t argb)
+{
+	Point points[DRAW_HULL_MAX];
+	Point normals[DRAW_HULL_MAX];
+	const float in = thickness / 2.0f;
+	const uint32_t count = round_corners(points, x + in, y + in, width - thickness, height - thickness,
+		fmaxf(radius - in, 1.0f));
+	for (uint32_t i = 0; i < count; i++)
+		normals[i] = outward(points[(i + count - 1) % count], points[i], points[(i + 1) % count], 1.0f);
+	add_band(list, points, normals, count, true, thickness, argb);
+}
+
+static uint32_t circle_steps(float radius)
+{
+	return radius < 6.0f ? 14 : radius < 20.0f ? 24 : radius < 80.0f ? 44 : 80;
+}
+
+void draw_disc(DrawList *list, float x, float y, float radius, uint32_t argb)
+{
+	Point points[DRAW_HULL_MAX];
+	uint32_t colours[DRAW_HULL_MAX];
+	const uint32_t steps = circle_steps(radius);
+	for (uint32_t i = 0; i < steps; i++) {
+		const float angle = 2.0f * PI * (float)i / (float)steps;
+		points[i] = (Point){ x + radius * cosf(angle), y + radius * sinf(angle) };
+		colours[i] = argb;
+	}
+	add_convex(list, points, colours, steps, (Point){ x, y }, argb);
+}
+
+void draw_glow(DrawList *list, float x, float y, float radius, float flat, uint32_t argb)
+{
+	enum { RINGS = 5 };
+	const uint32_t steps = radius < 90.0f ? 20 : 48;
+	// A bell's shape, in a few straight pieces.
+	static const float at[RINGS] = { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+	static const float strong[RINGS] = { 1.0f, 0.82f, 0.42f, 0.11f, 0.0f };
+	for (uint32_t i = 0; i < steps; i++) {
+		const float a = 2.0f * PI * (float)i / (float)steps;
+		const float b = 2.0f * PI * (float)(i + 1) / (float)steps;
+		const Point a_way = { cosf(a) * radius, sinf(a) * radius * flat };
+		const Point b_way = { cosf(b) * radius, sinf(b) * radius * flat };
+		for (uint32_t ring = 0; ring + 1 < RINGS; ring++) {
+			const uint32_t in = argb_fade(argb, strong[ring]);
+			const uint32_t out = argb_fade(argb, strong[ring + 1]);
+			const Point inner_a = { x + a_way.x * at[ring], y + a_way.y * at[ring] };
+			const Point inner_b = { x + b_way.x * at[ring], y + b_way.y * at[ring] };
+			const Point outer_a = { x + a_way.x * at[ring + 1], y + a_way.y * at[ring + 1] };
+			const Point outer_b = { x + b_way.x * at[ring + 1], y + b_way.y * at[ring + 1] };
+			if (ring == 0)
+				add_triangle(list, inner_a, in, outer_a, out, outer_b, out);
+			else
+				add_quad(list, inner_a, in, outer_a, out, outer_b, out, inner_b, in);
+		}
+	}
+}
+
+void draw_arc(DrawList *list, float x, float y, float radius, float thickness, float from, float to, uint32_t argb)
+{
+	enum { STEPS_MAX = 120 };
+	const float turns = clamp(to - from, 0.0f, 1.0f);
+	if (turns <= 0.0005f)
+		return;
+	const bool closed = turns >= 0.9995f;
+	uint32_t steps = (uint32_t)(turns * (float)STEPS_MAX) + 2;
+	if (steps > STEPS_MAX)
+		steps = STEPS_MAX;
+	Point points[STEPS_MAX + 1];
+	Point normals[STEPS_MAX + 1];
+	const uint32_t count = closed ? steps : steps + 1;
+	for (uint32_t i = 0; i < count; i++) {
+		const float angle = 2.0f * PI * (from + turns * (float)i / (float)steps - 0.25f);
+		normals[i] = (Point){ cosf(angle), sinf(angle) };
+		points[i] = (Point){ x + normals[i].x * radius, y + normals[i].y * radius };
+	}
+	add_band(list, points, normals, count, closed, thickness, argb);
+	if (!closed) {
+		draw_disc(list, points[0].x, points[0].y, thickness / 2.0f, argb);
+		draw_disc(list, points[count - 1].x, points[count - 1].y, thickness / 2.0f, argb);
+	}
+}
+
+void draw_line(DrawList *list, float x0, float y0, float x1, float y1, float width, uint32_t argb)
+{
+	const DrawDisc ends[2] = { { x0, y0, width / 2.0f }, { x1, y1, width / 2.0f } };
+	draw_hull(list, ends, 2, argb, 0.0f);
+}
+
+static float cross(Point o, Point a, Point b)
+{
+	return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+}
+
+static void sort_points(Point *points, uint32_t count)
+{
+	for (uint32_t i = 1; i < count; i++) {
+		const Point point = points[i];
+		uint32_t at = i;
+		for (; at > 0 && (points[at - 1].x > point.x || (points[at - 1].x == point.x && points[at - 1].y > point.y)); at--)
+			points[at] = points[at - 1];
+		points[at] = point;
+	}
+}
+
+void draw_hull(DrawList *list, const DrawDisc *discs, uint32_t count, uint32_t argb, float relief)
+{
+	enum { AROUND = 24, POINTS_MAX = AROUND * 6 };
+	// A circle's points, worked out once.
+	static Point around[AROUND];
+	if (around[0].x == 0.0f) {
+		for (uint32_t step = 0; step < AROUND; step++) {
+			const float angle = 2.0f * PI * ((float)step + 0.5f) / AROUND;
+			around[step] = (Point){ cosf(angle), sinf(angle) };
+		}
+	}
+	Point points[POINTS_MAX];
+	uint32_t point_count = 0;
+	Point middle = { 0.0f, 0.0f };
+	for (uint32_t i = 0; i < count && point_count + AROUND <= POINTS_MAX; i++) {
+		for (uint32_t step = 0; step < AROUND; step++) {
+			points[point_count++] =
+				(Point){ discs[i].x + discs[i].r * around[step].x, discs[i].y + discs[i].r * around[step].y };
+		}
+		middle.x += discs[i].x / (float)count;
+		middle.y += discs[i].y / (float)count;
+	}
+	if (point_count < 3)
+		return;
+	// Andrew's monotone chain.
+	sort_points(points, point_count);
+	Point hull[POINTS_MAX + 2];
+	uint32_t hull_count = 0;
+	for (uint32_t i = 0; i < point_count; i++) {
+		while (hull_count >= 2 && cross(hull[hull_count - 2], hull[hull_count - 1], points[i]) <= 0.0f)
+			hull_count--;
+		hull[hull_count++] = points[i];
+	}
+	const uint32_t lower = hull_count + 1;
+	for (uint32_t i = point_count - 1; i-- > 0;) {
+		while (hull_count >= lower && cross(hull[hull_count - 2], hull[hull_count - 1], points[i]) <= 0.0f)
+			hull_count--;
+		hull[hull_count++] = points[i];
+	}
+	hull_count--;
+	if (hull_count > DRAW_HULL_MAX)
+		hull_count = DRAW_HULL_MAX;
+	uint32_t colours[DRAW_HULL_MAX];
+	for (uint32_t i = 0; i < hull_count; i++) {
+		float light = 1.0f;
+		if (relief > 0.0f) {
+			const Point out = outward(hull[(i + hull_count - 1) % hull_count], hull[i], hull[(i + 1) % hull_count], 1.0f);
+			const float length = fmaxf(hypotf(out.x, out.y), 1e-3f);
+			// The light stands at the upper left.
+			light = 1.0f - relief * (0.45f + 0.55f * (out.x * 0.5f + out.y * 0.866f) / length);
+		}
+		colours[i] = argb_light(argb, light);
+	}
+	add_convex(list, hull, colours, hull_count, middle, argb);
+}
+
+void draw_shape(DrawList *list, const float (*points)[2], uint32_t count, uint32_t argb)
+{
+	Point at[DRAW_HULL_MAX];
+	uint32_t colours[DRAW_HULL_MAX];
+	Point middle = { 0.0f, 0.0f };
+	if (count > DRAW_HULL_MAX)
+		count = DRAW_HULL_MAX;
+	for (uint32_t i = 0; i < count; i++) {
+		at[i] = (Point){ points[i][0], points[i][1] };
+		colours[i] = argb;
+		middle.x += points[i][0] / (float)count;
+		middle.y += points[i][1] / (float)count;
+	}
+	add_convex(list, at, colours, count, middle, argb);
+}
+
+static void add_letters(DrawList *list, FontFace face, float x, float y, float scale, uint32_t argb, const char *utf8,
+	const char *end)
+{
+	const uint32_t colour = argb_fade(argb, list->alpha);
+	float pen = x + list->dx;
+	const float base = y + list->dy;
+	uint32_t before = 0;
+	uint32_t point;
+	while (utf8 < end && (point = font_next(&utf8)) != 0) {
+		const FontGlyph *const glyph = font_glyph(face, point);
+		pen += font_kern(face, before, point) * scale;
+		before = point;
+		if (glyph->x1 > glyph->x0 && point != ' ' && command_for(list, true, colour, 6)) {
+			const float x0 = pen + glyph->x0 * scale;
+			const float y0 = base + glyph->y0 * scale;
+			const float x1 = pen + glyph->x1 * scale;
+			const float y1 = base + glyph->y1 * scale;
+			DrawLetter *const letter = &list->letters[list->letter_count];
+			letter[0] = (DrawLetter){ x0, y0, glyph->u0, glyph->v0 };
+			letter[1] = (DrawLetter){ x1, y0, glyph->u1, glyph->v0 };
+			letter[2] = (DrawLetter){ x0, y1, glyph->u0, glyph->v1 };
+			letter[3] = letter[2];
+			letter[4] = letter[1];
+			letter[5] = (DrawLetter){ x1, y1, glyph->u1, glyph->v1 };
+			list->letter_count += 6;
+		}
+		pen += glyph->advance * scale;
+	}
+}
+
+float draw_text(DrawList *list, FontFace face, float x, float y, DrawAlign align, uint32_t argb, const char *utf8)
+{
+	const float width = font_width(face, utf8);
+	const float left = align == DRAW_LEFT ? x : align == DRAW_CENTRE ? x - width / 2.0f : x - width;
+	add_letters(list, face, roundf(left), roundf(y), 1.0f, argb, utf8, utf8 + strlen(utf8));
+	return width;
+}
+
+void draw_text_scaled(DrawList *list, FontFace face, float x, float y, float scale, uint32_t argb, const char *utf8)
+{
+	const float middle = font_cap(face) / 2.0f;
+	add_letters(list, face, x - font_width(face, utf8) * scale / 2.0f, y - middle + middle * scale, scale, argb, utf8,
+		utf8 + strlen(utf8));
+}
+
+float draw_text_box(DrawList *list, FontFace face, float x, float y, float width, uint32_t argb, const char *utf8)
+{
+	const char *line = utf8;
+	while (*line) {
+		// The longest run of whole words that fits; a word wider than the box stands alone.
+		const char *end = line;
+		const char *next = line;
+		float used = 0.0f;
+		uint32_t before = 0;
+		const char *at = line;
+		while (*at && *at != '\n') {
+			const char *word_end = at;
+			const uint32_t point = font_next(&word_end);
+			used += font_kern(face, before, point) + font_glyph(face, point)->advance;
+			before = point;
+			if (point == ' ') {
+				end = at;
+				next = word_end;
+			}
+			if (used > width && end > line && point != ' ')
+				break;
+			at = word_end;
+		}
+		if (!*at || *at == '\n') {
+			end = at;
+			next = *at ? at + 1 : at;
+		}
+		add_letters(list, face, roundf(x), roundf(y), 1.0f, argb, line, end);
+		if (!*next)
+			break;
+		line = next;
+		y += font_line(face);
+	}
+	return y;
+}

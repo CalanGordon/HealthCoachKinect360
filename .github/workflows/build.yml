@@ -37,17 +37,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Test the parts that need no console
+      - name: Fetch the lettering
+        env:
+          # stb, by Sean Barrett and others, public domain or MIT; Poppins, by Indian Type Foundry, SIL Open Font
+          # License 1.1. Each at one commit.
+          STB: https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7
+          POPPINS: https://raw.githubusercontent.com/google/fonts/fed5da597e27464f90d03bc888ebfd428998aa36/ofl/poppins
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/host"
-          flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined"
-          cc $flags -o "$RUNNER_TEMP/host/host_test" tests/host_test.c src/app_log.c src/files.c src/guard.c \
-            src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c
-          (cd "$RUNNER_TEMP/host" && ./host_test)
-          cc $flags -Itests/host -pthread -o "$RUNNER_TEMP/host/link_host" tests/link_host.c src/app_log.c src/files.c \
-            src/guard.c src/link.c src/link_proto.c src/put.c src/sha256.c src/tune.c src/update.c
-          tests/link_test.sh "$RUNNER_TEMP/host/link_host"
+          mkdir -p "$RUNNER_TEMP/fetched"
+          cd "$RUNNER_TEMP/fetched"
+          curl -fsSL --retry 3 --parallel --remote-name-all "$STB/stb_truetype.h" "$STB/stb_rect_pack.h" \
+            "$STB/stb_image_write.h" "$POPPINS/Poppins-Regular.ttf" "$POPPINS/Poppins-SemiBold.ttf" "$POPPINS/OFL.txt"
+          ls -l
+
+      - name: Test the parts that need no console, and draw the screens
+        run: tests/run.sh "$RUNNER_TEMP/fetched" "$RUNNER_TEMP/assets" "$RUNNER_TEMP/previews"
+
+      # The pictures are worth most when a test has failed, so they don't wait for the rest.
+      - name: Publish the pictures
+        if: always()
+        run: |
+          set -euo pipefail
+          ls "$RUNNER_TEMP"/previews/*.png >/dev/null 2>&1 || exit 0
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/previews/commit.txt"
+          tar -C "$RUNNER_TEMP/previews" -czf "$RUNNER_TEMP/previews.tar.gz" .
+          gh release upload latest "$RUNNER_TEMP/previews.tar.gz" --repo "$GITHUB_REPOSITORY" --clobber || true
 
       - name: Fetch the toolchain release
         id: toolchain
@@ -108,7 +123,7 @@ jobs:
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DAPP_BUILD="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
+            -DAPP_ASSETS="$RUNNER_TEMP/assets" -DAPP_BUILD="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
           cmake --build build
 
       - name: Collect what the release holds
@@ -144,6 +159,10 @@ jobs:
             cat "$XSDK_HOME/xsdk/LICENSE"
             echo
             cat "$XSDK_HOME/xsdk/THIRD_PARTY_NOTICES.md"
+            echo
+            echo "Its lettering is Poppins (https://github.com/google/fonts/tree/main/ofl/poppins):"
+            echo
+            cat "$RUNNER_TEMP/fetched/OFL.txt"
           } > out/NOTICES.txt
           {
             echo "The newest build of this app, replaced by every push."

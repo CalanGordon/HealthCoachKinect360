@@ -1,0 +1,58 @@
+#!/bin/sh
+# tests/run.sh <folder with stb and Poppins> <folder for font.bin> <folder for the pictures>
+#
+# Makes the app's lettering, then builds and runs everything of the app that needs no console, all at the same time,
+# on GitHub's machine (.github/workflows/build.yml): the tests, and the pictures of its exercises and screens.
+set -eu
+
+fetched=$(cd "$1" && pwd)
+mkdir -p "$2" "$3"
+assets=$(cd "$2" && pwd)
+pictures=$(cd "$3" && pwd)
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+cc -std=gnu17 -O2 -w -I"$fetched" -o "$work/font" tools/font.c -lm
+"$work/font" "$fetched/Poppins-Regular.ttf" "$fetched/Poppins-SemiBold.ttf" "$assets/font.bin"
+
+flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
+# The parts with no xsdk call in them.
+parts="src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
+coach="src/draw.c src/figure.c src/font.c src/moves.c src/put.c"
+font="src/font_data.S -Wa,-I,$assets"
+
+host_test() {
+	cc $flags -o "$work/host_test" tests/host_test.c $parts &&
+		mkdir -p "$work/host" && (cd "$work/host" && "$work/host_test")
+}
+link_test() {
+	cc $flags -Itests/host -pthread -o "$work/link_host" tests/link_host.c src/app_log.c src/files.c src/guard.c \
+		src/link.c src/link_proto.c src/put.c src/sha256.c src/tune.c src/update.c &&
+		tests/link_test.sh "$work/link_host"
+}
+coach_test() {
+	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $font -lm &&
+		mkdir -p "$work/coach" && (cd "$work/coach" && "$work/coach_test")
+}
+preview() {
+	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c $coach $font -lm &&
+		"$work/preview" "$pictures"
+}
+
+jobs="host_test link_test coach_test preview"
+for job in $jobs; do
+	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
+done
+wait
+bad=""
+for job in $jobs; do
+	echo "== $job"
+	cat "$work/$job.log"
+	[ -f "$work/$job.good" ] || bad="$bad $job"
+done
+if [ -n "$bad" ]; then
+	echo "FAILED:$bad"
+	exit 1
+fi
+echo "All passed"
