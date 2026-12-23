@@ -139,6 +139,16 @@ typedef enum {
 	HUD_VERSIONS,
 	HUD_ENABLED,
 	HUD_FLAGS,
+	// Asked once more, now that status/tilt are understood: the static facts XAM will tell about this sensor, and the
+	// one call that might turn a camera stream on. Shapes are guessed, so each is behind the skip file.
+	SERIAL,
+	LOADED_CALIBRATION,
+	TRUE_COLOR_INFO,
+	CAMERA_INTRINSICS,
+	FAN_RATE,
+	SUPPORT_STRING,
+	HARDWARE_TYPE,
+	SET_FLAGS,
 	TARGET_COUNT,
 } TargetId;
 
@@ -161,6 +171,14 @@ static Target targets[TARGET_COUNT] = {
 	[HUD_VERSIONS] = { .ordinal = 0x888, .name = "XamNuiHudGetVersions" },
 	[HUD_ENABLED] = { .ordinal = 0x86E, .name = "XamNuiHudIsEnabled" },
 	[HUD_FLAGS] = { .ordinal = 0x87F, .name = "XamNuiHudGetInitializeFlags" },
+	[SERIAL] = { .ordinal = 0x8DD, .name = "XamNuiGetDeviceSerialNumber" },
+	[LOADED_CALIBRATION] = { .ordinal = 0x8DE, .name = "XamNuiGetLoadedDepthCalibration" },
+	[TRUE_COLOR_INFO] = { .ordinal = 0x8DF, .name = "XamNuiGetTrueColorInfo" },
+	[CAMERA_INTRINSICS] = { .ordinal = 0x8E0, .name = "XamNuiGetCameraIntrinsics" },
+	[FAN_RATE] = { .ordinal = 0x8E1, .name = "XamNuiGetFanRate" },
+	[SUPPORT_STRING] = { .ordinal = 0x8E2, .name = "XamNuiGetSupportString" },
+	[HARDWARE_TYPE] = { .ordinal = 0x8E3, .name = "XamKinectGetHardwareType" },
+	[SET_FLAGS] = { .ordinal = 0x864, .name = "XamNuiCameraSetFlags" },
 };
 
 typedef struct {
@@ -728,6 +746,42 @@ static void poll_angle(void)
 	angle_moving = moving[0];
 }
 
+// Logs a buffer a call filled: how many bytes changed from the sentinel, then those words, and the printable ASCII,
+// so a serial or a support string can be read straight from the log.
+static void dump_buffer(const char *name, const uint8_t *buffer, uint32_t bytes)
+{
+	const uint32_t written = bytes_written(buffer, bytes);
+	xsdk_log_write("probe: %s wrote %u bytes:", name, (unsigned)written);
+	const uint32_t rounded = (written + 15) & ~15u;
+	const uint32_t *words = (const uint32_t *)(const void *)buffer;
+	for (uint32_t i = 0; i < rounded / 4 && i < bytes / 4; i += 4)
+		xsdk_log_write("probe:   %s +%02X: %08X %08X %08X %08X", name, (unsigned)(i * 4), (unsigned)words[i],
+			(unsigned)words[i + 1], (unsigned)words[i + 2], (unsigned)words[i + 3]);
+	char ascii[65];
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < written && n < sizeof ascii - 1; i++)
+		if (buffer[i] >= 0x20 && buffer[i] < 0x7F)
+			ascii[n++] = (char)buffer[i];
+	ascii[n] = 0;
+	if (n >= 3)
+		xsdk_log_write("probe:   %s as text: \"%s\"", name, ascii);
+}
+
+// Asks a get-call once with a sentinel-filled buffer and logs what it wrote. Two arguments, the second for a length or
+// a second pointer; the skip file guards the first call, as the shape is guessed.
+static void ask_buffer(TargetId id, uintptr_t second)
+{
+	// Twice the length ever passed as the second argument, so a call that reads it as a count of 16-bit characters
+	// still can't write past the buffer.
+	static uint32_t buffer[SCRATCH_BYTES / 2] __attribute__((aligned(8)));
+	memset(buffer, SENTINEL, sizeof buffer);
+	uint32_t result = 0;
+	if (!invoke(id, (uintptr_t)buffer, second, &result))
+		return;
+	xsdk_log_write("probe: %s returned %08X", targets[id].name, (unsigned)result);
+	dump_buffer(targets[id].name, (const uint8_t *)buffer, sizeof buffer);
+}
+
 // The calls made once: the depth camera's calibration, 48 bytes by Xenia Canary, and the versions and flags a Kinect
 // title's library would have registered, which should be zero as this app has registered none.
 static void ask_once(void)
@@ -753,6 +807,19 @@ static void ask_once(void)
 	poll_number(HUD_ENABLED, &known, &held);
 	known = false;
 	poll_number(HUD_FLAGS, &known, &held);
+
+	// The static facts about this sensor. The length argument (256) is harmless for the calls that ignore it, and the
+	// room a serial or support string needs for the ones that use it.
+	ask_buffer(SERIAL, SCRATCH_BYTES);
+	ask_buffer(SUPPORT_STRING, SCRATCH_BYTES);
+	ask_buffer(HARDWARE_TYPE, 0);
+	ask_buffer(FAN_RATE, 0);
+	ask_buffer(TRUE_COLOR_INFO, 0);
+	ask_buffer(CAMERA_INTRINSICS, 0);
+	ask_buffer(LOADED_CALIBRATION, 0);
+	// XamNuiCameraSetFlags(flags, unk): asked with zero, to read what it returns without guessing flag bits.
+	if (invoke(SET_FLAGS, 0, 0, &result))
+		xsdk_log_write("probe: XamNuiCameraSetFlags(0, 0) returned %08X", (unsigned)result);
 }
 
 // Every system notification, the Kinect's hardware status (0x00060019) among them.
