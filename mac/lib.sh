@@ -360,6 +360,23 @@ link_busy() {
 		[ "${_busy_touched%%.*}" -ge 0 ] && [ "${_busy_touched%%.*}" -lt 3600 ]
 }
 
+# link_back <seconds since 1970>: waits until a run of the app answers that began after that, and sets LINK_BACK to how many
+# seconds that took; its state is then in $TMP/state.json. The run before may go on answering for a while: it ends only once
+# the Kinect's camera is at rest.
+link_back() {
+	while :; do
+		sleep 2
+		LINK_BACK=$(($(date +%s) - $1))
+		if link_up && _back_ran=$(json "$TMP/state.json" ran_s) && [ "${_back_ran%%.*}" -lt "$LINK_BACK" ]; then
+			return 0
+		fi
+		[ "$LINK_BACK" -lt 120 ] || {
+			warn "the app hasn't come back within 2 minutes"
+			return 1
+		}
+	done
+}
+
 # link_push <a .xex> [the build it should then say it is]: sends the app a new build, which it checks, puts in its own
 # place and starts; then waits for the run that follows to answer. Fails if another build does: the app goes back to
 # the one before when a new one stops before it has settled. A build that breaks off on the way is sent again, twice at most:
@@ -375,21 +392,9 @@ link_push() {
 		sleep 3
 		link_wait 20 || return 1
 	done
-	_push_at=$(date +%s)
-	while :; do
-		sleep 2
-		_push_since=$(($(date +%s) - _push_at))
-		# The run before this one, which may answer for a moment more, began before the build was sent.
-		if link_up && _push_ran=$(json "$TMP/state.json" ran_s) && [ "${_push_ran%%.*}" -lt "$_push_since" ]; then
-			break
-		fi
-		[ "$_push_since" -lt 120 ] || {
-			warn "the app hasn't come back within 2 minutes"
-			return 1
-		}
-	done
+	link_back "$(date +%s)" || return 1
 	_push_is=$(json "$TMP/state.json" build || true)
-	say "The app is back after $_push_since s, as build $_push_is"
+	say "The app is back after $LINK_BACK s, as build $_push_is"
 	[ -z "${2:-}" ] || [ "$_push_is" = "$2" ] || {
 		warn "that isn't the new build, $2: $(json "$TMP/state.json" started_because || true)"
 		return 1

@@ -29,6 +29,10 @@ typedef struct {
 	bool hangs[DRIVER_CODES];
 	uint32_t start_ms;
 	uint32_t stop_ms;
+	// What the question how the sensor is is refused with while there is none; 0 if the answer is PSCAM_ABSENT. And whether
+	// the driver says yes to it but writes nothing.
+	uint32_t absent_is;
+	bool mute;
 	// How long after it got ready the sensor gives no depth.
 	uint32_t no_depth_ms;
 	// Whether a stop, or a sensor that is gone, leaves the requests for pictures where they are, rather than end them.
@@ -78,6 +82,9 @@ void driver_sensor(uint32_t state, uint32_t ms);
 uint32_t driver_state(void);
 // How many requests for pictures the driver has.
 uint32_t driver_out(void);
+// How many of the app's blocks it has at all, a start's or a stop's too: were the app to end now, the kernel would call
+// back into memory that is gone.
+uint32_t driver_left(void);
 // The distance that its table has for a raw number, millimetres.
 uint16_t driver_mm(uint32_t raw);
 

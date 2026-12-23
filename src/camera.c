@@ -20,21 +20,26 @@ enum {
 
 	IDLE_MS = 100,
 	// How long a request may take that is finished later. A start sets some twenty of the sensor's registers, and the
-	// kernel has a second's patience with each.
-	START_MS = 10000,
+	// kernel has a second's patience with each; both a start and a stop may have to wait for others in the kernel's queue
+	// for the sensor. One that is given up too soon is still the driver's, which calls on_finished once it is done, whether
+	// the app is still there or not.
+	START_MS = 20000,
 	ANSWER_MS = 5000,
-	STOP_MS = 2000,
+	STOP_MS = 10000,
 	// How often the sensor's state is asked for until it is the one that is waited for, and how long that is waited for:
 	// to be ready, and to send once it is started.
 	STATE_MS = 250,
 	READY_MS = 10000,
 	SENDING_MS = 3000,
-	// How long the requests for pictures get to come back before the pictures are ended. Four of them take an eighth of a
-	// second, but a sensor sends no depth in the first 5 s after it got ready.
+	// How long the requests for pictures get to come back before the pictures are ended, and after that. Four of them take
+	// an eighth of a second, but a sensor sends no depth in the first 5 s after it got ready.
 	BACK_MS = 1000,
 	BACK_FIRST_MS = 6000,
-	// The longest that all of this takes together.
+	BACK_AFTER_MS = 2000,
+	// How long camera_close waits for the thread, which takes a start's end or the requests' coming back; and how long if it
+	// was told to rest before.
 	CLOSE_MS = 14000,
+	CLOSE_AGAIN_MS = 1000,
 
 	// After a step that failed: twice as long each time in a row.
 	AGAIN_SECONDS = 2,
@@ -45,6 +50,8 @@ enum {
 	OTHER_MOST = 3,
 	SILENT_SECONDS = 10,
 	FAILED_MOST = 2 * SLOTS,
+	// The picture whose number and time are logged beside the first one's.
+	LATER_PICTURE = 100,
 
 	CACHE_LINE = 128,
 	// The fewest of a small place's sixteen that must say something.
@@ -109,6 +116,8 @@ typedef struct {
 	Slot slots[SLOTS];
 	uint32_t number;
 	uint32_t came_us;
+	// When the first picture came.
+	uint32_t first_us;
 	uint32_t failed_in_row;
 	bool silent;
 	CameraStream seen;
@@ -133,16 +142,25 @@ static uint32_t goal = CAMERA_OFF;
 static uint32_t aside = CAMERA_ASK_NOTHING;
 static uint32_t keep;
 
-// Where on_finished was last called.
-static volatile uint32_t called_on;
-static volatile uint32_t called_inside;
+// Where on_finished was last called, all ones until it is.
+static volatile uint32_t called_on = UINT32_MAX;
+static volatile uint32_t called_at = UINT32_MAX;
+static volatile uint32_t called_inside = UINT32_MAX;
+
+// The request that is being made, for as long as the kernel has the thread; NULL otherwise.
+static const char *asking;
 
 // The camera's thread's own.
 static CameraStep step;
 static bool told;
 static bool started;
 static bool stuck;
-static uint32_t device;
+// What a start or a stop that was given up may still come to, or NULL; which it was, and when.
+static const Outcome *given_up;
+static const char *given_up_name;
+static uint32_t given_up_us;
+// How the sensor is, all ones until it has been asked.
+static uint32_t device = UINT32_MAX;
 static uint32_t result;
 static uint32_t major;
 static uint32_t minor;
@@ -177,14 +195,16 @@ static uint32_t address_of(const volatile void *memory)
 	return (uint32_t)(uintptr_t)memory;
 }
 
-// Keeps where the kernel calls from, which nobody has published: the hardware thread, and whether that is inside an
-// interrupt. Both stand in the processor's control region, whose address r13 has (xsdk:tests/probe_audio.c).
+// Keeps where the kernel calls from, which nobody has published: the hardware thread; at which interrupt level, 0 for an
+// ordinary thread's and 2 or more for one that mustn't wait; and whether a deferred call is running. They stand in the
+// processor's control region, whose address r13 has (xsdk:tests/probe_audio.c, Xenia's X_KPCR).
 static void keep_where(void)
 {
-#ifdef __powerpc__
+#ifdef __XSDK__
 	uint32_t region;
 	__asm__ volatile("mr %0, 13" : "=r"(region));
 	called_on = *(volatile const uint8_t *)(uintptr_t)(region + 0x10C);
+	called_at = *(volatile const uint8_t *)(uintptr_t)(region + 0x18);
 	called_inside = *(volatile const uint32_t *)(uintptr_t)(region + 0x150);
 #endif
 }
@@ -218,6 +238,21 @@ static bool called_off(void)
 	return __atomic_load_n(&stop, __ATOMIC_ACQUIRE) || __atomic_load_n(&goal, __ATOMIC_ACQUIRE) == CAMERA_OFF;
 }
 
+// Every request goes through here, so that the link can tell which one the kernel hasn't come back from.
+static NTSTATUS send(void *with, const char *what)
+{
+	__atomic_store_n(&asking, what, __ATOMIC_RELEASE);
+	const NTSTATUS status = request(with);
+	__atomic_store_n(&asking, NULL, __ATOMIC_RELEASE);
+	return status;
+}
+
+// Whether the driver refuses because there is no sensor, or none yet: games take both for a camera that is gone.
+static bool says_gone(NTSTATUS status)
+{
+	return status == (NTSTATUS)0xC000009D || status == (NTSTATUS)0xC00000A3;
+}
+
 static PscamHeader header(uint32_t code, Outcome *outcome)
 {
 	*outcome = (Outcome){ .finished = 0 };
@@ -245,26 +280,29 @@ static bool look_at_sensor(bool say)
 		return false;
 	memset(&with, 0, sizeof with);
 	with.state.code = PSCAM_STATE;
+	// None of its answers: a driver that writes nothing isn't to be taken for one that says 0.
+	with.state.state = UINT32_MAX;
 	if (say)
 		app_log("camera: asking: the state");
-	looked = request(&with);
-	const bool answered = looked == STATUS_SUCCESS;
+	looked = send(&with, "the state");
+	const bool answered = looked == STATUS_SUCCESS || says_gone(looked);
 	const uint32_t before = device;
-	device = answered ? with.state.state : PSCAM_ABSENT;
+	device = looked == STATUS_SUCCESS && with.state.state != UINT32_MAX ? with.state.state : PSCAM_ABSENT;
 	if (say || !answered || device != before)
-		app_log("camera: the state: 0x%08X, %u; the block holds 0x%X", (unsigned)looked, (unsigned)with.state.state,
+		app_log("camera: the state: 0x%08X, %d; the block holds 0x%X", (unsigned)looked, (int)with.state.state,
 			(unsigned)written(&with));
 	if (say || !answered)
 		result = (uint32_t)looked;
 	if (looked == STATUS_PENDING) {
-		app_log("camera: the state was put off; no more requests until the app starts again");
+		app_log("camera: the state was put off; nothing new is asked until the app starts again");
 		stuck = true;
 	}
 	return answered;
 }
 
-// Looks at the sensor until it is in one of two states; false if it isn't there, or doesn't come to that in time.
-static bool wait_for_sensor(uint32_t one, uint32_t other, uint32_t most_ms)
+// Looks at the sensor until it is in one of two states; false if it isn't there, or doesn't come to that in time, or
+// nobody wants it any more, unless it is waited for `all_the_same`.
+static bool wait_for_sensor(uint32_t one, uint32_t other, uint32_t most_ms, bool all_the_same)
 {
 	const double until = clock_seconds() + most_ms / 1000.0;
 	for (bool say = !quiet;; say = false) {
@@ -272,7 +310,7 @@ static bool wait_for_sensor(uint32_t one, uint32_t other, uint32_t most_ms)
 			return false;
 		if (device == one || device == other)
 			return true;
-		if (called_off() || clock_seconds() >= until)
+		if ((called_off() && !all_the_same) || clock_seconds() >= until)
 			return false;
 		wait_ms(STATE_MS);
 	}
@@ -283,24 +321,30 @@ static NTSTATUS ask(Block *with, const char *what, const Outcome *later, uint32_
 {
 	app_log("camera: asking: %s", what);
 	const uint32_t before = clock_us();
-	const NTSTATUS first = request(with);
+	const NTSTATUS first = send(with, what);
 	const uint32_t took = clock_us() - before;
 	NTSTATUS status = first;
 	if (first == STATUS_PENDING) {
+		// Said before the kernel calls on_finished, should the console not outlive that.
+		if (later)
+			app_log("camera: %s: 0x%08X after %u us; its end is waited for", what, (unsigned)first, (unsigned)took);
 		const double until = clock_seconds() + most_ms / 1000.0;
 		while (later && !finished(later) && clock_seconds() < until)
 			wait_ms(IDLE_MS);
 		if (!later || !finished(later)) {
-			app_log("camera: %s: 0x%08X, and never finished; no more requests until the app starts again", what,
-				(unsigned)first);
+			app_log("camera: %s: 0x%08X, and not finished; nothing new is asked until the app starts again, and pictures are "
+				"only ended", what, (unsigned)first);
 			stuck = true;
+			given_up = later;
+			given_up_name = what;
+			given_up_us = before;
 			(void)look_at_sensor(true);
 			result = STATUS_PENDING;
 			return STATUS_IO_TIMEOUT;
 		}
 		status = (NTSTATUS)later->status;
-		app_log("camera: the kernel called back on hardware thread %u, its interrupt flag 0x%08X", (unsigned)called_on,
-			(unsigned)called_inside);
+		app_log("camera: the kernel called back on hardware thread %d, at interrupt level %d, deferred-call flag 0x%08X",
+			(int)called_on, (int)called_at, (unsigned)called_inside);
 	}
 	result = (uint32_t)status;
 	app_log("camera: %s: 0x%08X, 0x%08X in the end, %u us, then %u ms; the block holds 0x%X", what, (unsigned)first,
@@ -339,8 +383,10 @@ static bool ask_start(void)
 	look_at = 0.0;
 	others = 0;
 	// The driver starts only a sensor that is ready, and the last look may have been a while ago.
-	if (!wait_for_sensor(PSCAM_READY, PSCAM_STREAMING, READY_MS))
+	if (!wait_for_sensor(PSCAM_READY, PSCAM_STREAMING, READY_MS, false)) {
+		app_log("camera: the start isn't asked for: the sensor's state is %d", (int)device);
 		return false;
+	}
 	if (device == PSCAM_STREAMING) {
 		// Games take that as it is, too.
 		app_log("camera: it is sending already");
@@ -351,7 +397,8 @@ static bool ask_start(void)
 	with.header = header(PSCAM_START, &outcome);
 	with.start.colour = PSCAM_COLOUR_BAYER;
 	started = NT_SUCCESS(ask(&with, "start", &outcome, START_MS));
-	return started && wait_for_sensor(PSCAM_STREAMING, PSCAM_STREAMING, SENDING_MS);
+	// Even if it is called off meanwhile: only a sensor that sends can be stopped.
+	return started && wait_for_sensor(PSCAM_STREAMING, PSCAM_STREAMING, SENDING_MS, true);
 }
 
 static bool ask_table(void)
@@ -449,21 +496,33 @@ static void ask_counts(void)
 			(unsigned)said->begun[i], (unsigned)said->ended[i], (unsigned)said->given[i], (unsigned)said->failed[i],
 			(unsigned)said->no_room[i]);
 	app_log("camera: %u packets out of step", (unsigned)said->out_of_step);
+	// All of them, as some more are known to tell whether packets come at all.
+	for (uint32_t i = 1; i < 40; i += 8)
+		app_log("camera: counts at 0x%02X: %u %u %u %u %u %u %u %u", (unsigned)(i * 4), (unsigned)block.words[i],
+			(unsigned)block.words[i + 1], (unsigned)block.words[i + 2], (unsigned)block.words[i + 3],
+			(unsigned)block.words[i + 4], (unsigned)block.words[i + 5], (unsigned)block.words[i + 6],
+			(unsigned)block.words[i + 7]);
 }
 
 static void ask_event(void)
 {
 	memset(&block, 0, sizeof block);
 	block.event.code = PSCAM_EVENT;
+	// As for the state.
+	block.event.event = UINT32_MAX;
 	(void)ask(&block, "the last event", NULL, 0);
-	app_log("camera: the last event is 0x%08X", (unsigned)block.event.event);
+	app_log("camera: the last event is 0x%08X%s", (unsigned)block.event.event,
+		block.event.event == UINT32_MAX ? ", so nothing was written" : "");
 }
 
 static void answer_aside(void)
 {
 	const uint32_t what = __atomic_exchange_n(&aside, CAMERA_ASK_NOTHING, __ATOMIC_ACQ_REL);
-	if (stuck)
+	if (stuck) {
+		if (what != CAMERA_ASK_NOTHING)
+			app_log("camera: %s isn't asked, as a request wasn't finished: start the app again", ask_names[what]);
 		return;
+	}
 	switch (what) {
 	case CAMERA_ASK_TITLE:
 		tell_xam();
@@ -493,7 +552,7 @@ static void answer_aside(void)
 // Nothing of a picture's memory may be waiting in the CPU's cache once the driver writes it.
 static void flush(const uint8_t *memory, uint32_t bytes)
 {
-#ifdef __powerpc__
+#ifdef __XSDK__
 	for (uint32_t i = 0; i < bytes; i += CACHE_LINE)
 		__asm__ volatile("dcbf 0, %0" ::"r"(memory + i) : "memory");
 	__asm__ volatile("sync" ::: "memory");
@@ -514,7 +573,7 @@ static bool queue(Ring *ring, Slot *slot)
 	slot->read.bytes = ring->room;
 	slot->read.picture = address_of(&slot->picture);
 	slot->queued = true;
-	const NTSTATUS status = request(&slot->read);
+	const NTSTATUS status = send(&slot->read, ring->name);
 	if (status == STATUS_PENDING)
 		return true;
 	// Refused; or finished at once, which nobody has seen a read do. The routine isn't called for either.
@@ -607,17 +666,23 @@ static void take_picture(Ring *ring, const Slot *slot, uint32_t came)
 	CameraStream *const seen = &ring->seen;
 	if (seen->pictures == 0) {
 		app_log("camera: the first %s picture: %u bytes after %u ms, number %u, time %u:%u, spare %08X; told on hardware "
-			"thread %u, interrupt flag 0x%08X", ring->name,
+			"thread %d, at interrupt level %d, deferred-call flag 0x%08X", ring->name,
 			(unsigned)bytes, (unsigned)((now - ring->came_us) / 1000), (unsigned)picture->number,
-			(unsigned)picture->time_high, (unsigned)picture->time_low, (unsigned)picture->unused, (unsigned)called_on,
-			(unsigned)called_inside);
+			(unsigned)picture->time_high, (unsigned)picture->time_low, (unsigned)picture->unused, (int)called_on,
+			(int)called_at, (unsigned)called_inside);
 		app_check(ring == &depth ? "camera: a depth picture has its size" : "camera: a colour picture has its size",
 			bytes == ring->room || (ring == &depth && bytes == DEPTH_BYTES));
+		ring->first_us = now;
 	} else {
 		const uint32_t gap = (now - ring->came_us) / came;
 		seen->gap_us = seen->gap_us ? (seen->gap_us * 15 + gap) / 16 : gap;
 		const int32_t on = (int32_t)(picture->number - ring->number);
 		seen->lost += on > (int32_t)came ? (uint32_t)on - came : 0;
+		// Once more, as only two of them tell how its number and its time count.
+		if (seen->pictures < LATER_PICTURE && seen->pictures + came >= LATER_PICTURE)
+			app_log("camera: %s picture %u came %u ms after the first: number %u, time %u:%u", ring->name,
+				(unsigned)(seen->pictures + came), (unsigned)((now - ring->first_us) / 1000), (unsigned)picture->number,
+				(unsigned)picture->time_high, (unsigned)picture->time_low);
 	}
 	ring->came_us = now;
 	ring->number = picture->number;
@@ -688,6 +753,8 @@ static bool look_after(void)
 		return false;
 	const double now = clock_seconds();
 	if (now >= look_at) {
+		if (look_at == 0.0)
+			app_log("camera: from here on the state is asked every second, and logged when it changes");
 		look_at = now + LOOK_SECONDS;
 		(void)look_at_sensor(false);
 		others = device == PSCAM_STREAMING ? 0 : others + 1;
@@ -712,19 +779,34 @@ static uint32_t wait_for_requests(uint32_t most_ms)
 	return out;
 }
 
+// Logs what the requests came to that nobody has taken up since the pictures ended.
+static void log_returned(const Ring *ring)
+{
+	for (uint32_t i = 0; i < SLOTS; i++) {
+		const Slot *const slot = &ring->slots[i];
+		if (slot->queued && finished(&slot->outcome))
+			app_log("camera: request %u for %s came back with 0x%08X and %u bytes", (unsigned)i, ring->name,
+				(unsigned)slot->outcome.status, (unsigned)slot->outcome.bytes);
+	}
+}
+
 // Ends the pictures. Games let every request come back before they do that, and what the driver makes of one that still
-// waits isn't known. So none is made any more, and those that are out are waited for first. One that stays out all the
-// same is the driver's, memory and all, until it brings it back, be it with a picture of the next start.
+// waits isn't known: it might keep it, and bring it back into memory that is no longer the app's. So none is made any
+// more, and those that are out are waited for first. If one stays out all the same, the sensor goes on sending until the
+// app ends, as it does for a game that is left; only an app that is to begin again by itself tries the stop. What is out
+// then is the driver's, memory and all, until it brings it back, be it with a picture of the next start.
 static void end_pictures(void)
 {
 	if (started) {
 		const bool young = (waiting(&depth) > 0 && depth.seen.pictures == 0) ||
 			(waiting(&colour) > 0 && colour.seen.pictures == 0);
 		const uint32_t out = wait_for_requests(young ? BACK_FIRST_MS : BACK_MS);
+		const bool leave = out > 0 && (called_off() || !__atomic_load_n(&keep, __ATOMIC_ACQUIRE));
 		if (out > 0)
-			app_log("camera: %u requests haven't come back before the stop", (unsigned)out);
+			app_log("camera: %u requests haven't come back%s", (unsigned)out,
+				leave ? ", so the sensor isn't stopped: the kernel does that once the app ends" : " before the stop");
 		// The driver stops only a sensor that is sending.
-		if (look_at_sensor(true) && device == PSCAM_STREAMING) {
+		if (look_at_sensor(true) && device == PSCAM_STREAMING && !leave) {
 			static _Alignas(CACHE_LINE) Block with;
 			static Outcome outcome;
 			memset(&with, 0, sizeof with);
@@ -732,9 +814,11 @@ static void end_pictures(void)
 			(void)ask(&with, "stop", &outcome, STOP_MS);
 			if (!stuck)
 				(void)look_at_sensor(true);
+			if (out > 0)
+				app_log("camera: %u of them haven't after it", (unsigned)wait_for_requests(BACK_AFTER_MS));
 		}
-		if (out > 0)
-			app_log("camera: %u of them haven't after it", (unsigned)wait_for_requests(STOP_MS));
+		log_returned(&depth);
+		log_returned(&colour);
 		app_log("camera: ended after %u depth pictures and %u colour ones; %u and %u lost, %u and %u came to nothing",
 			(unsigned)depth.seen.pictures, (unsigned)colour.seen.pictures, (unsigned)depth.seen.lost,
 			(unsigned)colour.seen.lost, (unsigned)depth.seen.failed, (unsigned)colour.seen.failed);
@@ -748,7 +832,7 @@ static bool take_step(CameraStep next)
 {
 	switch (next) {
 	case CAMERA_STATE:
-		return wait_for_sensor(PSCAM_READY, PSCAM_STREAMING, READY_MS);
+		return wait_for_sensor(PSCAM_READY, PSCAM_STREAMING, READY_MS, false);
 	case CAMERA_TITLE:
 		tell_xam();
 		return true;
@@ -776,7 +860,7 @@ static void begin_again(CameraStep failed, CameraStep wanted)
 	step = CAMERA_OFF;
 	if (stuck || called_off())
 		return;
-	if (failed == CAMERA_STATE && looked == STATUS_SUCCESS) {
+	if (failed == CAMERA_STATE && (looked == STATUS_SUCCESS || says_gone(looked))) {
 		if (!quiet)
 			app_log("camera: looking for the sensor every %u s", (unsigned)AGAIN_SECONDS);
 		quiet = true;
@@ -784,9 +868,14 @@ static void begin_again(CameraStep failed, CameraStep wanted)
 		return;
 	}
 	if (!__atomic_load_n(&keep, __ATOMIC_ACQUIRE)) {
-		app_log("camera: off until it is told to go on");
-		uint32_t was = wanted;
-		(void)__atomic_compare_exchange_n(&goal, &was, CAMERA_OFF, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+		// Unless it was told to go on meanwhile, be it to the same step.
+		pthread_mutex_lock(&lock);
+		const bool off = !asked_anew && __atomic_load_n(&goal, __ATOMIC_ACQUIRE) == wanted;
+		if (off)
+			__atomic_store_n(&goal, CAMERA_OFF, __ATOMIC_RELEASE);
+		pthread_mutex_unlock(&lock);
+		if (off)
+			app_log("camera: off until it is told to go on");
 		return;
 	}
 	app_log("camera: again in %u s", (unsigned)again_seconds);
@@ -803,8 +892,22 @@ static CameraStream counts_of(const Ring *ring)
 	return seen;
 }
 
+// Whether the driver may still be at a start or a stop that was given up. If it has come to its end after all, the log
+// says when, and what it came to.
+static bool is_late(void)
+{
+	if (given_up && finished(given_up)) {
+		app_log("camera: %s has ended after all, %u ms after it was asked for: 0x%08X; called back on hardware thread %d, at "
+			"interrupt level %d, deferred-call flag 0x%08X", given_up_name, (unsigned)((clock_us() - given_up_us) / 1000),
+			(unsigned)given_up->status, (int)called_on, (int)called_at, (unsigned)called_inside);
+		given_up = NULL;
+	}
+	return given_up != NULL;
+}
+
 static void publish(CameraStep wanted)
 {
+	const bool late = is_late();
 	pthread_mutex_lock(&lock);
 	shared.known = request != NULL;
 	shared.step = step;
@@ -812,6 +915,7 @@ static void publish(CameraStep wanted)
 	shared.keep = __atomic_load_n(&keep, __ATOMIC_ACQUIRE);
 	shared.told = told;
 	shared.stuck = stuck;
+	shared.late = late;
 	shared.state = device;
 	shared.result = result;
 	shared.out = waiting(&depth) + waiting(&colour);
@@ -848,6 +952,8 @@ static void *work(void *context)
 		if (anew) {
 			if (wanted == CAMERA_OFF)
 				tell_xam_the_end();
+			else if (stuck)
+				app_log("camera: it stays off, as a request wasn't finished: start the app again");
 			again_at = 0.0;
 			again_seconds = AGAIN_SECONDS;
 			quiet = false;
@@ -917,6 +1023,8 @@ void camera_open(void)
 	request = (Request)find("xboxkrnl.exe", PSCAM_ORDINAL);
 	message = (Message)find("xam.xex", XAM_MESSAGE);
 	app_check("camera: the kernel has the camera's call", request != NULL);
+	// 0x8014CA08 in system version 17559, by those who have read it: elsewhere, it isn't the call they describe.
+	app_log("camera: the kernel's call is at 0x%08X", (unsigned)address_of((const void *)(uintptr_t)request));
 	if (!request || !make_event())
 		return;
 	running = pthread_create(&thread, NULL, work, NULL) == 0;
@@ -934,10 +1042,13 @@ void camera_close(void)
 {
 	if (!running)
 		return;
+	// A request that never returns mustn't keep the app from ending. And one that was told to rest and still hasn't has
+	// had its time already, while the app's own picture moved.
+	const bool told_before = __atomic_load_n(&goal, __ATOMIC_ACQUIRE) == CAMERA_OFF && !camera_off();
+	const uint32_t most = told_before ? CLOSE_AGAIN_MS : CLOSE_MS;
 	__atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
 	wake();
-	// A request that never returns mustn't keep the app from ending.
-	for (uint32_t waited = 0; !__atomic_load_n(&ended, __ATOMIC_ACQUIRE) && waited < CLOSE_MS; waited += 10)
+	for (uint32_t waited = 0; !__atomic_load_n(&ended, __ATOMIC_ACQUIRE) && waited < most; waited += 10)
 		(void)xsdk_thread_sleep(10);
 	if (__atomic_load_n(&ended, __ATOMIC_ACQUIRE))
 		(void)pthread_join(thread, NULL);
@@ -961,15 +1072,17 @@ bool camera_off(void)
 		return true;
 	pthread_mutex_lock(&lock);
 	const bool off = __atomic_load_n(&goal, __ATOMIC_ACQUIRE) == CAMERA_OFF && shared.goal == CAMERA_OFF &&
-		shared.step == CAMERA_OFF;
+		shared.step == CAMERA_OFF && !shared.late;
 	pthread_mutex_unlock(&lock);
 	return off;
 }
 
-void camera_ask(CameraAsk what)
+bool camera_ask(CameraAsk what)
 {
-	__atomic_store_n(&aside, what, __ATOMIC_RELEASE);
+	uint32_t before = CAMERA_ASK_NOTHING;
+	const bool taken = __atomic_compare_exchange_n(&aside, &before, what, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 	wake();
+	return taken;
 }
 
 void camera_keep(bool on)
@@ -999,10 +1112,8 @@ bool camera_command(const char *name, const char *value)
 		return true;
 	}
 	const uint32_t what = find_name(ask_names, CAMERA_ASKS, value);
-	if (strcmp(name, "camera-ask") == 0 && what != CAMERA_ASK_NOTHING && what < CAMERA_ASKS) {
-		camera_ask((CameraAsk)what);
-		return true;
-	}
+	if (strcmp(name, "camera-ask") == 0 && what != CAMERA_ASK_NOTHING && what < CAMERA_ASKS)
+		return camera_ask((CameraAsk)what);
 	return false;
 }
 
@@ -1025,12 +1136,14 @@ size_t camera_describe(char *text, size_t bytes)
 {
 	CameraState now;
 	camera_read(&now);
+	const char *const what = __atomic_load_n(&asking, __ATOMIC_ACQUIRE);
 	size_t used = put(text, bytes,
-		"\"known\":%s,\"step\":\"%s\",\"goal\":\"%s\",\"keep\":%s,\"told\":%s,\"stuck\":%s,\"state\":%u,\"result\":\"%08X\","
-		"\"out\":%u,\"own_table\":%s,\"said\":%u,\"work_us\":%u",
-		now.known ? "true" : "false", step_names[now.step], step_names[now.goal], now.keep ? "true" : "false",
-		now.told ? "true" : "false", now.stuck ? "true" : "false", (unsigned)now.state, (unsigned)now.result,
-		(unsigned)now.out, now.own_table ? "true" : "false", (unsigned)now.said, (unsigned)now.work_us);
+		"\"known\":%s,\"step\":\"%s\",\"goal\":\"%s\",\"asking\":\"%s\",\"keep\":%s,\"told\":%s,\"stuck\":%s,\"late\":%s,"
+		"\"state\":%d,\"result\":\"%08X\",\"out\":%u,\"own_table\":%s,\"said\":%u,\"work_us\":%u",
+		now.known ? "true" : "false", step_names[now.step], step_names[now.goal], what ? what : "",
+		now.keep ? "true" : "false", now.told ? "true" : "false", now.stuck ? "true" : "false", now.late ? "true" : "false",
+		(int)now.state, (unsigned)now.result, (unsigned)now.out, now.own_table ? "true" : "false", (unsigned)now.said,
+		(unsigned)now.work_us);
 	used = describe_stream(text, bytes, used, "depth", &now.depth);
 	return describe_stream(text, bytes, used, "colour", &now.colour);
 }

@@ -188,12 +188,15 @@ push)
 	link_push "$1" || die "the new build isn't running: see above, and mac/live.sh log"
 	;;
 relaunch)
+	asked_at=$(date +%s)
 	if [ "${1:-}" = --force ]; then
 		ask "/relaunch?force=1" -X POST
 	else
 		ask /relaunch -X POST
 	fi
 	cat "$TMP/answer"
+	link_back "$asked_at" || die "it isn't running: mac/log.sh fetches its log once Aurora is on screen"
+	say "The app is back after $LINK_BACK s: $(json "$TMP/state.json" started_because || true)"
 	;;
 exit)
 	ask /exit -X POST

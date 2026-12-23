@@ -50,7 +50,8 @@ enum {
 	TRACE_BYTES = 256 * 1024,
 	SHOT_WAIT_MS = 4000,
 	CAMERA_WAIT_MS = 1500,
-	CAMERA_REST_MS = 3000,
+	// A start and a stop of the camera, but well before the guard ends an app that has been ending for 20 s.
+	CAMERA_REST_MS = 13000,
 	BMP_HEADER_BYTES = 54,
 	PRESSES_MAX = 32,
 	REFUSALS_LOGGED = 10,

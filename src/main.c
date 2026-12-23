@@ -63,8 +63,9 @@ enum {
 	BAR_HEIGHT = 6,
 };
 
-// How long the camera may take to come to rest before the app ends all the same: a little longer than any of its requests.
-static const double CAMERA_REST_SECONDS = 15.0;
+// How long the camera may take to come to rest before the app ends all the same: longer than a start and a stop together,
+// both by a sensor that hardly answers.
+static const double CAMERA_REST_SECONDS = 35.0;
 
 static const char TITLE[] = "Health Coach";
 

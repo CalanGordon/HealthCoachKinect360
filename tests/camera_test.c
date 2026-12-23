@@ -113,7 +113,7 @@ static void all_is_well(void)
 	driver_wait(1000);
 	// Nothing at all is asked by itself.
 	EXPECT(seen.ordered == 0 && seen.asked[PSCAM_STATE] == 0);
-	EXPECT(look().known && camera_off());
+	EXPECT(look().known && camera_off() && look().state == UINT32_MAX);
 
 	camera_go(CAMERA_COLOUR);
 	EXPECT(!camera_off());
@@ -241,8 +241,10 @@ static void by_name(void)
 	driver_wait(3000);
 	EXPECT(look().step == CAMERA_DEPTH && look().keep && look().depth.pictures > 20);
 	EXPECT(camera_command("camera-ask", "counts") && camera_command("camera-keep", "off"));
+	// One question at a time: the link is told that this one isn't taken.
+	EXPECT(!camera_command("camera-ask", "event"));
 	driver_wait(1000);
-	EXPECT(!look().keep && seen.asked[PSCAM_COUNTS] == 1);
+	EXPECT(!look().keep && seen.asked[PSCAM_COUNTS] == 1 && seen.asked[PSCAM_EVENT] == 0);
 	EXPECT(camera_command("camera", "off"));
 	driver_wait(1000);
 	EXPECT(camera_off());
@@ -399,6 +401,18 @@ static void start_refused_and_kept_at(void)
 	EXPECT(time_to_rest(5000) < 700);
 }
 
+// Called off while it waits to try again: it is off only once xam has been told so.
+static void called_off_between_two_tries(void)
+{
+	habits.refuses[PSCAM_START] = 0xC00000A3;
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(5000);
+	EXPECT(seen.told && look().step == CAMERA_OFF && !camera_off());
+	EXPECT(time_to_rest(1000) < 200 && !seen.told);
+}
+
 // The start is done, but the sensor takes its time to send, or doesn't.
 static void slow_to_send(void)
 {
@@ -426,14 +440,39 @@ static void start_never_ends(void)
 	camera_keep(true);
 	camera_go(CAMERA_DEPTH);
 	driver_wait(30000);
-	EXPECT(look().stuck && seen.asked[PSCAM_START] == 1 && look().step == CAMERA_OFF);
+	EXPECT(look().stuck && look().late && seen.asked[PSCAM_START] == 1 && look().step == CAMERA_OFF);
 	const uint32_t asked = seen.asked[PSCAM_STATE] + seen.ordered;
-	EXPECT(time_to_rest(5000) < 200 && !seen.told);
+	// The driver still has the start's block, so the camera isn't at rest.
+	EXPECT(time_to_rest(5000) == 5000 && !seen.told && driver_left() == 1);
 	// No more requests, whatever is asked for: just the end of it, to xam.
 	camera_go(CAMERA_COLOUR);
 	camera_ask(CAMERA_ASK_COUNTS);
 	driver_wait(30000);
 	EXPECT(seen.asked[PSCAM_STATE] + seen.ordered == asked + 1);
+	EXPECT(time_to_close() < 500);
+}
+
+// It ends later than most, but in time: the app doesn't end before the driver has let go of it.
+static void start_ends_late(void)
+{
+	habits.start_ms = 12000;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(1000);
+	EXPECT(time_to_rest(30000) < 14000 && driver_left() == 0 && driver_state() == PSCAM_READY && !look().stuck);
+	EXPECT(seen.asked[PSCAM_STOP] == 1 && seen.asked[PSCAM_READ] == 0 && !seen.told && time_to_close() < 500);
+}
+
+// Or only once it was given up.
+static void start_ends_too_late(void)
+{
+	habits.start_ms = 25000;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(21000);
+	EXPECT(look().stuck && look().late && driver_left() == 1);
+	const uint32_t took = time_to_rest(15000);
+	EXPECT(took > 3000 && took < 5000 && !look().late && driver_left() == 0 && seen.asked[PSCAM_STOP] == 0);
 	EXPECT(time_to_close() < 500);
 }
 
@@ -443,12 +482,26 @@ static void stop_never_ends(void)
 	camera_open();
 	camera_go(CAMERA_DEPTH);
 	driver_wait(3000);
-	EXPECT(time_to_rest(10000) < 3000);
+	EXPECT(time_to_rest(15000) == 15000 && look().late && driver_left() == 1);
 	EXPECT(look().stuck && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
 	camera_go(CAMERA_DEPTH);
 	driver_wait(5000);
 	EXPECT(seen.asked[PSCAM_START] == 1);
 	EXPECT(time_to_close() < 500 && seen.asked[PSCAM_STOP] == 1);
+}
+
+static void stop_ends_late(void)
+{
+	habits.stop_ms = 3000;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	const uint32_t took = time_to_rest(15000);
+	EXPECT(took > 2900 && took < 4000 && driver_left() == 0 && !look().stuck && driver_state() == PSCAM_READY);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(seen.asked[PSCAM_START] == 2 && look().depth.pictures > 20);
+	EXPECT(time_to_close() < 5000 && driver_left() == 0 && seen.asked[PSCAM_STOP] == 2);
 }
 
 static void stop_refused(void)
@@ -543,6 +596,21 @@ static void told_to_go_on_meanwhile(void)
 	EXPECT(seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
 }
 
+// Or to do the same again.
+static void told_the_same_meanwhile(void)
+{
+	habits.refuses[PSCAM_READ] = 0xC000009A;
+	habits.after[PSCAM_READ] = 2;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	while (seen.asked[PSCAM_READ] < 3)
+		driver_wait(10);
+	habits.refuses[PSCAM_READ] = 0;
+	camera_go(CAMERA_DEPTH);
+	driver_wait(4000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 20 && seen.asked[PSCAM_START] == 2);
+}
+
 static void no_memory(void)
 {
 	habits.rooms = 2;
@@ -552,8 +620,8 @@ static void no_memory(void)
 	EXPECT(camera_off() && seen.asked[PSCAM_READ] == 2 && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
 }
 
-// No picture comes, and the requests stay out: with the driver over the stop, or ended by it.
-static void stop_with_requests_out(void)
+// No picture comes, and the requests stay out: then the sensor isn't stopped over them, and a picture may still come.
+static void off_with_requests_out(void)
 {
 	habits.silent = true;
 	camera_open();
@@ -561,10 +629,29 @@ static void stop_with_requests_out(void)
 	driver_wait(3000);
 	EXPECT(look().step == CAMERA_DEPTH && look().out == 4 && look().depth.pictures == 0);
 	const uint32_t took = time_to_rest(15000);
-	EXPECT(took > 6000 && took < 9500 && seen.out_at_stop == 4 && seen.asked[PSCAM_STOP] == 1 && !look().stuck);
-	EXPECT(look().out == driver_out());
+	EXPECT(took > 5900 && took < 7000 && seen.asked[PSCAM_STOP] == 0 && !look().stuck);
+	EXPECT(look().out == 4 && driver_out() == 4 && driver_state() == PSCAM_STREAMING);
 	habits.silent = false;
 	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(look().depth.pictures > 20 && look().out == 4 && driver_out() == 4 && seen.asked[PSCAM_START] == 1);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+	EXPECT(time_to_rest(5000) < 700 && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0 && driver_out() == 0);
+}
+
+// An app that is to keep at it does stop it, to begin again: the driver keeps the requests over that, or ends them.
+static void stop_with_requests_out(void)
+{
+	habits.silent = true;
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	while (seen.asked[PSCAM_START] < 2 && driver_ms() < 40000)
+		driver_wait(100);
+	EXPECT(driver_ms() < 25000 && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 4 && !look().stuck);
+	driver_wait(2000);
+	EXPECT(look().out == 4 && driver_out() == 4 && look().depth.pictures == 0);
+	habits.silent = false;
 	driver_wait(3000);
 	EXPECT(look().depth.pictures > 20 && look().out == 4 && driver_out() == 4 && seen.asked[PSCAM_START] == 2);
 	EXPECT(small_is(driver_mm(seen.last_raw)));
@@ -590,7 +677,7 @@ static void ends_with_requests_out(void)
 	camera_open();
 	camera_go(CAMERA_COLOUR);
 	driver_wait(3000);
-	EXPECT(time_to_close() < 12000 && seen.asked[PSCAM_STOP] == 1);
+	EXPECT(time_to_close() < 7000 && seen.asked[PSCAM_STOP] == 0 && driver_state() == PSCAM_STREAMING);
 }
 
 // How pictures come --------------------------------------------------------------------------------------------------
@@ -674,6 +761,25 @@ static void absent_at_first(void)
 	EXPECT(seen.asked[PSCAM_START] == 1);
 }
 
+static void absent_at_first_and_refused(void)
+{
+	habits.absent_is = 0xC000009D;
+	absent_at_first();
+}
+
+// The driver says yes to the question, but nothing of the sensor: nobody is to take that for an answer.
+static void mute(void)
+{
+	habits.mute = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(seen.asked[PSCAM_STATE] >= 8 && seen.asked[PSCAM_STATE] <= 12 && seen.ordered == 0 && look().step == CAMERA_OFF);
+	habits.mute = false;
+	driver_wait(6000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 20);
+}
+
 // It was ready a while ago, and is gone when it is to be started.
 static void gone_before_the_start(void)
 {
@@ -739,6 +845,12 @@ static void plugged_in_again(void)
 static void plugged_in_again_with_requests_kept(void)
 {
 	habits.keeps = true;
+	plugged_in_again();
+}
+
+static void plugged_in_again_and_refused(void)
+{
+	habits.absent_is = 0xC00000A3;
 	plugged_in_again();
 }
 
@@ -816,6 +928,18 @@ static void called_off_during_the_start(void)
 	EXPECT(seen.asked[PSCAM_READ] == 0);
 }
 
+// The start is over, but the sensor doesn't send yet: it is waited for, as it can't be stopped before.
+static void called_off_before_it_sends(void)
+{
+	habits.sends_ms = 2000;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(1000);
+	EXPECT(seen.asked[PSCAM_START] == 1 && driver_state() != PSCAM_STREAMING);
+	EXPECT(time_to_rest(10000) < 3000 && seen.asked[PSCAM_STOP] == 1 && driver_state() == PSCAM_READY);
+	EXPECT(seen.asked[PSCAM_READ] == 0);
+}
+
 static void ends_during_the_start(void)
 {
 	habits.start_ms = 5000;
@@ -828,7 +952,7 @@ static void ends_during_the_start(void)
 	EXPECT(seen.asked[PSCAM_READ] == 0);
 }
 
-// A request that never returns: the app ends without its thread.
+// A request that never returns: the app ends without its thread, and doesn't wait for it twice.
 static void never_returns(void)
 {
 	habits.hangs[PSCAM_DEPTH_TABLE] = true;
@@ -836,6 +960,19 @@ static void never_returns(void)
 	camera_go(CAMERA_DEPTH);
 	driver_wait(3000);
 	EXPECT(!camera_off() && time_to_rest(15000) == 15000);
+	const uint32_t took = time_to_close();
+	EXPECT(took >= 900 && took < 1200);
+}
+
+static void never_returns_and_ends_at_once(void)
+{
+	habits.hangs[PSCAM_DEPTH_TABLE] = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	char text[1024];
+	(void)camera_describe(text, sizeof text);
+	EXPECT(strstr(text, "\"asking\":\"the table of distances\""));
 	const uint32_t took = time_to_close();
 	EXPECT(took >= 13900 && took < 14500);
 }
@@ -975,10 +1112,14 @@ static Story stories[] = {
 	{ .name = "the start is refused", .run = start_refused },
 	{ .name = "the start fails in the end", .run = start_fails },
 	{ .name = "the start is refused, and the app keeps at it", .run = start_refused_and_kept_at },
+	{ .name = "it is called off between two tries", .run = called_off_between_two_tries },
 	{ .name = "the sensor is slow to send", .run = slow_to_send },
 	{ .name = "the sensor never sends", .run = never_sends },
 	{ .name = "the start never ends", .run = start_never_ends },
+	{ .name = "the start ends late", .run = start_ends_late },
+	{ .name = "the start ends once it was given up", .run = start_ends_too_late },
 	{ .name = "the stop never ends", .run = stop_never_ends },
+	{ .name = "the stop ends late", .run = stop_ends_late },
 	{ .name = "the stop is refused", .run = stop_refused },
 	{ .name = "requests for pictures are refused", .run = reads_refused },
 	{ .name = "the third request is refused", .run = third_read_refused },
@@ -986,7 +1127,9 @@ static Story stories[] = {
 	{ .name = "requests come to nothing", .run = reads_fail },
 	{ .name = "some requests come to nothing", .run = some_reads_fail },
 	{ .name = "it is told to go on while it puts things back", .run = told_to_go_on_meanwhile },
+	{ .name = "it is told the same again while it puts things back", .run = told_the_same_meanwhile },
 	{ .name = "there is no memory", .run = no_memory },
+	{ .name = "it is called off while requests are out", .run = off_with_requests_out },
 	{ .name = "the driver keeps requests over a stop", .run = stop_keeps_requests },
 	{ .name = "the driver ends requests at a stop", .run = stop_ends_requests },
 	{ .name = "the app ends while requests are out", .run = ends_with_requests_out },
@@ -994,18 +1137,23 @@ static Story stories[] = {
 	{ .name = "the numbers go round", .run = numbers_go_round },
 	{ .name = "the thread is late", .run = thread_is_late },
 	{ .name = "the sensor isn't there at first", .run = absent_at_first },
+	{ .name = "the same, and the driver refuses to say so", .run = absent_at_first_and_refused },
+	{ .name = "the driver says yes and nothing else", .run = mute },
 	{ .name = "the sensor is gone before the start", .run = gone_before_the_start },
 	{ .name = "it is called off while it waits for the sensor", .run = called_off_while_it_waits },
 	{ .name = "the sensor is pulled out", .run = unplugged },
 	{ .name = "the sensor is pulled out and put back", .run = plugged_in_again },
 	{ .name = "the same, and the driver keeps the requests", .run = plugged_in_again_with_requests_kept },
+	{ .name = "the same, and the driver refuses to say that it is gone", .run = plugged_in_again_and_refused },
 	{ .name = "the sensor falls asleep", .run = falls_asleep },
 	{ .name = "the sensor is away for a moment", .run = away_for_a_moment },
 	{ .name = "the sensor goes silent", .run = goes_silent },
 	{ .name = "the sensor sends already", .run = sends_already },
 	{ .name = "it is called off during the start", .run = called_off_during_the_start },
+	{ .name = "it is called off before the sensor sends", .run = called_off_before_it_sends },
 	{ .name = "the app ends during the start", .run = ends_during_the_start },
 	{ .name = "a request never returns", .run = never_returns },
+	{ .name = "the same, and the app ends without having told it to rest", .run = never_returns_and_ends_at_once },
 	{ .name = "the kernel has no such call", .run = no_such_call },
 	{ .name = "anything at all, 1", .run = anything_1 },
 	{ .name = "anything at all, 2", .run = anything_2 },

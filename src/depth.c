@@ -60,7 +60,7 @@ void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t ra
 	}
 }
 
-// Of each two the lesser to the one side and the greater to the other, in a shape that the compiler makes vector code of.
+// Of each two the lesser to the one side and the greater to the other.
 static void part(uint16_t *restrict low, uint16_t *restrict high)
 {
 	for (uint32_t i = 0; i < DEPTH_COLUMNS; i++) {

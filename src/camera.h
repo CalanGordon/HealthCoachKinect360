@@ -67,9 +67,12 @@ typedef struct {
 	// Whether it begins again by itself, and whether xam has taken it that the app uses the Kinect.
 	bool keep;
 	bool told;
-	// A request that was never finished: no more are made.
+	// A request wasn't finished in time, so nothing new is asked; and whether it was a start or a stop that the driver may
+	// still be at. As long as it is, the camera isn't at rest: it would call back an app that has ended.
 	bool stuck;
-	// What the driver last said of the sensor, one of PSCAM_ABSENT to PSCAM_READY, and what it last answered.
+	bool late;
+	// What the driver last said of the sensor, one of PSCAM_ABSENT to PSCAM_READY, or all ones before it was asked; and what
+	// it last answered.
 	uint32_t state;
 	uint32_t result;
 	// The requests for pictures that the driver has.
@@ -85,15 +88,16 @@ typedef struct {
 
 // Finds the kernel's call and starts the thread; asks the camera nothing.
 void camera_open(void);
-// Ends the pictures, if they come, and the thread. That can take seconds: have camera_off say so first, while the app's
-// own picture still moves.
+// Ends the pictures, if they come, and the thread. That can take seconds, and up to half a minute with a sensor that
+// answers badly: have camera_off say so first, while the app's own picture still moves.
 void camera_close(void);
 
 // How far to go. A step before the pictures' also ends the pictures.
 void camera_go(CameraStep step);
 // Whether it has come to rest after camera_go(CAMERA_OFF).
 bool camera_off(void);
-void camera_ask(CameraAsk what);
+// False if the question before hasn't been taken up yet.
+bool camera_ask(CameraAsk what);
 // Whether to begin again by itself after a step that didn't work, or when the pictures end: off at first, so that a
 // request nobody has seen answered yet is made once and no more. How the sensor is may always be asked again.
 void camera_keep(bool on);

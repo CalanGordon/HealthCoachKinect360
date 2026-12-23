@@ -64,7 +64,8 @@ target_include_directories(app PRIVATE third_party/xsdk)
 set_source_files_properties(src/draw.c src/figure.c src/follow.c src/font.c src/moves.c src/outline.c src/screens.c
 	src/stage.c src/synth.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
-# So is making the Kinect's pictures small: whole numbers only, in loops that the CPU's vector unit takes eight at a time.
+# So is making the Kinect's pictures small, in whole numbers. None of this becomes vector code by itself: xSDK's compiler has
+# that switched off, as it would use instructions that this CPU lacks.
 set_source_files_properties(src/depth.c PROPERTIES COMPILE_OPTIONS "-O3")
 # The lettering goes into the image as it is.
 set_source_files_properties(src/font_data.S PROPERTIES COMPILE_OPTIONS "-Wa,-I,${APP_ASSETS}"

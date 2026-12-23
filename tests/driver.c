@@ -297,6 +297,11 @@ uint32_t driver_out(void)
 	return waiting_count + (filling[COLOUR].block != NULL) + (filling[DEPTH].block != NULL);
 }
 
+uint32_t driver_left(void)
+{
+	return driver_out() + (change.block != NULL);
+}
+
 uint16_t driver_mm(uint32_t raw)
 {
 	// About a sensor's, but not the usual table's.
@@ -554,7 +559,10 @@ static NTSTATUS answer(PscamHeader *block)
 {
 	switch (block->code) {
 	case PSCAM_STATE:
-		((PscamState *)block)->state = state;
+		if (state == PSCAM_ABSENT && habits.absent_is)
+			return (NTSTATUS)habits.absent_is;
+		if (!habits.mute)
+			((PscamState *)block)->state = state;
 		return STATUS_SUCCESS;
 	case PSCAM_START:
 		if (((PscamStart *)block)->colour != PSCAM_COLOUR_BAYER || ((PscamStart *)block)->unused)
