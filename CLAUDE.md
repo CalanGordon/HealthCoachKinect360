@@ -99,6 +99,8 @@ Commit first; only commits ship.
 | `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
 | `mac/log.sh [ip]` | prints `default.log` from the console |
 | `mac/pull.sh [ip]` | fetches the log and the Kinect probe's `dump\` folder into `local/`, which git ignores |
+| `mac/await-run.sh [--no-deploy] [ip]` | waits for the console, runs `deploy.sh`, waits for the user's run to end, runs `pull.sh` |
+| `mac/ppcdis.awk` | a PowerPC disassembler in awk, for reading the fetched system code (its header says how) |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 
