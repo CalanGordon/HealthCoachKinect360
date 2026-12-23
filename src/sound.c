@@ -13,7 +13,8 @@ enum {
 	// Time for the last frames to fade out and be played.
 	FADE_MS = 140,
 };
-_Static_assert(XSDK_AUDIO_FRAME_SAMPLES == SYNTH_BLOCK && XSDK_AUDIO_RATE_HZ == SYNTH_RATE, "the synthesiser's blocks fit");
+_Static_assert((int)XSDK_AUDIO_FRAME_SAMPLES == (int)SYNTH_BLOCK && (int)XSDK_AUDIO_RATE_HZ == (int)SYNTH_RATE,
+	"the synthesiser makes what the driver takes");
 
 static Synth synth;
 static pthread_t feeder;

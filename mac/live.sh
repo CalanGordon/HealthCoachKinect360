@@ -10,7 +10,10 @@
 #   press a,down,lb+rb [hold ms] [gap ms]
 #                       presses buttons in turn: a b x y up down left right start back lb rb
 #   set <name> <n>      changes a setting for this run: speed, tilt_hz
-#   do <name> [value]   a command of the app's own
+#   do <name> [value]   one of the coach's own commands:
+#                         screen home|detail|pulse|progress|settings|kinect
+#                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
+#                         advice (what it suggests today)
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still
 #   exit                ends the app, back to Aurora
@@ -22,7 +25,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,24s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,27s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift

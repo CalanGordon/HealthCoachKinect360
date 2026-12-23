@@ -1,7 +1,7 @@
 # The console's address, and anything else local to this Mac. Never commit it.
 mac/.env
 
-# What mac/pull.sh fetches from the console: logs, and copies of the console's own system code. Never commit them.
+# What was fetched from the console: logs, pictures, and copies of its own system code. Never commit them.
 local/
 
 # Build output. Builds run on GitHub Actions; these are here in case something is ever unpacked locally.

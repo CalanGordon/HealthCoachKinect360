@@ -124,7 +124,7 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
             -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DAPP_ASSETS="$RUNNER_TEMP/assets" -DAPP_BUILD="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
-          cmake --build build
+          cmake --build build -- -k 0
 
       - name: Collect what the release holds
         env:
