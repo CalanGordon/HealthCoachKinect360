@@ -15,6 +15,7 @@ if(NOT EXISTS "${APP_ASSETS}/font.bin")
 endif()
 
 add_executable(app
+	src/aim.c
 	src/app_log.c
 	src/camera.c
 	src/coach.c

@@ -18,7 +18,7 @@ cc -std=gnu17 -O2 -w -I"$fetched" -o "$work/font" tools/font.c -lm
 
 flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # The parts with no xsdk call in them.
-parts="src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
+parts="src/aim.c src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
 coach="src/coach.c src/draw.c src/figure.c src/font.c src/mirror.c src/moves.c src/plan.c src/player.c src/pulse.c \
 	src/put.c src/reps.c src/screens.c src/session.c src/stage.c src/store.c src/thud.c src/ui.c"
 # What finds the player in the Kinect's pictures, and somebody drawn to be found.

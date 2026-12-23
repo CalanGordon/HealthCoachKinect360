@@ -160,6 +160,8 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
 - **It works:** whether the sensor is plugged in and ready, the accelerometer, and the motor's angle, by the four XAM calls in
   `src/sensor.c`, whose shapes come from Xenia Canary's `xam_nui.cc`. They answer HRESULTs: only a set top bit is a failure,
   and success is often `0x10000000`. A reading takes a few microseconds.
+- **Turning the motor: not tried here yet.** `mac/live.sh do tilt <degrees>` makes the call that many games make, and
+  `src/aim.c` keeps it within what the motor's maker allows. The app never does it by itself.
 - **Depth and colour pictures: how to ask is public, and not tried here yet.** Games get them by one call of the kernel's,
   `PsCamDeviceRequest`, xboxkrnl's ordinal `0x30D`, whose blocks the people who teach Xenia to answer it have published since
   October 2026; `src/pscam.h` names them. `src/camera.c` makes the call, and asks nothing until `mac/live.sh do camera

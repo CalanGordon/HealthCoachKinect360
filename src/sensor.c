@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "aim.h"
 #include "app_log.h"
 #include "clock.h"
 #include "put.h"
@@ -20,6 +21,10 @@ enum {
 	IS_READY = 0x890,
 	TILT_STATUS = 0x870,
 	GET_ANGLE = 0x881,
+	// Takes the angle as a whole number, degrees above level, and nothing else; 0x10000000 if all is well. By
+	// davicarlos/kixenia's reading of this system version (docs/kixenia/xam/funcoes) and by what 35 games were seen to send.
+	// Not tried on this console before 2026-12-24, so it is made only when somebody asks for it.
+	SET_ANGLE = 0x880,
 	// More than any of them writes.
 	SCRATCH_WORDS = 64,
 	// X_NUI_TILT_STATUS: its size, then where its gravity vector and flags lie.
@@ -34,6 +39,9 @@ enum {
 // "XtSs", which XamNuiCameraTiltGetStatus wants in its buffer's second word.
 static const uint32_t TILT_SIGNATURE = 0x58745373;
 static const double STATUS_SECONDS = 0.5;
+// How long the head may take to turn, and the angle's averages to follow it; and how near it has to come, degrees.
+static const double TURN_SECONDS = 4.0;
+enum { TURNED_WITHIN = 3 };
 
 // XAM answers with an HRESULT, which failed only if its top bit is set: this console's tilt calls answer 0x10000000 when
 // all is well.
@@ -55,12 +63,14 @@ static Call get_status;
 static Call is_ready;
 static Call tilt_status;
 static Call get_angle;
+static Call set_angle;
 
 // Guards what the other threads read.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static SensorState shared;
 static Sample samples[SAMPLES];
 static uint32_t sample_count;
+static Aim aim;
 static Thud thud;
 static float strays[STRAYS];
 static uint32_t strayed;
@@ -94,6 +104,7 @@ static bool find_calls(void)
 	is_ready = find(xam, IS_READY, "XamNuiIsDeviceReady");
 	tilt_status = find(xam, TILT_STATUS, "XamNuiCameraTiltGetStatus");
 	get_angle = find(xam, GET_ANGLE, "XamNuiCameraElevationGetAngle");
+	set_angle = find(xam, SET_ANGLE, "XamNuiCameraElevationSetAngle");
 	return get_status && is_ready && tilt_status && get_angle;
 }
 
@@ -184,6 +195,31 @@ static void ask_tilt(void)
 	pthread_mutex_unlock(&lock);
 }
 
+// Turns the head if somebody has asked for it, and sees later whether it got there.
+static void turn_head(double now)
+{
+	static int32_t to;
+	static double look_at;
+	int32_t degrees = 0;
+	pthread_mutex_lock(&lock);
+	const bool due = aim_due(&aim, now, &degrees);
+	const int32_t is = shared.angle;
+	pthread_mutex_unlock(&lock);
+	if (due && set_angle) {
+		// First, so that a console that stands still says why.
+		app_log("sensor: asking: the motor, from %d to %d degrees", (int)is, (int)degrees);
+		const uint32_t before = clock_us();
+		const uint32_t result = set_angle((uintptr_t)(intptr_t)degrees, 0, 0, 0);
+		app_log("sensor: the motor: 0x%08X after %u us", (unsigned)result, (unsigned)(clock_us() - before));
+		to = degrees;
+		look_at = succeeded(result) ? now + TURN_SECONDS : 0.0;
+	} else if (look_at > 0.0 && now >= look_at) {
+		look_at = 0.0;
+		app_check("sensor: the motor turns its head to where it is asked to", abs(is - to) <= TURNED_WITHIN);
+		app_log("sensor: the head looks %d degrees up, and was to look %d", (int)is, (int)to);
+	}
+}
+
 static void *watch(void *context)
 {
 	(void)context;
@@ -205,6 +241,8 @@ static void *watch(void *context)
 			if (tilt_at < now)
 				tilt_at = now + 1.0 / hz;
 		}
+		if (plugged)
+			turn_head(now);
 		now = clock_seconds();
 		double wait_ms = (plugged && hz > 0 && tilt_at < status_at ? tilt_at - now : status_at - now) * 1000.0;
 		if (wait_ms > IDLE_MS)
@@ -252,6 +290,23 @@ void sensor_read(SensorState *state)
 	pthread_mutex_lock(&lock);
 	*state = shared;
 	pthread_mutex_unlock(&lock);
+}
+
+void sensor_look(int32_t degrees)
+{
+	pthread_mutex_lock(&lock);
+	aim_at(&aim, degrees);
+	pthread_mutex_unlock(&lock);
+}
+
+bool sensor_command(const char *name, const char *value)
+{
+	char *end;
+	const long degrees = strtol(value, &end, 10);
+	if (strcmp(name, "tilt") != 0 || end == value || *end || degrees < AIM_LEAST || degrees > AIM_MOST)
+		return false;
+	sensor_look((int32_t)degrees);
+	return true;
 }
 
 uint32_t sensor_strays(float *to, uint32_t most)

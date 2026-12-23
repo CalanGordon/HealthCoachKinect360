@@ -24,6 +24,7 @@
 #                                       whether it begins again by itself when the pictures end
 #                         drawn on|off  somebody drawn does the exercises before the coach, as the Kinect would
 #                                       see them; the camera isn't asked for anything
+#                         tilt -27..27  the Kinect's motor turns its head to so many degrees above level
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still
 #   exit                ends the app, back to Aurora

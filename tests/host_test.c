@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../src/aim.h"
 #include "../src/app_log.h"
 #include "../src/files.h"
 #include "../src/guard.h"
@@ -312,8 +313,47 @@ static void test_words(void)
 	CHECK(tune_set("speed", 1));
 }
 
+// The Kinect's motor gets no more to do than its maker allows.
+static void test_aim(void)
+{
+	Aim aim = { .moves = 0 };
+	int32_t degrees = 99;
+	CHECK(!aim_due(&aim, 5.0, &degrees) && degrees == 99);
+	aim_at(&aim, 40);
+	CHECK(aim_due(&aim, 5.0, &degrees) && degrees == 27);
+	CHECK(!aim_due(&aim, 9.0, &degrees));
+	// The last of several wishes counts, a second after the move before.
+	aim_at(&aim, -5);
+	aim_at(&aim, -90);
+	CHECK(aim_due(&aim, 9.0, &degrees) && degrees == -27);
+	aim_at(&aim, 3);
+	CHECK(!aim_due(&aim, 9.5, &degrees) && !aim_due(&aim, 10.0, &degrees));
+	CHECK(aim_due(&aim, 10.3, &degrees) && degrees == 3);
+	// Fifteen without a rest, then none for 20 s, in which wishes wait.
+	aim = (Aim){ .moves = 0 };
+	uint32_t moves = 0;
+	double last = 0.0;
+	double longest = 0.0;
+	uint32_t before_rest = 0;
+	for (double now = 100.0; now < 160.0; now += 0.05) {
+		aim_at(&aim, (int32_t)(moves % 20));
+		if (!aim_due(&aim, now, &degrees))
+			continue;
+		if (moves && now - last > longest) {
+			longest = now - last;
+			before_rest = moves;
+		}
+		CHECK(!moves || now - last > 1.0);
+		last = now;
+		moves++;
+	}
+	CHECK(before_rest == 15 && longest >= 20.0 && longest < 20.2);
+	CHECK(moves > 25 && moves < 32);
+}
+
 int main(void)
 {
+	test_aim();
 	test_sha256();
 	test_link_parse();
 	test_link_sign_in();

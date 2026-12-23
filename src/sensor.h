@@ -1,6 +1,7 @@
 // What xam says of the Kinect: whether it is plugged in and ready, which way its accelerometer says is down, and its
-// motor's angle. Its cameras' pictures come another way (src/camera.h). Everything here runs on a thread of its own, so a
-// call that never returns holds up nothing else, and only calls this console has answered are made.
+// motor's angle, which it can also be asked to change. Its cameras' pictures come another way (src/camera.h). Everything
+// here runs on a thread of its own, so a call that never returns holds up nothing else. By itself it makes only calls that
+// this console has answered.
 
 #ifndef APP_SENSOR_H
 #define APP_SENSOR_H
@@ -50,5 +51,9 @@ void sensor_read(SensorState *state);
 uint32_t sensor_strays(float *to, uint32_t most);
 // The readings of late as lines of text, "ms,x,y,z,us", oldest first, from the first after since_ms; the length.
 size_t sensor_trace(char *text, size_t bytes, uint32_t since_ms);
+// Has the motor turn the sensor's head to so many degrees above level, soon (src/aim.h).
+void sensor_look(int32_t degrees);
+// The same for the live link: "tilt" and a number. False for anything else.
+bool sensor_command(const char *name, const char *value);
 
 #endif

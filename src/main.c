@@ -104,7 +104,7 @@ static volatile uint32_t state_wanted;
 
 static bool link_command(const char *name, const char *value)
 {
-	if (camera_command(name, value) || player_watch_command(name, value)) {
+	if (camera_command(name, value) || player_watch_command(name, value) || sensor_command(name, value)) {
 		app_log("app: %s %s, over the link", name, value);
 		return true;
 	}
