@@ -276,6 +276,20 @@ static void state_put_off(void)
 	EXPECT(time_to_rest(1000) < 200 && time_to_close() < 500 && seen.asked[PSCAM_STATE] == 1);
 }
 
+// The same while pictures come: that block isn't touched again, and nothing more is asked.
+static void state_put_off_later(void)
+{
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	const uint32_t before = seen.asked[PSCAM_STATE];
+	habits.never[PSCAM_STATE] = true;
+	driver_wait(20000);
+	EXPECT(look().stuck && look().step == CAMERA_OFF && look().out == 0 && seen.asked[PSCAM_STATE] == before + 1);
+	EXPECT(time_to_rest(1000) < 200 && time_to_close() < 500 && seen.asked[PSCAM_STATE] == before + 1);
+}
+
 // A question beside the way is, while pictures come: they are ended as they should be, and nothing follows.
 static void question_put_off(void)
 {
@@ -607,9 +621,10 @@ static void numbers_go_round(void)
 	for (uint32_t i = 0; i < 4; i++) {
 		EXPECT(time_to_rest(5000) < 2000);
 		habits.first_number = UINT32_MAX - 10 - i;
-		const uint32_t before = seen.given[DEPTH];
+		seen.last_raw = 0;
 		camera_go(CAMERA_DEPTH);
-		while (seen.given[DEPTH] < before + 12 + i)
+		// Until number 0 has come: the driver's raw numbers go by the picture's.
+		while (seen.last_raw != 700)
 			driver_wait(1);
 		habits.silent = true;
 		driver_wait(300);
@@ -951,6 +966,7 @@ static Story stories[] = {
 	{ .name = "the link's commands do what they are called", .run = by_name },
 	{ .name = "the first question is refused", .run = state_refused },
 	{ .name = "the first question is put off", .run = state_put_off },
+	{ .name = "the state is put off while pictures come", .run = state_put_off_later },
 	{ .name = "a question beside the way is put off", .run = question_put_off },
 	{ .name = "the table is refused", .run = table_refused },
 	{ .name = "the table is empty", .run = table_empty },
