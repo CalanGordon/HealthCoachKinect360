@@ -234,12 +234,12 @@ static void serve_state(Call *call)
 	used = put_more(state_text, sizeof state_text, used,
 		",\"sensor\":{\"plugged\":%s,\"ready\":%s,\"camera\":\"%08X\",\"tilt\":\"%08X\",\"microphones\":\"%08X\","
 		"\"bits\":\"%08X\",\"x\":%d,\"y\":%d,\"z\":%d,\"motor\":%u,\"angle\":%d,\"reads\":%u,\"changes\":%u,"
-		"\"read_us\":%u,\"slowest_us\":%u,\"shake\":%.2f,\"plug_changes\":%u},\"tune\":{",
+		"\"read_us\":%u,\"slowest_us\":%u,\"shake\":%.2f,\"plug_changes\":%u,\"tilt_result\":\"%08X\"},\"tune\":{",
 		sensor.plugged ? "true" : "false", sensor.ready ? "true" : "false", (unsigned)sensor.camera_status,
 		(unsigned)sensor.tilt_status, (unsigned)sensor.microphone_status, (unsigned)sensor.bits, (int)sensor.gravity[0],
 		(int)sensor.gravity[1], (int)sensor.gravity[2], (unsigned)sensor.motor_flags, (int)sensor.angle,
 		(unsigned)sensor.reads, (unsigned)sensor.changes, (unsigned)sensor.read_us, (unsigned)sensor.slowest_us,
-		(double)sensor.shake, (unsigned)sensor.plug_changes);
+		(double)sensor.shake, (unsigned)sensor.plug_changes, (unsigned)sensor.tilt_result);
 	for (uint32_t i = 0; i < TUNES; i++)
 		used = put_more(state_text, sizeof state_text, used, "%s\"%s\":%u", i ? "," : "", tune_name((Tune)i),
 			(unsigned)tune((Tune)i));

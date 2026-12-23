@@ -33,6 +33,13 @@ enum {
 static const uint32_t TILT_SIGNATURE = 0x58745373;
 static const double STATUS_SECONDS = 0.5;
 
+// XAM answers with an HRESULT, which failed only if its top bit is set: this console's tilt calls answer 0x10000000 when
+// all is well.
+static bool succeeded(uint32_t result)
+{
+	return (int32_t)result >= 0;
+}
+
 // Each takes at most two arguments; the rest go in as zeros, which a function taking fewer ignores.
 typedef uint32_t (*Call)(uintptr_t first, uintptr_t second, uintptr_t third, uintptr_t fourth);
 
@@ -97,7 +104,7 @@ static bool ask_status(void)
 	const bool plugged = result == 0 && words[0] == 0;
 	static uint32_t angle[SCRATCH_WORDS];
 	static uint32_t moving[SCRATCH_WORDS];
-	const bool have_angle = plugged && get_angle((uintptr_t)angle, (uintptr_t)moving, 0, 0) == 0;
+	const bool have_angle = plugged && succeeded(get_angle((uintptr_t)angle, (uintptr_t)moving, 0, 0));
 	pthread_mutex_lock(&lock);
 	const bool changed = !shared.known || shared.plugged != plugged || shared.ready != ready;
 	if (shared.known && shared.plugged != plugged)
@@ -128,7 +135,17 @@ static void ask_tilt(void)
 	const uint32_t before = clock_us();
 	const uint32_t result = tilt_status((uintptr_t)words, 0, 0, 0);
 	const uint32_t took = clock_us() - before;
-	if (result != 0)
+	static bool asked;
+	const bool good = succeeded(result);
+	if (!asked)
+		app_check("sensor: the accelerometer answers", good);
+	if (!asked || result != shared.tilt_result)
+		app_log("sensor: XamNuiCameraTiltGetStatus gave 0x%08X", (unsigned)result);
+	asked = true;
+	pthread_mutex_lock(&lock);
+	shared.tilt_result = result;
+	pthread_mutex_unlock(&lock);
+	if (!good)
 		return;
 	int32_t gravity[3];
 	for (uint32_t i = 0; i < 3; i++)

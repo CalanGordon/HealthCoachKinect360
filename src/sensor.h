@@ -24,6 +24,8 @@ typedef struct {
 	int32_t gravity[3];
 	uint32_t motor_flags;
 	int32_t angle;
+	// What the accelerometer's call last answered.
+	uint32_t tilt_result;
 	// How often the accelerometer was read, how often it said something new, and how long a read took, us.
 	uint32_t reads;
 	uint32_t changes;
