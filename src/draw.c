@@ -269,8 +269,8 @@ void draw_arc(DrawList *list, float x, float y, float radius, float thickness, f
 	uint32_t steps = (uint32_t)(turns * (float)STEPS_MAX) + 2;
 	if (steps > STEPS_MAX)
 		steps = STEPS_MAX;
-	Point points[STEPS_MAX + 1];
-	Point normals[STEPS_MAX + 1];
+	Point points[STEPS_MAX + 1] = { { 0.0f, 0.0f } };
+	Point normals[STEPS_MAX + 1] = { { 0.0f, 0.0f } };
 	const uint32_t count = closed ? steps : steps + 1;
 	for (uint32_t i = 0; i < count; i++) {
 		const float angle = 2.0f * PI * (from + turns * (float)i / (float)steps - 0.25f);

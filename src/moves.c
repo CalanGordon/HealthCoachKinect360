@@ -72,8 +72,6 @@ static void both_arms(Pose *pose, Vec upper, Vec lower)
 	arm_ways(pose, RIGHT, upper, lower);
 }
 
-static const Vec HANG_UPPER = { 0.12f, -1.0f, 0.0f };
-static const Vec HANG_LOWER = { 0.04f, -1.0f, 0.16f };
 
 static void hands_on_hips(Pose *pose)
 {
