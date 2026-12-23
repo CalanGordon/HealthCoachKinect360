@@ -274,6 +274,8 @@ typedef struct {
 
 static uint32_t state = PSCAM_READY;
 static uint64_t ready_at;
+// When it begins to send, if that is later than the start's end.
+static uint64_t sends_at = NEVER;
 // A start or a stop.
 static Held change;
 // Those waiting, the oldest first, and the one of each kind whose picture is coming in.
@@ -365,6 +367,7 @@ void driver_sensor(uint32_t to, uint32_t ms)
 	printf("driver: the sensor's state is %u now, at %u ms\n", (unsigned)to, (unsigned)driver_ms());
 	const uint32_t before = state;
 	state = to;
+	sends_at = NEVER;
 	if (to == PSCAM_READY)
 		ready_at = now - (uint64_t)ms * 1000;
 	if (change.block) {
@@ -448,9 +451,16 @@ static void next_picture(uint32_t kind)
 	memmove(waiting + i, waiting + i + 1, (waiting_count - i) * sizeof waiting[0]);
 }
 
+static void begin_to_send(void)
+{
+	sends_at = NEVER;
+	state = PSCAM_STREAMING;
+	send_pictures();
+}
+
 static uint64_t driver_due(void)
 {
-	uint64_t due = change.block ? change.due : NEVER;
+	uint64_t due = change.block && change.due < sends_at ? change.due : sends_at;
 	for (uint32_t kind = 0; kind < 2; kind++)
 		due = picture_at[kind] < due ? picture_at[kind] : due;
 	return due;
@@ -464,8 +474,9 @@ static void driver_do(void)
 		const uint32_t code = held.copy.header.code;
 		const uint32_t status = habits.fails[code];
 		if (code == PSCAM_START && !status) {
-			state = PSCAM_STREAMING;
-			send_pictures();
+			sends_at = now + (uint64_t)habits.sends_ms * 1000;
+			if (!habits.sends_ms)
+				begin_to_send();
 		}
 		if (code == PSCAM_STOP && status) {
 			state = PSCAM_STREAMING;
@@ -478,7 +489,10 @@ static void driver_do(void)
 		finish(&held, status, 0);
 		return;
 	}
-	next_picture(picture_at[COLOUR] <= now ? COLOUR : DEPTH);
+	if (sends_at <= now)
+		begin_to_send();
+	else
+		next_picture(picture_at[COLOUR] <= now ? COLOUR : DEPTH);
 }
 
 static NTSTATUS begin_change(PscamHeader *block, uint32_t needs, uint32_t ms)

@@ -147,6 +147,8 @@ static uint32_t result;
 static uint32_t major;
 static uint32_t minor;
 static bool own_table;
+// What the last look at the sensor was answered.
+static NTSTATUS looked;
 // The sensor isn't there, which has been said.
 static bool quiet;
 static double again_at;
@@ -234,23 +236,31 @@ static uint32_t written(const Block *in)
 }
 
 // Asks once how the sensor is, which only reads: games ask it again and again, whatever else is under way. Whether it
-// was answered. Without `say` only a change is logged.
+// was answered, which it always is at once: put off, it would be the driver's for good. Without `say` only a change is
+// logged.
 static bool look_at_sensor(bool say)
 {
 	static _Alignas(CACHE_LINE) Block with;
+	if (looked == STATUS_PENDING)
+		return false;
 	memset(&with, 0, sizeof with);
 	with.state.code = PSCAM_STATE;
 	if (say)
 		app_log("camera: asking: the state");
-	const NTSTATUS status = request(&with);
+	looked = request(&with);
+	const bool answered = looked == STATUS_SUCCESS;
 	const uint32_t before = device;
-	device = NT_SUCCESS(status) ? with.state.state : PSCAM_ABSENT;
-	if (say || device != before)
-		app_log("camera: the state: 0x%08X, %u; the block holds 0x%X", (unsigned)status, (unsigned)with.state.state,
+	device = answered ? with.state.state : PSCAM_ABSENT;
+	if (say || !answered || device != before)
+		app_log("camera: the state: 0x%08X, %u; the block holds 0x%X", (unsigned)looked, (unsigned)with.state.state,
 			(unsigned)written(&with));
-	if (say || !NT_SUCCESS(status))
-		result = (uint32_t)status;
-	return NT_SUCCESS(status);
+	if (say || !answered)
+		result = (uint32_t)looked;
+	if (looked == STATUS_PENDING) {
+		app_log("camera: the state was put off; no more requests until the app starts again");
+		stuck = true;
+	}
+	return answered;
 }
 
 // Looks at the sensor until it is in one of two states; false if it isn't there, or doesn't come to that in time.
@@ -707,7 +717,7 @@ static uint32_t wait_for_requests(uint32_t most_ms)
 // same is the driver's, memory and all, until it brings it back, be it with a picture of the next start.
 static void end_pictures(void)
 {
-	if (started && !stuck) {
+	if (started) {
 		const bool young = (waiting(&depth) > 0 && depth.seen.pictures == 0) ||
 			(waiting(&colour) > 0 && colour.seen.pictures == 0);
 		const uint32_t out = wait_for_requests(young ? BACK_FIRST_MS : BACK_MS);
@@ -728,12 +738,6 @@ static void end_pictures(void)
 		app_log("camera: ended after %u depth pictures and %u colour ones; %u and %u lost, %u and %u came to nothing",
 			(unsigned)depth.seen.pictures, (unsigned)colour.seen.pictures, (unsigned)depth.seen.lost,
 			(unsigned)colour.seen.lost, (unsigned)depth.seen.failed, (unsigned)colour.seen.failed);
-	}
-	for (uint32_t i = 0; i < SLOTS; i++) {
-		if (finished(&depth.slots[i].outcome))
-			depth.slots[i].queued = false;
-		if (finished(&colour.slots[i].outcome))
-			colour.slots[i].queued = false;
 	}
 	started = false;
 }
@@ -764,15 +768,15 @@ static bool take_step(CameraStep next)
 }
 
 // A step didn't work, or the pictures are over: the sensor was pulled out, or went to sleep. All is put back, and then
-// begun again after a while, or, unless the app is to keep at it, only once it is told to. The first step only looks, so
-// it is taken again and again, and that is said once.
+// begun again after a while, or, unless the app is to keep at it, only once it is told to. A sensor that isn't there is
+// looked for again and again all the same, as that only reads, and that is said once.
 static void begin_again(CameraStep failed, CameraStep wanted)
 {
 	end_pictures();
 	step = CAMERA_OFF;
 	if (stuck || called_off())
 		return;
-	if (failed == CAMERA_STATE) {
+	if (failed == CAMERA_STATE && looked == STATUS_SUCCESS) {
 		if (!quiet)
 			app_log("camera: looking for the sensor every %u s", (unsigned)AGAIN_SECONDS);
 		quiet = true;
@@ -836,7 +840,8 @@ static void *work(void *context)
 	while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE)) {
 		bool anew;
 		const CameraStep wanted = read_goal(&anew);
-		if (wanted < step) {
+		answer_aside();
+		if (wanted < step || (stuck && step != CAMERA_OFF)) {
 			end_pictures();
 			step = CAMERA_OFF;
 		}
@@ -847,7 +852,6 @@ static void *work(void *context)
 			again_seconds = AGAIN_SECONDS;
 			quiet = false;
 		}
-		answer_aside();
 		if (wanted > step && !stuck && clock_seconds() >= again_at) {
 			const CameraStep next = (CameraStep)(step + 1);
 			if (take_step(next)) {

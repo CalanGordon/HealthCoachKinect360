@@ -250,6 +250,51 @@ static void by_name(void)
 
 // When something is refused ------------------------------------------------------------------------------------------
 
+// The very first question is: whoever doesn't want it isn't asked again and again.
+static void state_refused(void)
+{
+	habits.refuses[PSCAM_STATE] = 0xC0000022;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(seen.asked[PSCAM_STATE] == 1 && seen.ordered == 0 && camera_off() && look().result == 0xC0000022);
+	habits.refuses[PSCAM_STATE] = 0;
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 20);
+}
+
+// Or it is put off, and its block is the driver's for good.
+static void state_put_off(void)
+{
+	habits.never[PSCAM_STATE] = true;
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(look().stuck && seen.asked[PSCAM_STATE] == 1 && seen.ordered == 0 && look().step == CAMERA_OFF);
+	EXPECT(time_to_rest(1000) < 200 && time_to_close() < 500 && seen.asked[PSCAM_STATE] == 1);
+}
+
+// A question beside the way is, while pictures come: they are ended as they should be, and nothing follows.
+static void question_put_off(void)
+{
+	habits.never[PSCAM_COUNTS] = true;
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	camera_ask(CAMERA_ASK_COUNTS);
+	driver_wait(3000);
+	EXPECT(look().stuck && look().step == CAMERA_OFF && look().out == 0 && driver_state() == PSCAM_READY);
+	EXPECT(seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
+	const uint32_t asked = seen.asked[PSCAM_STATE] + seen.ordered;
+	camera_ask(CAMERA_ASK_VERSION);
+	driver_wait(20000);
+	EXPECT(seen.asked[PSCAM_STATE] + seen.ordered == asked);
+	EXPECT(time_to_close() < 500 && !seen.told);
+}
+
 static void table_refused(void)
 {
 	habits.refuses[PSCAM_DEPTH_TABLE] = 0xC000000D;
@@ -340,6 +385,26 @@ static void start_refused_and_kept_at(void)
 	EXPECT(time_to_rest(5000) < 700);
 }
 
+// The start is done, but the sensor takes its time to send, or doesn't.
+static void slow_to_send(void)
+{
+	habits.sends_ms = 2000;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(5000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 40 && look().depth.lost == 0);
+	EXPECT(seen.asked[PSCAM_START] == 1);
+}
+
+static void never_sends(void)
+{
+	habits.sends_ms = 60000;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(camera_off() && seen.asked[PSCAM_START] == 1 && seen.asked[PSCAM_STOP] == 0 && seen.asked[PSCAM_READ] == 0);
+}
+
 static void start_never_ends(void)
 {
 	habits.never[PSCAM_START] = true;
@@ -428,6 +493,11 @@ static void reads_fail(void)
 	driver_wait(20000);
 	EXPECT(camera_off() && look().depth.failed == 8 && look().depth.pictures == 0 && seen.asked[PSCAM_STOP] == 1);
 	EXPECT(seen.asked[PSCAM_START] == 1 && driver_out() == 0);
+	// Told to, it begins afresh, and one in three doesn't matter.
+	habits.fails_every = 3;
+	camera_go(CAMERA_DEPTH);
+	driver_wait(4000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 20 && look().depth.failed > 10);
 }
 
 // Now and then one does, and the pictures go on.
@@ -532,6 +602,20 @@ static void numbers_go_round(void)
 	driver_wait(3000);
 	EXPECT(look().depth.pictures == seen.given[DEPTH] && look().depth.lost == 0 && look().colour.lost == 0);
 	EXPECT(look().depth.pictures > 40 && small_is(driver_mm(seen.last_raw)));
+	// Of several at once, the newest may have the smallest number.
+	habits.late_ms = 90;
+	for (uint32_t i = 0; i < 4; i++) {
+		EXPECT(time_to_rest(5000) < 2000);
+		habits.first_number = UINT32_MAX - 10 - i;
+		const uint32_t before = seen.given[DEPTH];
+		camera_go(CAMERA_DEPTH);
+		while (seen.given[DEPTH] < before + 12 + i)
+			driver_wait(1);
+		habits.silent = true;
+		driver_wait(300);
+		EXPECT(small_is(driver_mm(seen.last_raw)));
+		habits.silent = false;
+	}
 }
 
 // The thread gets to run too seldom: the newest of what has come is what counts.
@@ -654,6 +738,22 @@ static void falls_asleep(void)
 	EXPECT(camera_off() && seen.asked[PSCAM_STOP] == 0 && seen.asked[PSCAM_START] == 1 && !look().stuck);
 }
 
+// Its state is another for a moment, now and then, and the pictures go on.
+static void away_for_a_moment(void)
+{
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	for (uint32_t i = 0; i < 3; i++) {
+		driver_sensor(8, 0);
+		driver_wait(1700);
+		driver_sensor(PSCAM_STREAMING, 0);
+		driver_wait(2000);
+		EXPECT(look().step == CAMERA_DEPTH && look().depth.gap_us != 0 && look().out == 4);
+	}
+	EXPECT(seen.asked[PSCAM_START] == 1 && time_to_rest(5000) < 700);
+}
+
 static void goes_silent(void)
 {
 	camera_open();
@@ -689,6 +789,17 @@ static void sends_already(void)
 }
 
 // The end ------------------------------------------------------------------------------------------------------------
+
+static void called_off_during_the_start(void)
+{
+	habits.start_ms = 3000;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(1000);
+	const uint32_t took = time_to_rest(10000);
+	EXPECT(took > 1900 && took < 3500 && seen.asked[PSCAM_STOP] == 1 && driver_state() == PSCAM_READY && !seen.told);
+	EXPECT(seen.asked[PSCAM_READ] == 0);
+}
 
 static void ends_during_the_start(void)
 {
@@ -838,6 +949,9 @@ static Story stories[] = {
 	{ .name = "it goes a step at a time, and is asked things beside that", .run = step_by_step },
 	{ .name = "it is asked things while it is off", .run = asked_with_the_camera_off },
 	{ .name = "the link's commands do what they are called", .run = by_name },
+	{ .name = "the first question is refused", .run = state_refused },
+	{ .name = "the first question is put off", .run = state_put_off },
+	{ .name = "a question beside the way is put off", .run = question_put_off },
 	{ .name = "the table is refused", .run = table_refused },
 	{ .name = "the table is empty", .run = table_empty },
 	{ .name = "packed pictures are refused", .run = packed_refused },
@@ -845,6 +959,8 @@ static Story stories[] = {
 	{ .name = "the start is refused", .run = start_refused },
 	{ .name = "the start fails in the end", .run = start_fails },
 	{ .name = "the start is refused, and the app keeps at it", .run = start_refused_and_kept_at },
+	{ .name = "the sensor is slow to send", .run = slow_to_send },
+	{ .name = "the sensor never sends", .run = never_sends },
 	{ .name = "the start never ends", .run = start_never_ends },
 	{ .name = "the stop never ends", .run = stop_never_ends },
 	{ .name = "the stop is refused", .run = stop_refused },
@@ -868,8 +984,10 @@ static Story stories[] = {
 	{ .name = "the sensor is pulled out and put back", .run = plugged_in_again },
 	{ .name = "the same, and the driver keeps the requests", .run = plugged_in_again_with_requests_kept },
 	{ .name = "the sensor falls asleep", .run = falls_asleep },
+	{ .name = "the sensor is away for a moment", .run = away_for_a_moment },
 	{ .name = "the sensor goes silent", .run = goes_silent },
 	{ .name = "the sensor sends already", .run = sends_already },
+	{ .name = "it is called off during the start", .run = called_off_during_the_start },
 	{ .name = "the app ends during the start", .run = ends_during_the_start },
 	{ .name = "a request never returns", .run = never_returns },
 	{ .name = "the kernel has no such call", .run = no_such_call },
