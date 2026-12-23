@@ -98,11 +98,28 @@ Commit first; only commits ship.
 | `mac/watch-build.sh [--rebuild] [--no-deploy] [ip]` | follows the build of `HEAD` (`--rebuild` starts a new one first), prints a failed build's log up to its first error, runs `deploy.sh` on success, notifies |
 | `mac/deploy.sh [ip]` | downloads `latest`'s `default.xex`, checks its SHA-256, FTPs it to `Hdd1/Apps/<repo>/default.xex` |
 | `mac/log.sh [ip]` | prints `default.log` from the console |
+| `mac/pull.sh [ip]` | fetches the log and the Kinect probe's `dump\` folder into `local/`, which git ignores |
 | `mac/toolchain.sh [--force]` | starts and follows the Toolchain workflow (template repository only) |
 | `mac/setup-keychain.sh` | once: stores the console's FTP password in the Keychain |
 
 Aurora's FTP server only runs while Aurora is on screen, so deploy and read the log with the app closed. A running
 `.xex` can't be replaced.
+
+## This app: Kinect research
+
+xsdk has no Kinect call (its `docs/PARITY.md`, "Input"), so this app starts as a probe that asks the console's own
+system software about the sensor. What is known, with sources, is in the sessions' shared notes
+(`HealthCoachKinect360-kinect-findings.md`); the calls' shapes used so far come from Xenia Canary's `xam_nui.cc`.
+
+- **The user agreed (2026-12-23) to reading the console's own code** to find how the kernel's camera driver is asked
+  for frames. `src/main.c` copies the loaded system modules to `game:\dump`; `mac/pull.sh` fetches them into `local/`.
+- **Those copies are Microsoft's code. Never commit them, push them, paste them into an issue or a build, or send
+  them to any service.** Only what is learned from them goes into the code, as a comment saying it was read from
+  this console's kernel or XAM, with the version.
+- Microsoft's SDK and its Kinect library and data files stay off limits, as everywhere else here.
+- A call whose arguments aren't known yet is not guessed at on the console: a wrong one freezes it. The probe
+  marks each call on disk before making it (`probe_skip.txt` beside the `.xex`) and leaves out, on the next run, a
+  call the last run stopped in; delete that file over FTP to try such a call again.
 
 ## The console is the real test
 
