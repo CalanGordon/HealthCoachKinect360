@@ -42,7 +42,7 @@ static void test_packing(void)
 	bool same = true;
 	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
 		uint16_t row[DEPTH_WIDTH];
-		depth_row(packed, y, row);
+		depth_row(packed, sizeof packed, y, row);
 		same = same && memcmp(row, raw_picture[y], sizeof row) == 0;
 	}
 	app_check("depth: what was packed comes out again, every place of every row", same);
@@ -83,7 +83,7 @@ static void test_shrinking(void)
 		}
 	}
 	pack();
-	const uint32_t said = depth_shrink(packed, &table, 6, small);
+	const uint32_t said = depth_shrink(packed, sizeof packed, &table, 6, small);
 	bool right = true;
 	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
 		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
@@ -95,6 +95,11 @@ static void test_shrinking(void)
 	}
 	app_check("depth: made small, a box stands before its wall, edges and all", right);
 	app_check("depth: and only the corner says nothing", said == DEPTH_ROWS * DEPTH_COLUMNS - 100);
+	static uint16_t again[DEPTH_ROWS * DEPTH_COLUMNS];
+	app_check("depth: the same picture spread over 16 bits comes to the same",
+		sizeof raw_picture == DEPTH_SPREAD_BYTES &&
+			depth_shrink((const uint8_t *)raw_picture, sizeof raw_picture, &table, 6, again) == said &&
+			memcmp(again, small, sizeof small) == 0);
 }
 
 static void test_places(void)

@@ -1,6 +1,7 @@
 // The Kinect's depth pictures: 640 by 480 places, for each a raw number of 11 bits that stands for how far away what is
 // there is, or DEPTH_RAW_NONE where the sensor can't tell. They come packed, eleven bytes for every eight places, the
-// first place in the highest bits. The app works on every fourth place of every fourth row, in millimetres.
+// first place in the highest bits, or spread over 16 bits a place. The app works on every fourth place of every fourth
+// row, in millimetres.
 // No xsdk call in it.
 
 #ifndef APP_DEPTH_H
@@ -15,6 +16,7 @@ enum {
 	DEPTH_BITS = 11,
 	DEPTH_ROW_BYTES = DEPTH_WIDTH * DEPTH_BITS / 8,
 	DEPTH_BYTES = DEPTH_ROW_BYTES * DEPTH_HEIGHT,
+	DEPTH_SPREAD_BYTES = DEPTH_WIDTH * DEPTH_HEIGHT * 2,
 	DEPTH_RAW_NONE = 2047,
 	DEPTH_RAWS = 2048,
 	DEPTH_STEP = 4,
@@ -35,11 +37,11 @@ void depth_table_usual(DepthTable *table);
 // Whether a table is a sensor's: it says something for most raw numbers, and never nearer for a higher one.
 bool depth_table_sound(const DepthTable *table);
 
-// The raw numbers of one row.
-void depth_row(const uint8_t *packed, uint32_t row, uint16_t raw[DEPTH_WIDTH]);
+// The raw numbers of one row of a picture of DEPTH_BYTES, packed, or of DEPTH_SPREAD_BYTES.
+void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t raw[DEPTH_WIDTH]);
 // The picture at a quarter of its width and height, millimetres: at each place the middle one of the sixteen there that
 // say anything, or 0 where fewer than `least` of them do. Returns how many places say something.
-uint32_t depth_shrink(const uint8_t *packed, const DepthTable *table, uint32_t least,
+uint32_t depth_shrink(const uint8_t *picture, uint32_t bytes, const DepthTable *table, uint32_t least,
 	uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS]);
 
 // A distance as a colour to look at, 0xRRGGBB: warm where it is near, blue where it is far, black where nothing is said.

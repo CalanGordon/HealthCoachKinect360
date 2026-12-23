@@ -409,6 +409,7 @@ static void serve_screen(Call *call)
 
 typedef struct {
 	const uint8_t *bytes;
+	uint32_t length;
 	DepthTable table;
 } DepthPicture;
 
@@ -416,7 +417,7 @@ static void fill_depth(const void *from, uint32_t y, uint32_t width, uint8_t *bg
 {
 	const DepthPicture *const picture = from;
 	uint16_t raw[DEPTH_WIDTH];
-	depth_row(picture->bytes, y, raw);
+	depth_row(picture->bytes, picture->length, y, raw);
 	for (uint32_t x = 0; x < width; x++) {
 		const uint32_t rgb = depth_rgb(picture->table.mm[raw[x]]);
 		*bgr++ = (uint8_t)rgb;
@@ -451,14 +452,14 @@ static void serve_camera(Call *call)
 		return;
 	}
 	static DepthPicture picture;
-	uint32_t bytes = 0;
-	if (!camera_look(colour ? CAMERA_LOOK_COLOUR : CAMERA_LOOK_DEPTH, CAMERA_WAIT_MS, &picture.bytes, &bytes, &picture.table)) {
+	if (!camera_look(colour ? CAMERA_LOOK_COLOUR : CAMERA_LOOK_DEPTH, CAMERA_WAIT_MS, &picture.bytes, &picture.length,
+			&picture.table)) {
 		answer_text(call->fd, 503, "no picture came from the camera; see /state");
 		return;
 	}
 	if (raw)
-		(void)answer(call->fd, 200, "application/octet-stream", picture.bytes, bytes);
-	else if (bytes != (colour ? COLOUR_BYTES : DEPTH_BYTES))
+		(void)answer(call->fd, 200, "application/octet-stream", picture.bytes, picture.length);
+	else if (colour ? picture.length != COLOUR_BYTES : picture.length != DEPTH_BYTES && picture.length != DEPTH_SPREAD_BYTES)
 		answer_text(call->fd, 503, "a picture came that isn't of the size this knows");
 	else if (colour)
 		answer_picture(call->fd, COLOUR_COLUMNS, COLOUR_ROWS, fill_colour, picture.bytes);

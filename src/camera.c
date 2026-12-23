@@ -15,6 +15,7 @@
 enum {
 	// As many requests as games keep waiting for each kind of picture.
 	SLOTS = 4,
+	// A request for colour is finished once as many bytes have come as it gives room for: exactly a picture's, then.
 	COLOUR_ROOM = PSCAM_BAYER_BYTES,
 	// A request is finished within a frame or two; one that takes this long never will be.
 	ANSWER_MS = 5000,
@@ -28,9 +29,37 @@ enum {
 	CACHE_LINE = 128,
 	// The fewest of a small place's sixteen that must say something.
 	LEAST = 6,
+
+	// XMsgInProcessCall, by its number among xam.xex's exports, and what games tell xam with it: that a title uses the
+	// Kinect, and that it no longer does.
+	XAM_MESSAGE = 0x1F4,
+	XAM_APP = 0xFE,
+	XAM_KINECT_BEGIN = 0x2B003,
+	XAM_KINECT_END = 0x2B004,
 };
 
 typedef NTSTATUS (*Request)(void *block);
+typedef uint32_t (*Message)(uint32_t app, uint32_t message, void *with, uint32_t bytes);
+
+// What xam is told of a title that uses the Kinect: as doublewords the version of xam's side and of the title's library,
+// then flags, of which 0x40000000 keeps xam from opening its Kinect troubleshooter. An unsigned program had just these
+// values taken by a console of system version 17559, and taken back by XAM_KINECT_END: has207's record of 2026-10-24,
+// github.com/orbz22/xenia-edge-kinect, src/xenia/kernel/xam/testing/xam__gen_nui.json.
+static const uint32_t KINECT_TITLE[6] = { 0, 5, 0, 0x511C, 0x40000830, 0 };
+
+// One of the driver's blocks, with more room behind it than any is said to need, should the driver write further.
+typedef union {
+	PscamHeader header;
+	PscamState state;
+	PscamStart start;
+	PscamDepthTable table;
+	PscamPacked packed;
+	PscamVersion version;
+	PscamRegistration registration;
+	PscamTiming timing;
+	uint32_t words[0x500];
+	uint8_t bytes[0x1400];
+} Block;
 
 // What a request that is finished later came to, as the kernel's call of on_finished leaves it.
 typedef struct {
@@ -58,10 +87,11 @@ typedef struct {
 	CameraStream seen;
 } Ring;
 
-static const char *const step_names[CAMERA_STEPS] = { "off", "state", "start", "table", "packed", "version",
+static const char *const step_names[CAMERA_STEPS] = { "off", "state", "title", "start", "table", "packed", "version",
 	"registration", "timing", "depth", "colour" };
 
 static Request request;
+static Message message;
 static HANDLE event;
 static uint32_t event_object;
 
@@ -73,6 +103,7 @@ static uint32_t goal = CAMERA_OFF;
 
 // The camera's thread's own.
 static CameraStep step;
+static bool told;
 static bool started;
 static bool stuck;
 static uint32_t device;
@@ -82,6 +113,8 @@ static double again_at;
 static uint32_t again_seconds = AGAIN_SECONDS;
 static Ring depth = { .name = "depth", .stream = PSCAM_DEPTH, .room = PSCAM_DEPTH_ROOM };
 static Ring colour = { .name = "colour", .stream = PSCAM_COLOUR, .room = COLOUR_ROOM };
+// For the requests answered at once, one after another.
+static _Alignas(CACHE_LINE) Block block;
 
 // Guards what the other threads read.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -103,9 +136,9 @@ static uint32_t address_of(const volatile void *memory)
 
 // The kernel calls this wherever it finishes a request, perhaps in an interrupt: whole numbers only, and nothing that
 // waits (xsdk:docs/GUIDE.md, "Input and audio through the kernel").
-static void on_finished(const PscamHeader *block, uint32_t status, uint32_t bytes)
+static void on_finished(const PscamHeader *of, uint32_t status, uint32_t bytes)
 {
-	Outcome *const outcome = (Outcome *)(uintptr_t)block->context;
+	Outcome *const outcome = (Outcome *)(uintptr_t)of->context;
 	outcome->status = status;
 	outcome->bytes = bytes;
 	__atomic_store_n(&outcome->finished, 1, __ATOMIC_RELEASE);
@@ -131,20 +164,29 @@ static PscamHeader header(uint32_t code, Outcome *outcome)
 		.routine = (uint32_t)(uintptr_t)on_finished };
 }
 
-// Makes a request and waits for its end where that comes later; what it came to.
-static NTSTATUS ask(void *block, const char *what, Outcome *later, uint32_t most_ms)
+// How far a block holds anything, bytes: where the driver stopped writing, or a little before.
+static uint32_t written(const Block *in)
+{
+	uint32_t end = sizeof in->bytes;
+	while (end > 0 && in->bytes[end - 1] == 0)
+		end--;
+	return end;
+}
+
+// Makes a request and waits for its end where that comes later, which it may only if `later` is given; what it came to.
+static NTSTATUS ask(Block *with, const char *what, const Outcome *later, uint32_t most_ms)
 {
 	app_log("camera: asking: %s", what);
 	const uint32_t before = clock_us();
-	NTSTATUS status = request(block);
+	const NTSTATUS first = request(with);
 	const uint32_t took = clock_us() - before;
-	const NTSTATUS first = status;
-	if (status == STATUS_PENDING && later) {
+	NTSTATUS status = first;
+	if (first == STATUS_PENDING) {
 		const double until = clock_seconds() + most_ms / 1000.0;
-		while (!finished(later) && clock_seconds() < until)
+		while (later && !finished(later) && clock_seconds() < until)
 			wait_ms(IDLE_MS);
-		if (!finished(later)) {
-			app_log("camera: %s: never finished; no more requests", what);
+		if (!later || !finished(later)) {
+			app_log("camera: %s: 0x%08X, and never finished; no more requests", what, (unsigned)first);
 			stuck = true;
 			result = STATUS_PENDING;
 			return STATUS_IO_TIMEOUT;
@@ -152,8 +194,8 @@ static NTSTATUS ask(void *block, const char *what, Outcome *later, uint32_t most
 		status = (NTSTATUS)later->status;
 	}
 	result = (uint32_t)status;
-	app_log("camera: %s: 0x%08X, 0x%08X in the end, %u us, then %u ms", what, (unsigned)first, (unsigned)status,
-		(unsigned)took, (unsigned)((clock_us() - before - took) / 1000));
+	app_log("camera: %s: 0x%08X, 0x%08X in the end, %u us, then %u ms; the block holds 0x%X", what, (unsigned)first,
+		(unsigned)status, (unsigned)took, (unsigned)((clock_us() - before - took) / 1000), (unsigned)written(with));
 	return status;
 }
 
@@ -162,47 +204,72 @@ static NTSTATUS ask(void *block, const char *what, Outcome *later, uint32_t most
 static bool ask_state(void)
 {
 	for (uint32_t i = 0; i < READY_TRIES && !__atomic_load_n(&stop, __ATOMIC_ACQUIRE); i++) {
-		static _Alignas(CACHE_LINE) PscamState block;
 		memset(&block, 0, sizeof block);
-		block.code = PSCAM_STATE;
+		block.state.code = PSCAM_STATE;
 		if (i == 0)
 			app_log("camera: asking: the state");
 		const NTSTATUS status = request(&block);
 		const uint32_t before = device;
-		device = block.state;
+		device = block.state.state;
 		result = (uint32_t)status;
 		if (i == 0 || device != before)
-			app_log("camera: the state: 0x%08X, %u; %08X %08X", (unsigned)status, (unsigned)block.state,
-				(unsigned)block.spare[0], (unsigned)block.spare[1]);
-		if (!NT_SUCCESS(status))
+			app_log("camera: the state: 0x%08X, %u; the block holds 0x%X", (unsigned)status, (unsigned)device,
+				(unsigned)written(&block));
+		if (!NT_SUCCESS(status) || device == PSCAM_ABSENT)
 			return false;
 		if (device == PSCAM_READY || device == PSCAM_STREAMING)
 			return true;
-		if (device != PSCAM_WAITING)
-			return false;
+		// On its way to one or the other.
 		wait_ms(READY_MS);
 	}
 	return false;
 }
 
+// Whether xam takes it isn't known to matter to the camera, so nothing hangs on it.
+static bool tell_xam(void)
+{
+	if (!message || told)
+		return true;
+	static _Alignas(CACHE_LINE) uint32_t with[8];
+	memcpy(with, KINECT_TITLE, sizeof KINECT_TITLE);
+	app_log("camera: telling xam that the app uses the Kinect");
+	const uint32_t answer = message(XAM_APP, XAM_KINECT_BEGIN, with, 0);
+	told = NT_SUCCESS((NTSTATUS)answer);
+	app_log("camera: xam answered 0x%08X", (unsigned)answer);
+	return true;
+}
+
+static void tell_xam_the_end(void)
+{
+	if (!told)
+		return;
+	told = false;
+	app_log("camera: xam answered 0x%08X to the end of it", (unsigned)message(XAM_APP, XAM_KINECT_END, NULL, 0));
+}
+
 static bool ask_start(void)
 {
-	static _Alignas(CACHE_LINE) PscamStart block;
+	static _Alignas(CACHE_LINE) Block with;
 	static Outcome outcome;
-	memset(&block, 0, sizeof block);
-	block.header = header(PSCAM_START, &outcome);
-	block.colour = PSCAM_COLOUR_BAYER;
-	started = true;
-	return NT_SUCCESS(ask(&block, "start", &outcome, ANSWER_MS)) && ask_state();
+	if (device == PSCAM_STREAMING) {
+		app_log("camera: it is sending already");
+		started = true;
+		return true;
+	}
+	memset(&with, 0, sizeof with);
+	with.header = header(PSCAM_START, &outcome);
+	with.start.colour = PSCAM_COLOUR_BAYER;
+	started = NT_SUCCESS(ask(&with, "start", &outcome, ANSWER_MS));
+	return started && ask_state();
 }
 
 static bool ask_table(void)
 {
 	static _Alignas(CACHE_LINE) uint16_t entries[PSCAM_TABLE_ENTRIES];
-	static _Alignas(CACHE_LINE) PscamDepthTable block;
 	memset(entries, 0, sizeof entries);
-	block = (PscamDepthTable){ .code = PSCAM_DEPTH_TABLE,
-		.mode = 1,
+	memset(&block, 0, sizeof block);
+	block.table = (PscamDepthTable){ .code = PSCAM_DEPTH_TABLE,
+		.mode = PSCAM_TABLE_RAW,
 		.table = address_of(entries),
 		.entries = PSCAM_TABLE_ENTRIES };
 	const NTSTATUS status = ask(&block, "the table of distances", NULL, 0);
@@ -221,44 +288,51 @@ static bool ask_table(void)
 
 static bool ask_packed(void)
 {
-	static _Alignas(CACHE_LINE) PscamPacked block;
+	static _Alignas(CACHE_LINE) Block with;
 	static Outcome outcome;
-	memset(&block, 0, sizeof block);
+	memset(&with, 0, sizeof with);
 	// Answered at once, as far as is known; the routine is there in case it isn't.
-	block.header = header(PSCAM_PACKED, &outcome);
-	block.packed = 1;
-	return NT_SUCCESS(ask(&block, "packed pictures", &outcome, ANSWER_MS));
+	with.header = header(PSCAM_PACKED, &outcome);
+	with.packed.packed = 1;
+	return NT_SUCCESS(ask(&with, "packed pictures", &outcome, ANSWER_MS));
 }
 
 static bool ask_version(void)
 {
-	static _Alignas(CACHE_LINE) PscamVersion block;
 	memset(&block, 0, sizeof block);
-	block.code = PSCAM_VERSION;
+	block.version.code = PSCAM_VERSION;
 	const NTSTATUS status = ask(&block, "the version", NULL, 0);
-	app_log("camera: version %u.%u", block.major, block.minor);
+	app_log("camera: version %u.%u: %08X %08X %08X %08X %08X", block.version.major, block.version.minor,
+		(unsigned)block.words[1], (unsigned)block.words[2], (unsigned)block.words[3], (unsigned)block.words[4],
+		(unsigned)block.words[5]);
 	return NT_SUCCESS(status);
 }
 
 static bool ask_registration(void)
 {
-	static _Alignas(CACHE_LINE) PscamRegistration block;
 	memset(&block, 0, sizeof block);
-	block.code = PSCAM_REGISTRATION;
+	block.registration.code = PSCAM_REGISTRATION;
 	const NTSTATUS status = ask(&block, "how the cameras lie", NULL, 0);
-	app_log("camera: %.4f mm of reference, %.6f mm a place, %u wide, shift %u, offset %.4f, %.4f apart", block.distance,
-		block.pixel_size, block.width, block.shift, block.offset, block.apart);
+	const PscamRegistration *const said = &block.registration;
+	app_log("camera: %.4f mm of reference, %.6f mm a place, %u wide, shift %u, offset %.4f, %.4f apart", said->distance,
+		said->pixel_size, said->width, said->shift, said->offset, said->apart);
+	for (uint32_t i = 0; i < 28; i += 7)
+		app_log("camera: registration %2u: %08X %08X %08X %08X %08X %08X %08X", (unsigned)i, (unsigned)said->words[i],
+			(unsigned)said->words[i + 1], (unsigned)said->words[i + 2], (unsigned)said->words[i + 3],
+			(unsigned)said->words[i + 4], (unsigned)said->words[i + 5], (unsigned)said->words[i + 6]);
+	app_log("camera: registration 28: %08X", (unsigned)said->words[28]);
 	return NT_SUCCESS(status);
 }
 
 static bool ask_timing(void)
 {
-	static _Alignas(CACHE_LINE) PscamTiming block;
 	memset(&block, 0, sizeof block);
-	block.code = PSCAM_TIMING;
+	block.timing.code = PSCAM_TIMING;
 	const NTSTATUS status = ask(&block, "the timing", NULL, 0);
-	app_log("camera: depth every %u us, colour every %u us, sync %u", (unsigned)block.depth_period,
-		(unsigned)block.colour_period, (unsigned)block.sync);
+	for (uint32_t i = 1; i < 15; i += 7)
+		app_log("camera: timing %2u: %u %u %u %u %u %u %u", (unsigned)i, (unsigned)block.words[i],
+			(unsigned)block.words[i + 1], (unsigned)block.words[i + 2], (unsigned)block.words[i + 3],
+			(unsigned)block.words[i + 4], (unsigned)block.words[i + 5], (unsigned)block.words[i + 6]);
 	return NT_SUCCESS(status);
 }
 
@@ -335,11 +409,11 @@ static void give_look(const Ring *ring, const Slot *slot, uint32_t bytes)
 
 static void take_depth(const Slot *slot, uint32_t bytes)
 {
-	if (bytes != DEPTH_BYTES)
+	if (bytes != DEPTH_BYTES && bytes != DEPTH_SPREAD_BYTES)
 		return;
 	static uint16_t made[DEPTH_ROWS * DEPTH_COLUMNS];
 	const uint32_t before = clock_us();
-	const uint32_t said = depth_shrink(slot->memory, &table, LEAST, made);
+	const uint32_t said = depth_shrink(slot->memory, bytes, &table, LEAST, made);
 	const uint32_t took = clock_us() - before;
 	pthread_mutex_lock(&lock);
 	memcpy(small, made, sizeof small);
@@ -400,14 +474,12 @@ static bool gather(Ring *ring)
 // Ends the pictures: what still waits is given back first, cancelled.
 static void end_pictures(void)
 {
-	if (!started)
-		return;
-	if (!stuck) {
-		static _Alignas(CACHE_LINE) PscamStop block;
+	if (started && !stuck) {
+		static _Alignas(CACHE_LINE) Block with;
 		static Outcome outcome;
-		memset(&block, 0, sizeof block);
-		block.header = header(PSCAM_STOP, &outcome);
-		(void)ask(&block, "stop", &outcome, STOP_MS);
+		memset(&with, 0, sizeof with);
+		with.header = header(PSCAM_STOP, &outcome);
+		(void)ask(&with, "stop", &outcome, STOP_MS);
 	}
 	const double until = clock_seconds() + STOP_MS / 1000.0;
 	while (waiting(&depth) + waiting(&colour) > 0 && clock_seconds() < until)
@@ -423,10 +495,11 @@ static void end_pictures(void)
 		if (finished(&colour.slots[i].outcome))
 			colour.slots[i].queued = false;
 	}
+	if (started)
+		app_log("camera: stopped after %u depth pictures and %u colour ones; %u and %u lost, %u and %u came to nothing",
+			(unsigned)depth.seen.pictures, (unsigned)colour.seen.pictures, (unsigned)depth.seen.lost,
+			(unsigned)colour.seen.lost, (unsigned)depth.seen.failed, (unsigned)colour.seen.failed);
 	started = false;
-	app_log("camera: stopped after %u depth pictures and %u colour ones; %u and %u lost, %u and %u came to nothing",
-		(unsigned)depth.seen.pictures, (unsigned)colour.seen.pictures, (unsigned)depth.seen.lost,
-		(unsigned)colour.seen.lost, (unsigned)depth.seen.failed, (unsigned)colour.seen.failed);
 }
 
 // The thread ---------------------------------------------------------------------------------------------------------
@@ -436,6 +509,8 @@ static bool take_step(CameraStep next)
 	switch (next) {
 	case CAMERA_STATE:
 		return ask_state();
+	case CAMERA_TITLE:
+		return tell_xam();
 	case CAMERA_START:
 		return ask_start();
 	case CAMERA_TABLE:
@@ -473,6 +548,7 @@ static void publish(CameraStep wanted)
 	shared.known = request != NULL;
 	shared.step = step;
 	shared.goal = wanted;
+	shared.told = told;
 	shared.stuck = stuck;
 	shared.state = device;
 	shared.result = result;
@@ -492,6 +568,8 @@ static void *work(void *context)
 			end_pictures();
 			step = CAMERA_OFF;
 		}
+		if (wanted == CAMERA_OFF)
+			tell_xam_the_end();
 		if (wanted > step && !stuck && clock_seconds() >= again_at) {
 			if (take_step((CameraStep)(step + 1))) {
 				step = (CameraStep)(step + 1);
@@ -510,28 +588,29 @@ static void *work(void *context)
 			begin_again();
 	}
 	end_pictures();
+	tell_xam_the_end();
 	step = CAMERA_OFF;
 	publish(CAMERA_OFF);
 	__atomic_store_n(&ended, 1, __ATOMIC_RELEASE);
 	return NULL;
 }
 
-static bool find_call(void)
+// One of a system module's calls by its number, or NULL.
+static void *find(const char *module, uint32_t ordinal)
 {
-	HANDLE kernel = 0;
-	const uint32_t error = XexGetModuleHandle("xboxkrnl.exe", &kernel);
+	HANDLE from = 0;
+	const uint32_t error = XexGetModuleHandle(module, &from);
 	if (error != 0) {
-		app_log("camera: XexGetModuleHandle(xboxkrnl.exe) failed: 0x%08X", (unsigned)error);
-		return false;
+		app_log("camera: XexGetModuleHandle(%s) failed: 0x%08X", module, (unsigned)error);
+		return NULL;
 	}
 	void *address = NULL;
-	const NTSTATUS status = XexGetProcedureAddress(kernel, PSCAM_ORDINAL, &address);
+	const NTSTATUS status = XexGetProcedureAddress(from, ordinal, &address);
 	if (!NT_SUCCESS(status) || !address) {
-		app_log("camera: the kernel has no PsCamDeviceRequest: 0x%08X", (unsigned)status);
-		return false;
+		app_log("camera: %s has no call 0x%X: 0x%08X", module, (unsigned)ordinal, (unsigned)status);
+		return NULL;
 	}
-	request = (Request)address;
-	return true;
+	return address;
 }
 
 static bool make_event(void)
@@ -552,9 +631,10 @@ static bool make_event(void)
 void camera_open(void)
 {
 	depth_table_usual(&table);
-	const bool found = find_call();
-	app_check("camera: the kernel has the camera's call", found);
-	if (!found || !make_event())
+	request = (Request)find("xboxkrnl.exe", PSCAM_ORDINAL);
+	message = (Message)find("xam.xex", XAM_MESSAGE);
+	app_check("camera: the kernel has the camera's call", request != NULL);
+	if (!request || !make_event())
 		return;
 	running = pthread_create(&thread, NULL, work, NULL) == 0;
 	if (!running)
@@ -619,10 +699,10 @@ size_t camera_describe(char *text, size_t bytes)
 	CameraState now;
 	camera_read(&now);
 	size_t used = put(text, bytes,
-		"\"known\":%s,\"step\":\"%s\",\"goal\":\"%s\",\"stuck\":%s,\"state\":%u,\"result\":\"%08X\",\"own_table\":%s,"
+		"\"known\":%s,\"step\":\"%s\",\"goal\":\"%s\",\"told\":%s,\"stuck\":%s,\"state\":%u,\"result\":\"%08X\",\"own_table\":%s,"
 		"\"said\":%u,\"work_us\":%u",
-		now.known ? "true" : "false", camera_step_name(now.step), camera_step_name(now.goal), now.stuck ? "true" : "false",
-		(unsigned)now.state, (unsigned)now.result, now.own_table ? "true" : "false", (unsigned)now.said,
+		now.known ? "true" : "false", camera_step_name(now.step), camera_step_name(now.goal), now.told ? "true" : "false",
+		now.stuck ? "true" : "false", (unsigned)now.state, (unsigned)now.result, now.own_table ? "true" : "false", (unsigned)now.said,
 		(unsigned)now.work_us);
 	used = describe_stream(text, bytes, used, "depth", &now.depth);
 	return describe_stream(text, bytes, used, "colour", &now.colour);

@@ -16,7 +16,7 @@
 #                         screen home|detail|pulse|progress|settings|kinect
 #                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
 #                         practice on, practice off (in between, nothing it does is kept)
-#                         camera off|state|start|table|packed|version|registration|timing|depth|colour
+#                         camera off|state|title|start|table|packed|version|registration|timing|depth|colour
 #                                       asks the Kinect's camera for everything up to that
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still

@@ -1,11 +1,14 @@
 // What the kernel's own camera driver for the Kinect takes: one call, PsCamDeviceRequest, with a block of memory whose
 // first word says what is asked. Games' Kinect library uses it for every picture it gets. No xsdk call in here.
 //
-// The blocks' shapes were worked out by the people who taught Xenia to answer them, each from games of their own, and
-// agree with one another where they overlap (read 2026-12-23):
-//   github.com/davicarlos/kixenia         src/xenia/kernel/xboxkrnl/xboxkrnl_pscam.cc
-//   github.com/orbz22/xenia-edge-kinect   docs/nui.md, "Frame transport", and src/xenia/kernel/xam/nui_camera_request.h
-//   github.com/JacoMur05/kinect_DanceCentral   src/xenia/kernel/xboxkrnl/xboxkrnl_pscam.cc
+// The blocks' shapes were worked out by the people who taught Xenia to answer them, and agree with one another where
+// they overlap (read 2026-12-23). The first of them checked his against what kernel 2.0.17559, this console's, does:
+//   github.com/davicarlos/kixenia         src/xenia/kernel/xboxkrnl/xboxkrnl_pscam.cc,
+//                                         docs/kixenia/kinect/windows-runtime-1.8.md, sections 7 to 9
+//   github.com/ryantimjohn/xenia-canary   branch kinect, docs/nui.md, "Frame transport", from Kinect Adventures; also in
+//                                         github.com/orbz22/xenia-edge-kinect
+//   github.com/xenia-canary/xenia-canary  pull request 1274, by knuckleslee, from Sonic Free Riders; also in
+//                                         github.com/JacoMur05/kinect_DanceCentral
 // Addresses are 32-bit words, as on the console, so that GitHub's machine can check the shapes too.
 
 #ifndef APP_PSCAM_H
@@ -30,9 +33,9 @@ enum {
 	PSCAM_START = 27,
 	PSCAM_PACKED = 33,
 
-	// What STATE answers: nothing there, not there yet, sending pictures, or there and to be started.
+	// What STATE answers: nothing there, sending pictures, or there and to be started. Anything else is on its way to one
+	// of these: 5 is stopping, 8 waits for xam, 1 is in the games as "not there yet".
 	PSCAM_ABSENT = 0,
-	PSCAM_WAITING = 1,
 	PSCAM_STREAMING = 2,
 	PSCAM_READY = 4,
 
@@ -45,13 +48,17 @@ enum {
 	PSCAM_COLOUR = 2,
 	PSCAM_DEPTH = 4,
 
-	// The room a depth READ gives, whether the picture comes packed or not, and what its pictures hold.
+	// The room a depth READ gives, whether the picture comes packed or not, and what the pictures hold. A colour READ has
+	// to give exactly its picture's room: the driver finishes it once that many bytes have come.
 	PSCAM_DEPTH_ROOM = 0x96000,
 	PSCAM_DEPTH_PACKED_BYTES = 0x67200,
 	PSCAM_BAYER_BYTES = 0x4B000,
 	PSCAM_YUV_BYTES = 0x96000,
 
+	// How many entries DEPTH_TABLE wants, and the mode that leaves pictures as raw numbers; with any other the driver
+	// makes millimetres of those it spreads.
 	PSCAM_TABLE_ENTRIES = 0x2000,
+	PSCAM_TABLE_RAW = 1,
 };
 
 // The begin of every block that is finished later.
@@ -78,11 +85,6 @@ typedef struct {
 	uint32_t colour;
 } PscamStart;
 _Static_assert(sizeof(PscamStart) == 0x20, "the driver's shape");
-
-typedef struct {
-	PscamHeader header;
-	uint32_t spare[2];
-} PscamStop;
 
 typedef struct {
 	PscamHeader header;

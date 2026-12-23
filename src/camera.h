@@ -14,8 +14,10 @@
 
 typedef enum {
 	CAMERA_OFF,
-	// Whether the sensor is there and ready; the only one that changes nothing.
+	// Whether the sensor is there and ready, which xam asks the same way; changes nothing.
 	CAMERA_STATE,
+	// Tells xam that the app uses the Kinect, as every game does; nobody knows whether the camera cares.
+	CAMERA_TITLE,
 	CAMERA_START,
 	// How far away each raw number is; pictures as the sensor packs them; its version; how its two cameras lie to each
 	// other; and its timing.
@@ -45,6 +47,8 @@ typedef struct {
 	bool known;
 	CameraStep step;
 	CameraStep goal;
+	// Whether xam has taken it that the app uses the Kinect.
+	bool told;
 	// A request that was never finished: no more are made.
 	bool stuck;
 	// What the driver last said of the sensor, one of PSCAM_ABSENT to PSCAM_READY, and what it last answered.
