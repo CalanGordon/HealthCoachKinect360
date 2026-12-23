@@ -222,10 +222,12 @@ static bool ask_table(void)
 static bool ask_packed(void)
 {
 	static _Alignas(CACHE_LINE) PscamPacked block;
+	static Outcome outcome;
 	memset(&block, 0, sizeof block);
-	block.header.code = PSCAM_PACKED;
+	// Answered at once, as far as is known; the routine is there in case it isn't.
+	block.header = header(PSCAM_PACKED, &outcome);
 	block.packed = 1;
-	return NT_SUCCESS(ask(&block, "packed pictures", NULL, 0));
+	return NT_SUCCESS(ask(&block, "packed pictures", &outcome, ANSWER_MS));
 }
 
 static bool ask_version(void)

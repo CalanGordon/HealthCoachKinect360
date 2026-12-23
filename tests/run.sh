@@ -56,11 +56,15 @@ for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done
 wait
+# Those that failed last, where mac/watch-build.sh looks.
+good=""
 bad=""
 for job in $jobs; do
+	if [ -f "$work/$job.good" ]; then good="$good $job"; else bad="$bad $job"; fi
+done
+for job in $good $bad; do
 	echo "== $job"
 	cat "$work/$job.log"
-	[ -f "$work/$job.good" ] || bad="$bad $job"
 done
 if [ -n "$bad" ]; then
 	echo "FAILED:$bad"

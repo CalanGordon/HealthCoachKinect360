@@ -33,7 +33,7 @@ static void pack(void)
 
 static void test_packing(void)
 {
-	app_check("depth: a picture is of the size the driver gives", DEPTH_BYTES == PSCAM_DEPTH_PACKED_BYTES);
+	app_check("depth: a picture is of the size the driver gives", DEPTH_BYTES == (uint32_t)PSCAM_DEPTH_PACKED_BYTES);
 	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
 		for (uint32_t x = 0; x < DEPTH_WIDTH; x++)
 			raw_picture[y][x] = (uint16_t)((y * 7919 + x * 104729 + (x ^ y)) & 0x7FF);
@@ -132,7 +132,7 @@ static void test_colour(void)
 	uint8_t green[COLOUR_COLUMNS];
 	uint8_t blue[COLOUR_COLUMNS];
 	colour_row(picture, COLOUR_ROWS - 1, red, green, blue);
-	app_check("colour: a square of four makes a pixel", COLOUR_BYTES == PSCAM_BAYER_BYTES && red[0] == 200 && green[0] == 105 &&
+	app_check("colour: a square of four makes a pixel", COLOUR_BYTES == (uint32_t)PSCAM_BAYER_BYTES && red[0] == 200 && green[0] == 105 &&
 		blue[0] == 30 && red[COLOUR_COLUMNS - 1] == 200 && green[COLOUR_COLUMNS - 1] == 105 && blue[COLOUR_COLUMNS - 1] == 30);
 }
 
