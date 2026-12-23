@@ -7,9 +7,11 @@
 #include <string.h>
 
 #include "../src/coach.h"
+#include "../src/film.h"
 #include "../src/font.h"
 #include "../src/font_data.h"
 #include "../src/pad.h"
+#include "../src/player.h"
 #include "../src/put.h"
 #include "../src/ui.h"
 
@@ -18,6 +20,11 @@ static unsigned failed;
 static Coach coach;
 static CoachInput input;
 static DrawList list;
+// What the Kinect has seen of somebody.
+static PlayerView view;
+// What the coach last had them do.
+static PlayerTask task;
+static bool look_again;
 // What has been asked for since the last look.
 static uint32_t sounds;
 static bool kept;
@@ -54,6 +61,8 @@ static CoachOutput frame(uint16_t pressed, double seconds)
 	kept = kept || output.keep;
 	left = left || output.leave;
 	shakes += output.shake_ms > 0;
+	task = output.task;
+	look_again = look_again || output.look_again;
 	return output;
 }
 
@@ -267,6 +276,124 @@ static void test_others(void)
 	check(coach.screen == SCREEN_HOME, "B goes back, and back");
 }
 
+// Somebody drawn stands before the Kinect for a second.
+static void see_somebody(void)
+{
+	static Film film;
+	static Player player;
+	static uint16_t mm[OUTLINE_PLACES];
+	film_start(&film);
+	player_start(&player);
+	for (int i = 0; i < 30; i++) {
+		Skeleton placed;
+		film_next(&film, 1.0 / 30.0, mm, &placed);
+		player_take(&player, mm, scene_up(&film.scene), 1.0f / 30.0f, &view);
+	}
+	check(view.stand == PLAYER_WELL && view.body.found, "somebody drawn is seen");
+}
+
+// The tracker's answer to what the coach asks, as if they had done it so often by now.
+static void answer(uint32_t count)
+{
+	view.turn = task.turn;
+	view.counts = task.move != MOVE_NONE && move_get(task.move)->reps > 0;
+	view.count = count;
+}
+
+static void test_seen(void)
+{
+	start_over(NULL);
+	press(0);
+	check(task.move == MOVE_NONE && !task.counting, "nobody is watched for anything at home");
+	input.player = &view;
+	CoachOutput output = { .sounds = 0 };
+	check(coach_command(&coach, "start", "full-body", &output) && coach_command(&coach, "step", "5", &output), "a workout, seen");
+	press(0);
+	check(task.move == session_step(&coach.session)->move && task.counting, "the move under way is counted");
+	const uint32_t first = task.turn;
+	answer(0);
+	look("seen, before the first");
+	forget();
+	answer(1);
+	press(0);
+	check(coach.reps == 1 && sounds & 1u << SOUND_TAP, "a repetition is told, and heard");
+	answer(7);
+	press(0);
+	look("seen, seven times");
+	check(coach.reps == 7, "seven of them");
+	press(PAD_A);
+	check(!task.counting && task.turn == first, "nothing is counted while it stands still");
+	look("seen, paused");
+	press(PAD_A);
+	check(task.counting && task.turn == first && coach.reps == 7, "and then goes on from there");
+	// On to the rest, where the next move is got ready for, and the count stands; then the next one, from nothing.
+	press(PAD_RIGHT);
+	check(session_step(&coach.session)->kind == STEP_REST && !task.counting && task.move == session_step(&coach.session)->move &&
+		task.turn == first && coach.reps == 7, "a rest shows what was done");
+	look("seen, at rest");
+	press(PAD_RIGHT);
+	check(task.counting && task.turn != first && coach.reps == 0 && coach.reps_before == 7, "the next move begins at nothing");
+	press(0);
+	check(coach.reps == 0, "what was counted of the move before isn't this one's");
+	answer(3);
+	press(0);
+	const uint32_t second = task.turn;
+	for (int i = 0; i < 30; i++)
+		(void)frame(0, 0.1);
+	press(PAD_LEFT);
+	check(task.turn != second && coach.reps == 0 && coach.reps_before == 10, "the same move from its start is another go");
+	for (int i = 0; i < 300; i++)
+		(void)frame(0, 0.1);
+	(void)coach_command(&coach, "pause", "", &output);
+	press(PAD_UP);
+	press(PAD_A);
+	check(coach.screen == SCREEN_DONE && coach.reps_before + coach.reps == 10, "all of them are told at the end");
+	look("seen, done");
+
+	// Every way to stand, on every screen that says so.
+	for (int stand = 0; stand < PLAYER_STANDS; stand++) {
+		view.stand = (PlayerStand)stand;
+		(void)coach_command(&coach, "screen", "kinect", &output);
+		for (int i = 0; i < 30; i++)
+			(void)frame(0, 1.0 / 60.0);
+		look(player_stand_name(view.stand));
+		(void)coach_command(&coach, "start", "core", &output);
+		(void)coach_command(&coach, "step", "3", &output);
+		for (int i = 0; i < 30; i++)
+			(void)frame(0, 1.0 / 60.0);
+		look(player_stand_name(view.stand));
+	}
+	view.stand = PLAYER_WELL;
+	(void)coach_command(&coach, "screen", "kinect", &output);
+	press(0);
+	check(task.move == COACH_TRIED && task.counting, "the Kinect's page counts squats");
+	answer(4);
+	press(0);
+	check(coach.reps == 4, "four of them");
+	const uint32_t before = task.turn;
+	press(PAD_X);
+	check(coach.reps == 0 && task.turn != before, "X counts from zero");
+	look_again = false;
+	press(PAD_Y);
+	check(look_again, "Y has it look at the room again");
+	look("seen, a note");
+	input.player = NULL;
+	for (int i = 0; i < 60; i++)
+		(void)frame(0, 1.0 / 60.0);
+	look("no longer seen");
+	(void)coach_command(&coach, "screen", "settings", &output);
+	input.player = &view;
+	press(0);
+	look("settings, seen");
+	// A restart on the Kinect's page counts there as before.
+	(void)coach_command(&coach, "screen", "kinect", &output);
+	CoachResume resume;
+	coach_resume(&coach, &resume);
+	coach_open(&coach, NULL, &resume, &input);
+	press(0);
+	check(coach.screen == SCREEN_KINECT && task.counting && task.move == COACH_TRIED && task.turn > 0, "a restart goes on counting");
+}
+
 static void test_resume(void)
 {
 	start_over(NULL);
@@ -307,7 +434,7 @@ static void test_resume(void)
 	check(coach_command(&coach, "start", "full-body", &output), "another one starts");
 	(void)frame(0, 0.1);
 	const size_t length = coach_state(&coach, state, sizeof state);
-	check(length < 800 && state[0] == ',' && strstr(state, "\"screen\":\"player\"") && strstr(state, "\"move\":\"march\""),
+	check(length < 840 && state[0] == ',' && strstr(state, "\"screen\":\"player\"") && strstr(state, "\"move\":\"march\""),
 		"the state says where it is");
 	printf("state: %s\n", state);
 }
@@ -362,6 +489,12 @@ static void test_monkey(void)
 		input.kinect.stray_count = dice % 181;
 		input.kinect.plugged = dice % 311 != 0;
 		input.pad_connected = dice % 401 != 0;
+		if (dice % 211 == 0) {
+			input.player = dice % 3 ? &view : NULL;
+			view.stand = (PlayerStand)(dice / 211 % PLAYER_STANDS);
+			view.body.found = dice % 5 != 0;
+		}
+		answer(view.turn == task.turn ? view.count + (dice % 53 == 0) : 0);
 		if (dice % 499 == 0) {
 			input.when.minute = (input.when.minute + 317) % 1440;
 			input.when.day += dice % 3;
@@ -389,6 +522,8 @@ int main(void)
 	test_workout();
 	test_menu();
 	test_others();
+	see_somebody();
+	test_seen();
 	test_resume();
 	test_practice();
 	test_monkey();

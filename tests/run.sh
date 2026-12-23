@@ -19,8 +19,11 @@ cc -std=gnu17 -O2 -w -I"$fetched" -o "$work/font" tools/font.c -lm
 flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # The parts with no xsdk call in them.
 parts="src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
-coach="src/coach.c src/draw.c src/figure.c src/font.c src/moves.c src/plan.c src/pulse.c src/put.c src/screens.c \
-	src/session.c src/stage.c src/store.c src/thud.c src/ui.c"
+coach="src/coach.c src/draw.c src/figure.c src/font.c src/mirror.c src/moves.c src/plan.c src/player.c src/pulse.c \
+	src/put.c src/reps.c src/screens.c src/session.c src/stage.c src/store.c src/thud.c src/ui.c"
+# What finds the player in the Kinect's pictures, and somebody drawn to be found.
+eyes="src/depth.c src/follow.c src/outline.c"
+drawn="src/film.c src/scene.c"
 font="src/font_data.S -Wa,-I,$assets"
 
 host_test() {
@@ -46,14 +49,24 @@ camera_test() {
 		"$work/camera_test"
 }
 coach_test() {
-	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $font -lm &&
+	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $eyes $font -lm &&
 		mkdir -p "$work/coach" && (cd "$work/coach" && "$work/coach_test")
 }
 play_test() {
-	cc $flags -o "$work/play_test" tests/play_test.c $coach $font -lm && "$work/play_test"
+	cc $flags -o "$work/play_test" tests/play_test.c $coach $eyes $drawn $font -lm && "$work/play_test"
+}
+player_test() {
+	cc $flags -o "$work/player_test" tests/player_test.c $coach $eyes $drawn $font -lm && "$work/player_test"
+}
+watch_test() {
+	# In real time and with real threads, whose dealings with each other the thread sanitizer watches. It can't have the
+	# machine lay out its memory at random.
+	cc -std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=thread -Itests/host -pthread -o "$work/watch_test" \
+		tests/watch_test.c src/player_watch.c src/app_log.c $coach $eyes $drawn $font -lm &&
+		setarch "$(uname -m)" -R "$work/watch_test"
 }
 # The tracker at its full speed, through every exercise; and through some of them with the sanitizers.
-tracker="tests/body_test.c tests/scene.c tests/picture.c src/app_log.c src/reps.c $coach $font"
+tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c $coach $font"
 body_test() {
 	for file in outline follow depth; do
 		cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
@@ -64,18 +77,18 @@ body_test() {
 }
 body_check() {
 	mkdir -p "$work/unseen" &&
-		cc $flags -pthread -isystem "$fetched" -o "$work/body_check" $tracker src/depth.c src/outline.c src/follow.c -lm &&
+		cc $flags -pthread -isystem "$fetched" -o "$work/body_check" $tracker $eyes -lm &&
 		"$work/body_check" "$work/unseen" 5
 }
 synth_test() {
 	cc $flags -o "$work/synth_test" tests/synth_test.c src/synth.c src/put.c -lm && "$work/synth_test"
 }
 preview() {
-	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c $coach $font -lm &&
+	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c $coach $eyes $drawn $font -lm &&
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test coach_test play_test body_test body_check synth_test preview"
+jobs="host_test link_test depth_test camera_test coach_test play_test player_test watch_test body_test body_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

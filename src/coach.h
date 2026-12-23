@@ -11,6 +11,7 @@
 
 #include "draw.h"
 #include "plan.h"
+#include "player.h"
 #include "pulse.h"
 #include "session.h"
 #include "stage.h"
@@ -59,6 +60,8 @@ typedef struct {
 	bool pad_connected;
 	bool guide_open;
 	CoachKinect kinect;
+	// What the Kinect's cameras see, or NULL while no pictures come.
+	const PlayerView *player;
 	// Whether the live link is on, and in use.
 	bool link_on;
 	bool link_used;
@@ -76,6 +79,9 @@ typedef struct {
 	// The store has changed; the user wants to leave.
 	bool keep;
 	bool leave;
+	// What the player is to be watched for; and whether the Kinect should look at the room as if for the first time.
+	PlayerTask task;
+	bool look_again;
 } CoachOutput;
 
 // What a run hands to the next one, if the app has to start again.
@@ -97,6 +103,8 @@ enum {
 	COACH_MOVES_MAX = 16,
 	COACH_NOTE_BYTES = 80,
 };
+// What is counted on the Kinect's own page.
+#define COACH_TRIED MOVE_SQUAT
 
 typedef struct {
 	Store store;
@@ -133,6 +141,19 @@ typedef struct {
 	double landing_age;
 	uint32_t thuds_before;
 	bool breathing_in;
+	// Which go at a move the Kinect counts, and the step it is of and how far that had come, to tell when another begins;
+	// the repetitions seen in it, and when the last one was; and those of the goes before it.
+	uint32_t turn;
+	uint32_t turn_step;
+	double turn_elapsed;
+	uint32_t reps;
+	double rep_age;
+	uint32_t reps_before;
+	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; and how far it has
+	// gone over to where it is for a move that both lie down for.
+	float seen_share;
+	Vec seen_at;
+	float lying_share;
 	// How it went, and how it felt.
 	Done result;
 	Feel feel;

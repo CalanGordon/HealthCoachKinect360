@@ -2,7 +2,8 @@
 // (src/coach.h) knows nothing of the console; this hands it the time, the buttons and what the Kinect says, shows and
 // plays what it asks for, and keeps its file. The other parts held together here are the guard (src/guard_watch.h),
 // which starts the app again if it stops, the sensor (src/sensor.h), the controllers (src/pad.h), the sound
-// (src/sound.h) and the live link (src/link.h), through which the owner's computer follows and drives it all.
+// (src/sound.h), the one who watches the player through the Kinect (src/player_watch.h), and the live link (src/link.h),
+// through which the owner's computer follows and drives it all.
 
 #include <errno.h>
 #include <pthread.h>
@@ -21,6 +22,7 @@
 #include "guard_watch.h"
 #include "link.h"
 #include "pad.h"
+#include "player_watch.h"
 #include "put.h"
 #include "sensor.h"
 #include "shot.h"
@@ -55,7 +57,7 @@ enum {
 	// The sensor's readings the coach is shown.
 	STRAYS = 180,
 	COMMANDS = 8,
-	STATE_BYTES = 1024,
+	STATE_BYTES = 2048,
 	STATE_WAIT_MS = 200,
 	BAR_X = 520,
 	BAR_Y = 400,
@@ -102,7 +104,7 @@ static volatile uint32_t state_wanted;
 
 static bool link_command(const char *name, const char *value)
 {
-	if (camera_command(name, value)) {
+	if (camera_command(name, value) || player_watch_command(name, value)) {
 		app_log("app: %s %s, over the link", name, value);
 		return true;
 	}
@@ -151,6 +153,10 @@ static void answer_state(void)
 		(unsigned)sound.slowest_us);
 	if (used < sizeof state_text)
 		used += coach_state(&coach, state_text + used, sizeof state_text - used);
+	used = put_more(state_text, sizeof state_text, used, ",\"player\":{");
+	if (used < sizeof state_text)
+		used += player_watch_describe(state_text + used, sizeof state_text - used);
+	(void)put_more(state_text, sizeof state_text, used, "}");
 	pthread_mutex_unlock(&lock);
 	state_wanted = 0;
 }
@@ -254,6 +260,7 @@ static void read_input(const Pad *pad, bool guide_open, double passed)
 		.threshold = sensor.threshold,
 		.strays = strays,
 		.stray_count = coach.screen == SCREEN_KINECT ? sensor_strays(strays, STRAYS) : 0 };
+	input.player = player_watch_see();
 	LinkState link;
 	link_read(&link);
 	input.link_on = link.on;
@@ -269,6 +276,9 @@ static void act_on(const CoachOutput *output)
 		pad_rumble(output->shake_low, output->shake_high, output->shake_ms);
 	if (output->keep)
 		keep_store();
+	player_watch_set(&output->task);
+	if (output->look_again)
+		player_watch_forget_room();
 	CoachResume now;
 	memset(&now, 0, sizeof now);
 	coach_resume(&coach, &now);
@@ -469,6 +479,7 @@ int main(void)
 		return 1;
 	sensor_start();
 	camera_open();
+	player_watch_start();
 	sound_start();
 	input.when = wall_clock();
 	log_clock();
@@ -484,6 +495,7 @@ int main(void)
 	pad_quiet();
 	sound_stop();
 	link_stop();
+	player_watch_stop();
 	camera_close();
 	sensor_stop();
 	xsdk_present_close();

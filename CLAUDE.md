@@ -121,12 +121,16 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
     screen), `figure.c` and `moves.c` (how it is built and the 35 exercises), `plan.c` (the workouts), `session.c` (one under
     way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound).
   - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
-  - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, and `reps.c`
-    counts by those how often they have done an exercise.
+  - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, `reps.c`
+    counts by those how often they have done an exercise, and `mirror.c` makes a picture of the player's skin; `player.c`
+    joins them into the `PlayerView` that the coach gets.
+  - `scene.c` draws what a sensor would see of somebody in a room, and `film.c` has them do what the coach shows: for the
+    tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
     small ones are the parts of the console's side that can be tested without it.
-- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `pad_console.c`, `link.c`,
-  `guard_watch.c`, `shot.c`. Each runs on the hardware thread `threads.h` gives it.
+- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `player_watch.c` (the thread
+  that hands the camera's pictures to `player.c`), `pad_console.c`, `link.c`, `guard_watch.c`, `shot.c`. Each runs on the
+  hardware thread `threads.h` gives it.
 
 What to keep in mind:
 
@@ -137,7 +141,7 @@ What to keep in mind:
 - **Whatever changes in `camera.c`** goes through `tests/camera_test.c` first: there `tests/driver.c` stands in for the
   kernel's camera driver, as the public readings of it say it behaves, and does wrong whatever a story asks it to. What the
   console turns out to do otherwise belongs in it too.
-- **Whatever changes in `outline.c` or `follow.c`** is measured by `tests/body_test.c`: `tests/scene.c` draws what a sensor
+- **Whatever changes in `outline.c` or `follow.c`** is measured by `tests/body_test.c`: `src/scene.c` draws what a sensor
   would see of somebody doing each exercise in their own way, and knows where every joint is. Its table is in the build's log,
   its pictures (`body-<exercise>.png` and the worst moment of each) among the previews: true joints white, found ones green
   or, more than 10 cm off, red. Drawn people are cleaner than real ones: only the console's pictures will tell.

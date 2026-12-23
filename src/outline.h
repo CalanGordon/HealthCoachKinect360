@@ -57,6 +57,8 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up);
 // The sensor has been moved: the room and the floor are to be learnt again.
 void outline_forget_room(Outline *outline);
 
+// Where a place of the picture would be in the room if it were so far off, millimetres.
+Vec outline_place(const Outline *outline, uint32_t column, uint32_t row, float mm);
 // A place in the room as the sensor has it, and as its picture shows it: false if the picture doesn't.
 Vec outline_to_lens(const Outline *outline, Vec at);
 bool outline_seen_at(const Outline *outline, Vec at, float *column, float *row, float *far);

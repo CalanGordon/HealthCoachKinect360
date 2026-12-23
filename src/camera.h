@@ -108,8 +108,9 @@ bool camera_command(const char *name, const char *value);
 void camera_read(CameraState *state);
 // The state as JSON's fields, without the braces; the length.
 size_t camera_describe(char *text, size_t bytes);
-// The last small depth picture, millimetres (src/depth.h); its number, or 0 if there is none yet.
-uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS]);
+// The last small depth picture, millimetres (src/depth.h), unless it is the one numbered `after`; its number, or 0 if there
+// is none yet.
+uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after);
 
 typedef enum { CAMERA_LOOK_DEPTH, CAMERA_LOOK_COLOUR } CameraLook;
 

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "coach.h"
+#include "mirror.h"
 #include "put.h"
 #include "ui.h"
 
@@ -295,10 +296,14 @@ static void draw_breath(const Coach *coach, DrawList *list)
 	const double rounds = coach->stage.shown / move->seconds;
 	const float t = (float)(rounds - floor(rounds));
 	const float full = move_breath(t);
-	const float r = 150.0f + 82.0f * full;
-	draw_glow(list, 404.0f, 380.0f, r * 1.5f, 1.0f, argb_fade(coach->accent, 0.34f));
-	draw_disc(list, 404.0f, 380.0f, r, argb_fade(coach->accent, 0.16f));
-	draw_arc(list, 404.0f, 380.0f, r, 3.0f, 0.0f, 1.0f, argb_fade(coach->accent, 0.75f));
+	// About the figure, wherever that is.
+	const float size = coach->stage.scale / 252.0f;
+	const float x = coach->stage.x;
+	const float y = coach->stage.y - 186.0f * size;
+	const float r = (150.0f + 82.0f * full) * size;
+	draw_glow(list, x, y, r * 1.5f, 1.0f, argb_fade(coach->accent, 0.34f));
+	draw_disc(list, x, y, r, argb_fade(coach->accent, 0.16f));
+	draw_arc(list, x, y, r, 3.0f, 0.0f, 1.0f, argb_fade(coach->accent, 0.75f));
 }
 
 static const char *breath_word(const Coach *coach)
@@ -325,6 +330,70 @@ static void draw_menu(const Coach *coach, DrawList *list)
 	list->alpha = alpha;
 }
 
+// What to tell someone the Kinect doesn't see well, in the few words there is room for; NULL if all is well.
+static const char *stand_hint(PlayerStand stand)
+{
+	switch (stand) {
+	case PLAYER_NOBODY:
+		return "Step into view";
+	case PLAYER_NEAR:
+	case PLAYER_HEAD_OUT:
+	case PLAYER_FEET_OUT:
+		return "Step back a little";
+	case PLAYER_FAR:
+		return "Come a little closer";
+	case PLAYER_ASIDE:
+		return "Come to the middle";
+	default:
+		return NULL;
+	}
+}
+
+// The player themselves, their joints over them; `width` is a bone's. They brighten with every repetition.
+static void draw_mirror(const Coach *coach, DrawList *list, const MirrorView *view, uint32_t skin, float width,
+	uint32_t triangles_most)
+{
+	const PlayerView *const seen = coach->input.player;
+	if (!seen || seen->stand == PLAYER_NOBODY)
+		return;
+	const float fresh = expf(-5.0f * (float)(coach->age - coach->rep_age));
+	if (seen->body.found)
+		mirror_draw_shadow(list, &seen->body, view);
+	mirror_draw(list, &seen->mirror, view, argb_mix(skin, UI_TEXT, 0.5f * fresh), triangles_most);
+	if (seen->body.found)
+		mirror_draw_bones(list, &seen->body, view, width, UI_TEXT);
+}
+
+// Beside the coach, what the Kinect sees: the player, and above them how often they have done it, or what is amiss. Lying
+// down both are too long to be side by side, so the player is above the coach then.
+static void draw_beside(const Coach *coach, DrawList *list)
+{
+	enum { MIDDLE = 598, TRIANGLES_MOST = 5000 };
+	const PlayerView *const seen = coach->input.player;
+	const Step *const step = session_step(&coach->session);
+	const Move *const move = move_get(step->move);
+	const float alpha = list->alpha;
+	list->alpha *= ui_ease(coach->seen_share);
+	const float lying = ui_ease(coach->lying_share);
+	const MirrorView view = { .x = MIDDLE - 292.0f * lying, .y = 566.0f - 196.0f * lying, .scale = 164.0f - 14.0f * lying,
+		.centre = coach->seen_at };
+	draw_mirror(coach, list, &view, argb_mix(0xFF8593AE, coach->accent, 0.22f), 3.5f, TRIANGLES_MOST);
+	const char *const hint = stand_hint(seen->stand);
+	const bool counted = seen->counts || coach->reps > 0;
+	if (hint) {
+		(void)draw_text(list, FONT_SMALL, MIDDLE, 150.0f, DRAW_CENTRE, UI_WARN, hint);
+	} else if (counted && (step->kind == STEP_WORK || coach->reps > 0)) {
+		char text[16];
+		(void)put(text, sizeof text, "%u", (unsigned)coach->reps);
+		const float fresh = expf(-6.0f * (float)(coach->age - coach->rep_age));
+		draw_text_scaled(list, FONT_TITLE, MIDDLE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
+		(void)draw_text(list, FONT_SMALL, MIDDLE, 176.0f, DRAW_CENTRE, UI_SOFT, "counted");
+	} else if (move->reps == 0 && step->kind == STEP_WORK) {
+		(void)draw_text(list, FONT_SMALL, MIDDLE, 150.0f, DRAW_CENTRE, UI_SOFT, "You");
+	}
+	list->alpha = alpha;
+}
+
 static void draw_player(const Coach *coach, DrawList *list)
 {
 	const Session *const session = &coach->session;
@@ -337,7 +406,9 @@ static void draw_player(const Coach *coach, DrawList *list)
 		draw_breath(coach, list);
 	draw_figure(coach, list);
 	(void)draw_text(list, FONT_SMALL, UI_LEFT, 66.0f, DRAW_LEFT, UI_SOFT, workout_get(session->plan.workout)->name);
-	if (coach->landings > 0) {
+	if (coach->input.player) {
+		draw_beside(coach, list);
+	} else if (coach->landings > 0) {
 		const float fresh = expf(-4.0f * (float)(coach->age - coach->landing_age));
 		ui_kinect(list, UI_LEFT + 21.0f, 94.0f, 42.0f, argb_mix(UI_DIM, UI_GOOD, fresh));
 		(void)put(text, sizeof text, "%u %s felt", (unsigned)coach->landings, several(coach->landings, "landing", "landings"));
@@ -424,8 +495,10 @@ static void draw_done(const Coach *coach, DrawList *list)
 	char number[16];
 	put_clock(number, sizeof number, result->seconds);
 	ui_tile(list, 500.0f, 236.0f, 220.0f, coach->accent, number, "minutes moved");
-	(void)put(number, sizeof number, "%u", (unsigned)result->moves);
-	ui_tile(list, 748.0f, 236.0f, 220.0f, coach->accent, number, several(result->moves, "move", "moves"));
+	const uint32_t reps = coach->reps_before + coach->reps;
+	(void)put(number, sizeof number, "%u", (unsigned)(reps ? reps : result->moves));
+	ui_tile(list, 748.0f, 236.0f, 220.0f, coach->accent, number, reps ? several(reps, "repetition", "repetitions")
+		: several(result->moves, "move", "moves"));
 	const uint32_t streak = store_streak(&coach->store, coach->input.when.day);
 	(void)put(number, sizeof number, "%u", (unsigned)streak);
 	ui_tile(list, 996.0f, 236.0f, 220.0f, coach->accent, number, several(streak, "day so far", "days in a row"));
@@ -644,8 +717,9 @@ static void draw_settings(const Coach *coach, DrawList *list)
 	(void)draw_text(list, FONT_HEAD, x, 208.0f, DRAW_LEFT, UI_TEXT, "Good to know");
 	float y = draw_text_box(list, FONT_SMALL, x, 250.0f, 520.0f, DRAW_LEFT, UI_SOFT,
 		"Your workouts and pulses stay in a small file on this console, coach.txt. Nothing is sent anywhere.");
-	y = draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT,
-		"The coach can't see you yet: the Kinect's cameras are being worked on. It can feel you land, though, if your floor passes it on.");
+	y = draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, coach->input.player
+		? "The coach sees you through the Kinect and counts along. What it sees is looked at and forgotten: no picture is kept or sent."
+		: "The coach can't see you yet: the Kinect's cameras are being worked on. It can feel you land, though, if your floor passes it on.");
 	(void)draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, coach->input.link_on
 		? coach->input.link_used ? "The live link to your Mac is on, and in use." : "The live link to your Mac is on."
 		: "The live link is off.");
@@ -654,8 +728,87 @@ static void draw_settings(const Coach *coach, DrawList *list)
 	draw_kinect_chip(coach, list);
 }
 
+// Where the player stands before the sensor, seen from above: what it sees, and where in that it sees them best.
+static void draw_map(const Coach *coach, DrawList *list, float x, float y, float scale)
+{
+	enum { PIECES = 16 };
+	// Half of what the sensor sees across, radians; and metres.
+	static const float half = 0.497f;
+	static const float bands[][2] = { { 0.8f, 4.4f }, { 2.0f, 3.4f } };
+	const PlayerView *const seen = coach->input.player;
+	for (uint32_t band = 0; band < 2; band++) {
+		DrawCorner lines[2][PIECES + 1];
+		const uint32_t ink = band ? argb_fade(UI_GOOD, 0.30f) : argb_fade(UI_LINE, 0.85f);
+		for (uint32_t i = 0; i <= PIECES; i++) {
+			const float turn = half * (2.0f * (float)i / PIECES - 1.0f);
+			for (uint32_t end = 0; end < 2; end++) {
+				const float far = bands[band][end] * scale;
+				lines[end][i] = (DrawCorner){ x + sinf(turn) * far, y + cosf(turn) * far, ink };
+			}
+		}
+		draw_strip(list, lines[0], lines[1], PIECES + 1);
+	}
+	ui_kinect(list, x, y, 46.0f, UI_GOOD);
+	if (seen->stand == PLAYER_NOBODY)
+		return;
+	const bool well = seen->stand == PLAYER_WELL;
+	const float at_x = x + (seen->body.found ? coach->seen_at.x : 0.0f) * scale;
+	const float at_y = y + fminf(seen->away, 4.6f) * scale;
+	const uint32_t ink = well ? UI_GOOD : UI_WARN;
+	draw_glow(list, at_x, at_y, 34.0f, 1.0f, argb_fade(ink, 0.6f));
+	draw_disc(list, at_x, at_y, 10.0f, UI_TEXT);
+	draw_disc(list, at_x, at_y, 7.0f, ink);
+}
+
+// The Kinect's page once its pictures come: a mirror.
+static void draw_seen(const Coach *coach, DrawList *list)
+{
+	static const char *const stands[PLAYER_STANDS] = {
+		[PLAYER_NOBODY] = "Nobody there. Step in front of it, two to three metres away.",
+		[PLAYER_NEAR] = "Too close to see all of you. Take a step back.",
+		[PLAYER_FAR] = "A little far off. Come a step closer.",
+		[PLAYER_ASIDE] = "You're half out of its sight. Come to the middle.",
+		[PLAYER_HEAD_OUT] = "It can't see your head. Take a step back.",
+		[PLAYER_FEET_OUT] = "It can't see your feet. Take a step back.",
+		[PLAYER_WELL] = "It sees all of you. Do a few squats: it counts them.",
+	};
+	enum { TRIANGLES_MOST = 9000 };
+	const PlayerView *const seen = coach->input.player;
+	draw_heading(list, "What the Kinect sees", stands[seen->stand]);
+	const float middle = 370.0f;
+	draw_panel(list, UI_LEFT, 160.0f, 612.0f, 452.0f, 26.0f, argb_mix(UI_PANEL, coach->accent, 0.16f), argb_mix(UI_INK, UI_PANEL, 0.6f));
+	// They go to and fro as in a mirror, but not beyond its frame.
+	const float x = coach->seen_at.x;
+	const MirrorView view = { .x = middle, .y = 574.0f, .scale = 190.0f,
+		.centre = { x - fminf(fmaxf(x, -0.6f), 0.6f), 0.0f, coach->seen_at.z } };
+	draw_mirror(coach, list, &view, argb_mix(0xFF8593AE, coach->accent, 0.15f), 4.5f, TRIANGLES_MOST);
+
+	draw_panel(list, 700.0f, 160.0f, 264.0f, 290.0f, 22.0f, UI_PANEL, argb_light(UI_PANEL, 0.80f));
+	draw_map(coach, list, 832.0f, 196.0f, 50.0f);
+	draw_panel(list, 988.0f, 160.0f, 228.0f, 290.0f, 22.0f, UI_PANEL, argb_light(UI_PANEL, 0.80f));
+	const float fresh = expf(-6.0f * (float)(coach->age - coach->rep_age));
+	draw_glow(list, 1102.0f, 290.0f, 110.0f, 1.0f, argb_fade(UI_GOOD, 0.10f + 0.45f * fresh));
+	char text[64];
+	(void)put(text, sizeof text, "%u", (unsigned)coach->reps);
+	draw_text_scaled(list, FONT_HUGE, 1102.0f, 330.0f, 0.86f + 0.14f * fresh, argb_mix(UI_TEXT, UI_GOOD, fresh), text);
+	(void)draw_text(list, FONT_BODY, 1102.0f, 392.0f, DRAW_CENTRE, UI_SOFT, several(coach->reps, "squat", "squats"));
+
+	if (seen->stand != PLAYER_NOBODY) {
+		(void)put(text, sizeof text, "%.1f m away", (double)seen->away);
+		(void)draw_text(list, FONT_HEAD, 700.0f, 508.0f, DRAW_LEFT, UI_TEXT, text);
+	}
+	(void)draw_text_box(list, FONT_SMALL, 700.0f, 546.0f, 516.0f, DRAW_LEFT, UI_SOFT,
+		"It measures how far away everything is and finds you in that. No picture is kept or sent.");
+	static const UiHint hints[] = { { UI_X, "Count from zero" }, { UI_Y, "Look at the room again" }, { UI_B, "Back" } };
+	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
+}
+
 static void draw_kinect(const Coach *coach, DrawList *list)
 {
+	if (coach->input.player) {
+		draw_seen(coach, list);
+		return;
+	}
 	const CoachKinect *const kinect = &coach->input.kinect;
 	draw_heading(list, "Kinect check", "Jump a few times, about two steps in front of it.");
 	const float left = UI_LEFT;

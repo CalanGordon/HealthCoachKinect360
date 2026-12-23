@@ -417,6 +417,8 @@ void scene_see(const Scene *scene, const Skeleton *placed, uint16_t mm[PLACES], 
 	static DepthTable table;
 	depth_table_usual(&table);
 	shape_body(scene, placed, &shape);
+	if (scene->nobody)
+		shape.count = 0;
 	look_at_body(scene, &shape, 0.0f, &lens);
 	if (scene->troubles)
 		look_at_body(scene, &shape, LIGHT, &light);

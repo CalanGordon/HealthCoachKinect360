@@ -13,10 +13,12 @@
 #include "../src/coach.h"
 #include "../src/draw.h"
 #include "../src/figure.h"
+#include "../src/film.h"
 #include "../src/font.h"
 #include "../src/font_data.h"
 #include "../src/moves.h"
 #include "../src/pad.h"
+#include "../src/player.h"
 #include "../src/put.h"
 #include "picture.h"
 
@@ -105,9 +107,27 @@ static void between(void)
 
 static Coach coach;
 static CoachInput input;
+// Somebody drawn before the Kinect, who does what the coach shows, if `filmed`.
+static bool filmed;
+static Film film;
+static Player player;
+static PlayerView view;
+
+// The Kinect's next picture.
+static void see(const CoachOutput *output)
+{
+	static uint16_t mm[OUTLINE_PLACES];
+	Skeleton placed;
+	player_set(&player, &output->task);
+	film_show(&film, output->task.move, output->task.side);
+	film_next(&film, 1.0 / 30.0, mm, &placed);
+	player_take(&player, mm, scene_up(&film.scene), 1.0f / 30.0f, &view);
+	input.player = &view;
+}
 
 static void pass(double seconds)
 {
+	static uint32_t frame;
 	CoachOutput output;
 	for (double left = seconds; left > 0.0; left -= 1.0 / 60.0) {
 		input.passed = 1.0 / 60.0;
@@ -115,6 +135,8 @@ static void pass(double seconds)
 		coach_step(&coach, &input, &output);
 		input.pressed = 0;
 		input.repeated = 0;
+		if (filmed && frame++ % 2 == 0)
+			see(&output);
 	}
 }
 
@@ -246,6 +268,60 @@ static void screens(void)
 	shoot("screen-22-controller-off");
 }
 
+// Has them walk there in two seconds.
+static void step_to(float aside, float away)
+{
+	const float from_aside = film.scene.aside;
+	const float from_away = film.scene.away;
+	for (int i = 1; i <= 60; i++) {
+		film.scene.aside = from_aside + (aside - from_aside) * (float)i / 60.0f;
+		film.scene.away = from_away + (away - from_away) * (float)i / 60.0f;
+		pass(1.0 / 30.0);
+	}
+}
+
+// The same with the Kinect's cameras on.
+static void seen(void)
+{
+	input.pad_connected = true;
+	filmed = true;
+	film_start(&film);
+	player_start(&player);
+	order("screen", "home", 0.6);
+	order("screen", "kinect", 1.3);
+	shoot("seen-01-kinect");
+	pass(3.0);
+	shoot("seen-02-kinect-squat");
+	step_to(1.2f, 2.7f);
+	shoot("seen-03-kinect-aside");
+	step_to(0.05f, 2.7f);
+	order("screen", "settings", 0.6);
+	shoot("seen-04-settings");
+	order("start", "full-body", 0.5);
+	order("step", "5", 8.0);
+	shoot("seen-05-squats");
+	order("step", "3", 5.0);
+	shoot("seen-06-arms");
+	order("step", "7", 7.5);
+	shoot("seen-07-push-ups");
+	order("step", "8", 4.0);
+	shoot("seen-08-rest");
+	order("step", "1", 0.5);
+	step_to(0.05f, 1.4f);
+	pass(1.0);
+	shoot("seen-09-near");
+	step_to(0.05f, 2.7f);
+	order("start", "breathe", 0.5);
+	order("step", "1", 8.0);
+	shoot("seen-10-breathe");
+	order("start", "core", 0.5);
+	order("step", "3", 6.0);
+	shoot("seen-11-core");
+	order("start", "cardio", 0.5);
+	order("step", "3", 6.0);
+	shoot("seen-12-cardio");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -260,5 +336,6 @@ int main(int argc, char **argv)
 	gallery();
 	between();
 	screens();
+	seen();
 	return 0;
 }

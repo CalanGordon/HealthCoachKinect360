@@ -1,0 +1,162 @@
+// Tests the thread that watches the player, src/player_watch.c, on GitHub's machine and in real time, with the parts of the
+// console that it asks played here: the camera, whose pictures are of somebody drawn, and the accelerometer.
+
+#include <math.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "../src/camera.h"
+#include "../src/film.h"
+#include "../src/player_watch.h"
+#include "../src/sensor.h"
+#include "../src/threads.h"
+#include "xsdk/thread.h"
+
+static unsigned passed;
+static unsigned failed;
+
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static uint16_t taken[OUTLINE_PLACES];
+static uint32_t number;
+static int32_t gravity[3];
+
+int32_t xsdk_thread_sleep(uint32_t milliseconds)
+{
+	const struct timespec time = { .tv_sec = milliseconds / 1000, .tv_nsec = (long)(milliseconds % 1000) * 1000000 };
+	return nanosleep(&time, NULL);
+}
+
+NTSTATUS xsdk_thread_set_priority(HANDLE thread, int32_t priority, int32_t *previous)
+{
+	(void)thread;
+	(void)priority;
+	(void)previous;
+	return 0;
+}
+
+void threads_move(AppThread to, const char *name)
+{
+	(void)to;
+	(void)name;
+}
+
+void sensor_read(SensorState *state)
+{
+	pthread_mutex_lock(&lock);
+	*state = (SensorState){ .gravity = { gravity[0], gravity[1], gravity[2] } };
+	pthread_mutex_unlock(&lock);
+}
+
+uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after)
+{
+	pthread_mutex_lock(&lock);
+	const uint32_t last = number;
+	if (last != after)
+		memcpy(to, taken, sizeof taken);
+	pthread_mutex_unlock(&lock);
+	return last;
+}
+
+static void check(bool good, const char *what)
+{
+	passed += good;
+	failed += !good;
+	if (!good)
+		printf("FAIL: %s\n", what);
+}
+
+// A picture for the camera to give.
+static void take(Film *film)
+{
+	static uint16_t mm[OUTLINE_PLACES];
+	Skeleton placed;
+	film_next(film, 1.0 / 30.0, mm, &placed);
+	const Vec up = scene_up(&film->scene);
+	pthread_mutex_lock(&lock);
+	memcpy(taken, mm, sizeof mm);
+	number++;
+	// The sensor's own counts, its x left as it is unknown.
+	gravity[0] = 30;
+	gravity[1] = (int32_t)(800.0f * up.y);
+	gravity[2] = (int32_t)(800.0f * up.z);
+	pthread_mutex_unlock(&lock);
+}
+
+// Whatever the coach's thread looks at stands still while it does.
+static uint32_t sum_of(const PlayerView *view)
+{
+	const uint8_t *const bytes = (const uint8_t *)view;
+	uint32_t sum = 0;
+	for (size_t i = 0; i < sizeof *view; i++)
+		sum = sum * 31 + bytes[i];
+	return sum;
+}
+
+int main(void)
+{
+	char text[1024];
+	static Film film;
+	check(player_watch_see() == NULL, "nobody is seen before it starts");
+	check(!player_watch_command("drawn", "on"), "nor drawn");
+	player_watch_start();
+	(void)xsdk_thread_sleep(100);
+	check(player_watch_see() == NULL, "nobody is seen without a picture");
+	check(!player_watch_command("camera", "depth") && !player_watch_command("drawn", "maybe"), "it knows its own orders");
+
+	// Somebody drawn does squats, and is counted.
+	check(player_watch_command("drawn", "on"), "somebody is drawn");
+	PlayerTask task = { .move = MOVE_SQUAT, .side = LEFT, .turn = 1, .counting = true };
+	player_watch_set(&task);
+	const PlayerView *view = NULL;
+	uint32_t looks = 0;
+	uint32_t changed = 0;
+	uint32_t last = 0;
+	bool forward = true;
+	for (uint32_t i = 0; i < 95; i++) {
+		view = player_watch_see();
+		if (view) {
+			const uint32_t before = sum_of(view);
+			forward = forward && view->number >= last;
+			last = view->number;
+			(void)xsdk_thread_sleep(100);
+			looks++;
+			changed += sum_of(view) != before;
+		} else {
+			(void)xsdk_thread_sleep(100);
+		}
+	}
+	view = player_watch_see();
+	check(view && view->stand == PLAYER_WELL && view->body.found, "they are seen");
+	check(view && view->counts && view->turn == 1 && view->count >= 2 && view->count <= 3, "and counted");
+	check(looks > 80 && changed == 0 && forward && last > 100, "what the coach looks at stands still");
+	size_t length = player_watch_describe(text, sizeof text);
+	check(length < 500 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
+		"it says how it goes");
+	printf("%s\n", text);
+	player_watch_forget_room();
+	(void)player_watch_command("drawn", "off");
+	(void)xsdk_thread_sleep(1300);
+	check(player_watch_see() == NULL, "nobody is seen once the pictures end");
+	(void)player_watch_describe(text, sizeof text);
+	check(strstr(text, "\"from\":\"nothing\"") != NULL, "and it says so");
+
+	// The camera's pictures, with the way up from the accelerometer.
+	film_start(&film);
+	task.turn = 2;
+	player_watch_set(&task);
+	for (uint32_t i = 0; i < 75; i++) {
+		take(&film);
+		(void)xsdk_thread_sleep(28);
+	}
+	view = player_watch_see();
+	check(view && view->stand == PLAYER_WELL && view->body.found && view->turn == 2 && view->count == 0, "somebody before the camera is seen");
+	check(view && fabsf(view->away - film.scene.away) < 0.15f, "and where they are");
+	length = player_watch_describe(text, sizeof text);
+	check(length < 500 && strstr(text, "\"from\":\"camera\""), "it says that they are the camera's");
+	printf("%s\n", text);
+	player_watch_stop();
+	printf("%u passed, %u failed\n", passed, failed);
+	return failed != 0;
+}

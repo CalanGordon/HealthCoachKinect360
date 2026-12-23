@@ -438,6 +438,13 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 	return outline->seen;
 }
 
+Vec outline_place(const Outline *outline, uint32_t column, uint32_t row, float mm)
+{
+	Vec lens;
+	depth_place((float)column, (float)row, mm, &lens.x, &lens.y, &lens.z);
+	return vec(vec_dot(lens, outline->right), vec_dot(lens, outline->up) + outline->high, -vec_dot(lens, outline->away));
+}
+
 Vec outline_to_lens(const Outline *outline, Vec at)
 {
 	return vec_along(vec_along(vec_scale(outline->right, at.x), outline->up, at.y - outline->high), outline->away, -at.z);

@@ -37,7 +37,7 @@ static CameraState look(void)
 static bool small_is(uint32_t mm)
 {
 	static uint16_t small[SMALL];
-	if (!camera_depth(small))
+	if (!camera_depth(small, 0))
 		return false;
 	for (uint32_t i = 0; i < SMALL; i++) {
 		if (small[i] != mm)
@@ -991,7 +991,7 @@ static void no_such_call(void)
 	static DepthTable table;
 	EXPECT(!camera_look(CAMERA_LOOK_DEPTH, 100, &picture, &bytes, &table));
 	static uint16_t small[SMALL];
-	EXPECT(camera_depth(small) == 0);
+	EXPECT(camera_depth(small, 0) == 0);
 	camera_close();
 }
 

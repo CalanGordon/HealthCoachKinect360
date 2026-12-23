@@ -109,6 +109,94 @@ static void pass_moves(Coach *coach, double passed)
 	}
 }
 
+// What the Kinect sees ------------------------------------------------------------------------------------------------
+
+// Another go at a move, to be counted from nothing.
+static void begin_turn(Coach *coach)
+{
+	coach->reps_before += coach->reps;
+	coach->reps = 0;
+	coach->rep_age = -100.0;
+	coach->turn++;
+}
+
+static void forget_turns(Coach *coach)
+{
+	begin_turn(coach);
+	coach->reps_before = 0;
+	coach->turn_step = UINT32_MAX;
+	coach->turn_elapsed = 0.0;
+}
+
+static bool counting(const Coach *coach)
+{
+	return (coach->screen == SCREEN_PLAYER && session_step(&coach->session)->kind == STEP_WORK && !coach->menu_open) ||
+		coach->screen == SCREEN_KINECT;
+}
+
+// Notices a new go at a move however it came about: the workout went on, or its user or the link had it go back or on.
+static void watch_turns(Coach *coach)
+{
+	const Session *const session = &coach->session;
+	if (coach->screen != SCREEN_PLAYER)
+		return;
+	if (session_step(session)->kind == STEP_WORK && (session->step != coach->turn_step || session->elapsed < coach->turn_elapsed)) {
+		begin_turn(coach);
+		coach->turn_step = session->step;
+	}
+	coach->turn_elapsed = session->elapsed;
+}
+
+// Whether a move is as long on the screen as the coach is tall.
+static bool lies(MoveId move)
+{
+	return move_get(move)->mat && move != MOVE_BREATHE;
+}
+
+static void watch_player(Coach *coach, CoachOutput *output)
+{
+	const PlayerView *const view = coach->input.player;
+	const float passed = (float)coach->input.passed;
+	coach->seen_share = view ? fminf(coach->seen_share + passed / 0.4f, 1.0f) : fmaxf(coach->seen_share - passed / 0.4f, 0.0f);
+	const bool lying = coach->screen == SCREEN_PLAYER && lies(session_step(&coach->session)->move);
+	coach->lying_share = lying ? fminf(coach->lying_share + passed / 0.6f, 1.0f) : fmaxf(coach->lying_share - passed / 0.6f, 0.0f);
+	watch_turns(coach);
+	if (!view)
+		return;
+	if (view->body.found) {
+		const Vec at = view->body.joint[JOINT_HIPS];
+		// At once where nothing was drawn before.
+		const float share = coach->seen_share <= passed / 0.4f ? 1.0f : 1.0f - expf(-4.0f * passed);
+		coach->seen_at = vec_mix(coach->seen_at, vec(at.x, 0.0f, at.z), share);
+	}
+	if (!counting(coach) || view->turn != coach->turn || view->count <= coach->reps)
+		return;
+	coach->reps = view->count;
+	coach->rep_age = coach->age;
+	// Steps and punches are too many to be heard one by one.
+	if (coach->screen == SCREEN_KINECT || move_get(session_step(&coach->session)->move)->kind != KIND_CARDIO)
+		play(output, SOUND_TAP);
+}
+
+static void set_task(const Coach *coach, CoachOutput *output)
+{
+	output->task = (PlayerTask){ .move = MOVE_NONE, .side = LEFT, .turn = coach->turn, .counting = counting(coach) };
+	if (coach->screen == SCREEN_PLAYER) {
+		// During a rest that is the move to come, which the player gets ready for.
+		output->task.move = session_step(&coach->session)->move;
+		output->task.side = session_step(&coach->session)->side;
+	} else if (coach->screen == SCREEN_KINECT) {
+		output->task.move = COACH_TRIED;
+	}
+}
+
+static void open_kinect(Coach *coach)
+{
+	coach->thuds_from = coach->input.kinect.thuds;
+	forget_turns(coach);
+	go(coach, SCREEN_KINECT);
+}
+
 // The workout under way -----------------------------------------------------------------------------------------------
 
 static void begin(Coach *coach, uint32_t step, double worked)
@@ -118,6 +206,7 @@ static void begin(Coach *coach, uint32_t step, double worked)
 	coach->landings = 0;
 	coach->landing_age = -100.0;
 	coach->breathing_in = false;
+	forget_turns(coach);
 	go(coach, SCREEN_PLAYER);
 }
 
@@ -388,8 +477,7 @@ static void step_settings(Coach *coach, CoachOutput *output)
 	const int by = input->pressed & PAD_RIGHT ? 1 : input->pressed & PAD_LEFT ? -1 : 0;
 	const bool pick = (input->pressed & PAD_A) != 0;
 	if (coach->setting == SETTING_KINECT && (pick || by > 0)) {
-		coach->thuds_from = input->kinect.thuds;
-		go(coach, SCREEN_KINECT);
+		open_kinect(coach);
 		play(output, SOUND_PICK);
 		return;
 	}
@@ -414,12 +502,19 @@ static void step_settings(Coach *coach, CoachOutput *output)
 
 static void step_kinect(Coach *coach, CoachOutput *output)
 {
-	if (coach->input.kinect.thuds != coach->thuds_before) {
+	// Who is seen needn't be felt.
+	if (!coach->input.player && coach->input.kinect.thuds != coach->thuds_before) {
 		coach->landing_age = coach->age;
 		play(output, SOUND_THUD);
 	}
 	if (coach->input.pressed & PAD_X) {
 		coach->thuds_from = coach->input.kinect.thuds;
+		begin_turn(coach);
+		play(output, SOUND_PICK);
+	}
+	if (coach->input.player && coach->input.pressed & PAD_Y) {
+		output->look_again = true;
+		say(coach, "Looking at the room again");
 		play(output, SOUND_PICK);
 	}
 	if (coach->input.pressed & (PAD_B | PAD_BACK)) {
@@ -469,7 +564,10 @@ static void aim_stage(Coach *coach, bool now)
 		break;
 	case SCREEN_PLAYER: {
 		const Step *const step = session_step(&coach->session);
-		stage_aim(stage, 404.0f, 566.0f, 252.0f, colour, now);
+		// The coach makes room for the player beside them, or above them if both lie.
+		const bool seen = coach->input.player != NULL;
+		const bool lying = lies(step->move);
+		stage_aim(stage, !seen ? 404.0f : lying ? 330.0f : 266.0f, 566.0f, !seen ? 252.0f : lying ? 196.0f : 214.0f, colour, now);
 		stage_show(stage, step->move, step->side);
 		break;
 	}
@@ -534,6 +632,7 @@ void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output)
 		break;
 	}
 	coach->thuds_before = input->kinect.thuds;
+	watch_player(coach, output);
 	if (coach->screen == SCREEN_HOME && before == SCREEN_HOME && day_before != input->when.day)
 		advice_for(&coach->store, input->when, &coach->advice);
 	coach->choice_at = glide(coach->choice_at, (float)coach->choice, input->passed);
@@ -547,6 +646,7 @@ void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output)
 	if (!(coach->screen == SCREEN_PLAYER && coach->menu_open))
 		stage_pass(&coach->stage, input->passed);
 	choose_music(coach, output);
+	set_task(coach, output);
 	output->keep = output->keep && !coach->practice;
 }
 
@@ -575,6 +675,7 @@ void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const
 	coach->thuds_before = input->kinect.thuds;
 	coach->landing_age = -100.0;
 	coach->tap_age = -100.0;
+	coach->rep_age = -100.0;
 	coach->feel = FEEL_GOOD;
 	advice_for(&coach->store, input->when, &coach->advice);
 	coach->choice = place_of(coach->advice.workout);
@@ -588,7 +689,9 @@ void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const
 		coach->level = resume->level;
 		make_plan(coach);
 		go(coach, (Screen)resume->screen);
-		if (coach->screen == SCREEN_PLAYER) {
+		if (coach->screen == SCREEN_KINECT) {
+			open_kinect(coach);
+		} else if (coach->screen == SCREEN_PLAYER) {
 			// It waits for the user to be ready again.
 			begin(coach, resume->step, resume->worked);
 			open_menu(coach);
@@ -639,10 +742,10 @@ static bool obey(Coach *coach, const char *name, const char *value, CoachOutput 
 				continue;
 			if (i == SCREEN_HOME)
 				go_home(coach);
+			else if (i == SCREEN_KINECT)
+				open_kinect(coach);
 			else
 				go(coach, (Screen)i);
-			if (i == SCREEN_KINECT)
-				coach->thuds_from = coach->input.kinect.thuds;
 			return true;
 		}
 		return false;
@@ -718,10 +821,11 @@ size_t coach_state(const Coach *coach, char *text, size_t bytes)
 		static const char *const kinds[] = { [STEP_READY] = "ready", [STEP_WORK] = "work", [STEP_REST] = "rest" };
 		const Step *const step = session_step(session);
 		used = put_more(text, bytes, used, ",\"step\":%u,\"steps\":%u,\"kind\":\"%s\",\"move\":\"%s\",\"side\":\"%s\","
-			"\"left_s\":%.1f,\"all_left_s\":%.0f,\"worked_s\":%.0f,\"paused\":%s,\"landings\":%u",
+			"\"left_s\":%.1f,\"all_left_s\":%.0f,\"worked_s\":%.0f,\"paused\":%s,\"landings\":%u,\"reps\":%u,\"reps_before\":%u",
 			(unsigned)session->step, (unsigned)session->plan.count, kinds[step->kind], move_key(step->move),
 			step->side == LEFT ? "left" : "right", session_left(session), session_all_left(session), session->worked,
-			session->paused ? "true" : "false", (unsigned)coach->landings);
+			session->paused ? "true" : "false", (unsigned)coach->landings, (unsigned)coach->reps,
+			(unsigned)coach->reps_before);
 	}
 	return used;
 }

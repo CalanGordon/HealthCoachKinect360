@@ -417,6 +417,27 @@ void draw_shape(DrawList *list, const float (*points)[2], uint32_t count, uint32
 	add_convex(list, at, colours, count, middle, argb);
 }
 
+void draw_strip(DrawList *list, const DrawCorner *above, const DrawCorner *below, uint32_t count)
+{
+	for (uint32_t i = 0; i + 1 < count; i++) {
+		const DrawCorner *const a = &above[i];
+		const DrawCorner *const b = &above[i + 1];
+		const DrawCorner *const c = &below[i + 1];
+		const DrawCorner *const d = &below[i];
+		if ((a->argb | b->argb | c->argb | d->argb) >> 24 == 0)
+			continue;
+		const Point at[4] = { { a->x, a->y }, { b->x, b->y }, { c->x, c->y }, { d->x, d->y } };
+		// Cut from corner to corner where those two are the more alike, so that an edge that runs aslant has no teeth.
+		const int32_t one = (int32_t)(a->argb >> 24) - (int32_t)(c->argb >> 24);
+		const int32_t other = (int32_t)(b->argb >> 24) - (int32_t)(d->argb >> 24);
+		if ((one < 0 ? -one : one) <= (other < 0 ? -other : other)) {
+			add_quad(list, at[0], a->argb, at[1], b->argb, at[2], c->argb, at[3], d->argb);
+		} else {
+			add_quad(list, at[1], b->argb, at[2], c->argb, at[3], d->argb, at[0], a->argb);
+		}
+	}
+}
+
 static void add_letters(DrawList *list, FontFace face, float x, float y, float scale, uint32_t argb, const char *utf8,
 	const char *end)
 {

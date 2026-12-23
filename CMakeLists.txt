@@ -24,6 +24,7 @@ add_executable(app
 	src/draw_console.c
 	src/figure.c
 	src/files.c
+	src/film.c
 	src/follow.c
 	src/font.c
 	src/font_data.S
@@ -32,14 +33,18 @@ add_executable(app
 	src/link.c
 	src/link_proto.c
 	src/main.c
+	src/mirror.c
 	src/moves.c
 	src/outline.c
 	src/pad.c
 	src/pad_console.c
 	src/plan.c
+	src/player.c
+	src/player_watch.c
 	src/pulse.c
 	src/put.c
 	src/reps.c
+	src/scene.c
 	src/screens.c
 	src/sensor.c
 	src/session.c
@@ -61,8 +66,8 @@ target_include_directories(app PRIVATE third_party/xsdk)
 # Working out a frame's shapes is most of what a frame takes, and following the player's joints most of what a picture of the
 # Kinect's does: no infinities and no errno to look out for there, which leaves the CPU's own instructions for square roots
 # and for the greater of two.
-set_source_files_properties(src/draw.c src/figure.c src/follow.c src/font.c src/moves.c src/outline.c src/screens.c
-	src/stage.c src/synth.c src/ui.c
+set_source_files_properties(src/draw.c src/figure.c src/follow.c src/font.c src/mirror.c src/moves.c src/outline.c
+	src/scene.c src/screens.c src/stage.c src/synth.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
 # So is making the Kinect's pictures small, in whole numbers. None of this becomes vector code by itself: xSDK's compiler has
 # that switched off, as it would use instructions that this CPU lacks.

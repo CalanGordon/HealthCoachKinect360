@@ -1,4 +1,4 @@
-// Tests the tracker, src/outline.c and src/follow.c, on GitHub's machine, which has no sensor: tests/scene.c draws what
+// Tests the tracker, src/outline.c and src/follow.c, on GitHub's machine, which has no sensor: src/scene.c draws what
 // one would see of someone at each exercise, and knows where every joint really is.
 //   body_test <folder for the pictures> [<n>]
 // It leaves two pictures of each exercise there: body-<exercise>.png from the middle of it, and body-<exercise>-worst.png
@@ -24,9 +24,9 @@
 #include "../src/outline.h"
 #include "../src/put.h"
 #include "../src/reps.h"
+#include "../src/scene.h"
 #include "../src/vec.h"
 #include "picture.h"
-#include "scene.h"
 
 // What the tracker must reach: the share of the pictures in which a joint is within 10 cm of the true one, at exercises on
 // the feet and on the mat; the share in which the player is found; and how far off the floor may be, metres.

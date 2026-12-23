@@ -1148,11 +1148,11 @@ size_t camera_describe(char *text, size_t bytes)
 	return describe_stream(text, bytes, used, "colour", &now.colour);
 }
 
-uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS])
+uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after)
 {
 	pthread_mutex_lock(&lock);
 	const uint32_t number = small_number;
-	if (number)
+	if (number != after)
 		memcpy(to, small, sizeof small);
 	pthread_mutex_unlock(&lock);
 	return number;

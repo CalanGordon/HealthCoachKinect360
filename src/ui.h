@@ -16,6 +16,7 @@
 #define UI_LINE 0xFF33415Eu
 #define UI_REST 0xFF7DB2FFu
 #define UI_GOOD 0xFF4FD8A0u
+#define UI_WARN 0xFFFFC46Bu
 #define UI_BAD 0xFFFF7A6Bu
 
 // Televisions cut a little off each side: all that matters stays inside these.

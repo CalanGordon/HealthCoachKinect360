@@ -1,0 +1,29 @@
+// The player, watched on a thread of its own: it takes one small depth picture after another from the Kinect's camera
+// (src/camera.h), has src/player.c make of it what the coach is to know, and hands that over. Where the live link asks for
+// it the pictures are those of somebody drawn (src/film.h), which tries all of this out, on the console and at its own
+// speed, without a request to the camera.
+
+#ifndef APP_PLAYER_WATCH_H
+#define APP_PLAYER_WATCH_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "player.h"
+
+void player_watch_start(void);
+void player_watch_stop(void);
+
+// What to look for from the next picture on, and to learn the room and the floor again.
+void player_watch_set(const PlayerTask *task);
+void player_watch_forget_room(void);
+// What the last picture says, for the drawing thread alone: it stays as it is until the next call. NULL while none come.
+const PlayerView *player_watch_see(void);
+
+// For the live link: "drawn", on or off. False for anything else.
+bool player_watch_command(const char *name, const char *value);
+// The state as JSON's fields, without the braces; the length.
+size_t player_watch_describe(char *text, size_t bytes);
+
+#endif

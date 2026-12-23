@@ -1,0 +1,89 @@
+// Whoever stands before the Kinect, as the coach is told of them: made of one depth picture after another by src/outline.c,
+// which finds them, src/follow.c, which follows their joints, src/reps.c, which counts what they do, and src/mirror.c,
+// which makes them fit to be drawn. No xsdk call in it.
+
+#ifndef APP_PLAYER_H
+#define APP_PLAYER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "figure.h"
+#include "follow.h"
+#include "mirror.h"
+#include "moves.h"
+#include "outline.h"
+#include "reps.h"
+
+// The poses of an exercise's round that the player is tried in.
+enum { PLAYER_TRIES = 6 };
+
+// How well they stand before the sensor.
+typedef enum {
+	PLAYER_NOBODY,
+	// So near that they don't fit the picture; so far off that it says little of them.
+	PLAYER_NEAR,
+	PLAYER_FAR,
+	// Partly beyond the picture's left or right edge, its upper one or its lower one.
+	PLAYER_ASIDE,
+	PLAYER_HEAD_OUT,
+	PLAYER_FEET_OUT,
+	PLAYER_WELL,
+	PLAYER_STANDS,
+} PlayerStand;
+
+// What the coach has the player do. The counting begins anew with every new `turn`, and stands still while it isn't wanted.
+typedef struct {
+	MoveId move;
+	int side;
+	uint32_t turn;
+	bool counting;
+} PlayerTask;
+
+// What is told of one picture.
+typedef struct {
+	// Which picture it is, from 1.
+	uint32_t number;
+	PlayerStand stand;
+	// Metres from the sensor to their middle.
+	float away;
+	Body body;
+	// The turn that was counted; whether its exercise has repetitions; how many there were; how far along the way from the
+	// one end of it to the other they are, and how unlike the coach's poses, metres (src/reps.h).
+	uint32_t turn;
+	bool counts;
+	uint32_t count;
+	float at;
+	float reach;
+	float unlike;
+	Mirror mirror;
+} PlayerView;
+
+typedef struct {
+	Outline outline;
+	Follower follower;
+	Reps reps;
+	MirrorMaker maker;
+	PlayerTask task;
+	Skeleton tries[PLAYER_TRIES];
+	uint32_t try_count;
+	uint32_t number;
+	// How they seemed to stand in the last pictures, and in how many of those on end.
+	PlayerStand stand, seems;
+	uint32_t seemed;
+	// The way up by the accelerometer, smoothed, and as it was when the room was last learnt anew.
+	Vec up, learnt_up;
+} Player;
+
+void player_start(Player *player);
+// What to look for from the next picture on.
+void player_set(Player *player, const PlayerTask *task);
+// The next picture (src/depth.h), `passed` seconds after the last one, with the way up in the sensor's own directions as its
+// accelerometer has it.
+void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, float passed, PlayerView *view);
+// The room and the floor are to be learnt again, as something else has changed them than the player.
+void player_forget_room(Player *player);
+
+const char *player_stand_name(PlayerStand stand);
+
+#endif

@@ -80,6 +80,8 @@ void draw_arc(DrawList *list, float x, float y, float radius, float thickness, f
 void draw_line(DrawList *list, float x0, float y0, float x1, float y1, float width, uint32_t argb);
 // The shape a rubber band around the discs makes, `argb` in its middle, lit from the upper left by `relief`, 0 for flat.
 void draw_hull(DrawList *list, const DrawDisc *discs, uint32_t count, uint32_t argb, float relief);
+// What lies between two lines of as many corners each, every corner in its own colour. Where all are clear nothing is drawn.
+void draw_strip(DrawList *list, const DrawCorner *above, const DrawCorner *below, uint32_t count);
 // A convex shape by its corners, in order.
 void draw_shape(DrawList *list, const float (*points)[2], uint32_t count, uint32_t argb);
 
