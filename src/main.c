@@ -63,6 +63,9 @@ enum {
 	BAR_HEIGHT = 6,
 };
 
+// How long the camera may take to come to rest before the app ends all the same: a little longer than any of its requests.
+static const double CAMERA_REST_SECONDS = 15.0;
+
 static const char TITLE[] = "Health Coach";
 
 typedef struct {
@@ -98,12 +101,8 @@ static volatile uint32_t state_wanted;
 
 static bool link_command(const char *name, const char *value)
 {
-	if (strcmp(name, "camera") == 0) {
-		CameraStep step;
-		if (!camera_step_named(value, &step))
-			return false;
-		app_log("app: the camera up to %s, over the link", value);
-		camera_go(step);
+	if (camera_command(name, value)) {
+		app_log("app: %s %s, over the link", name, value);
 		return true;
 	}
 	if (!coach_knows(name))
@@ -348,6 +347,18 @@ static void check_sound(void)
 		(unsigned)sound.slowest_us);
 }
 
+// Whether the camera has come to rest, so that the app may end. That can take it seconds, so it is waited for while the
+// picture still moves: over one that stands still somebody may press the Guide's button, and a title that ends under the
+// Guide hangs the console (xsdk:docs/PITFALLS.md).
+static bool camera_rests(void)
+{
+	static double since;
+	camera_go(CAMERA_OFF);
+	if (since == 0.0)
+		since = clock_seconds();
+	return camera_off() || clock_seconds() - since > CAMERA_REST_SECONDS;
+}
+
 // Runs frames until the app is asked to end, by its user or over the link; returns what was asked.
 static LinkAsk run(void)
 {
@@ -365,16 +376,17 @@ static LinkAsk run(void)
 		pad_poll(guide_open, &pad);
 		if (asked == LINK_ASKS_NOTHING)
 			asked = link_asked();
-		// A title that ends under the Guide hangs the console (xsdk:docs/PITFALLS.md), so whatever was asked waits.
-		if (asked != LINK_ASKS_NOTHING && !guide_open) {
+		// Whatever was asked waits until the Guide has closed.
+		const bool trial = asked == LINK_ASKS_FAULT || asked == LINK_ASKS_STALL;
+		if (trial && !guide_open) {
 			if (asked == LINK_ASKS_FAULT)
 				guard_try_fault();
-			else if (asked == LINK_ASKS_STALL)
-				guard_try_stall();
 			else
-				return asked;
+				guard_try_stall();
 			asked = LINK_ASKS_NOTHING;
 		}
+		if (!trial && asked != LINK_ASKS_NOTHING && camera_rests() && !guide_open)
+			return asked;
 		guard_mark(GUARD_THINK);
 		read_input(&pad, guide_open, passed_us / 1e6);
 		if (pad.pressed && !pad.from_link)
@@ -383,9 +395,9 @@ static LinkAsk run(void)
 		coach_step(&coach, &input, &output);
 		take_commands(&output);
 		act_on(&output);
-		if (output.leave && !guide_open) {
+		if (output.leave && asked == LINK_ASKS_NOTHING) {
 			app_log("app: left by %s", pad.from_link ? "the link" : "its user");
-			return LINK_ASKS_EXIT;
+			asked = LINK_ASKS_EXIT;
 		}
 		const uint32_t thought_us = clock_us();
 		if (frame < OPENING_FRAMES)
@@ -402,7 +414,9 @@ static LinkAsk run(void)
 		if (!NT_SUCCESS(status)) {
 			app_log("app: xsdk_present_begin failed: 0x%08X", (unsigned)status);
 			guard_restart("no front buffer came off the screen: the GPU has hung");
-			return LINK_ASKS_EXIT;
+			// Back from there only if the Guide is open: the guard starts the app again once it has closed.
+			for (;;)
+				(void)xsdk_thread_sleep(1000);
 		}
 		guard_mark(GUARD_DRAW);
 		const uint32_t began_us = clock_us();

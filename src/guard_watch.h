@@ -48,7 +48,7 @@ void guard_frame(bool guide_open);
 // What the next run should be told if this one stops.
 void guard_resume(const void *bytes, uint32_t size_bytes);
 // Starts the app again at once, whatever the drawing thread is doing. Returns only if the Guide is open, under which a
-// title mustn't end.
+// title mustn't end: then the app is started again once it has closed.
 void guard_restart(const char *reason);
 // The app begins to end: for another run of `image`, told why as `kind`, or, with CARRY_NONE, for good. Until
 // guard_finish the watch still looks on: an end that stands is cut short, and the next image launched all the same.

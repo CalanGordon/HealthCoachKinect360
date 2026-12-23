@@ -1,0 +1,861 @@
+// Tests src/camera.c on GitHub's machine, against a stand-in for the console's kernel and its driver for the Kinect
+// (tests/driver.h): how the camera's code goes about it when all is well, and when the sensor, the driver or the user
+// does anything else. Each story runs in a process of its own, as the app begins the camera once.
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "../src/app_log.h"
+#include "../src/camera.h"
+#include "../src/pscam.h"
+#include "driver.h"
+
+enum { COLOUR, DEPTH, SMALL = DEPTH_ROWS * DEPTH_COLUMNS };
+
+static bool failed;
+
+static void expect(bool holds, const char *what, int line)
+{
+	if (holds)
+		return;
+	printf("line %d, at %u ms, not so: %s\n", line, (unsigned)driver_ms(), what);
+	failed = true;
+}
+#define EXPECT(condition) expect(condition, #condition, __LINE__)
+
+static CameraState look(void)
+{
+	CameraState state;
+	camera_read(&state);
+	return state;
+}
+
+// Whether the last small picture is the one distance everywhere.
+static bool small_is(uint32_t mm)
+{
+	static uint16_t small[SMALL];
+	if (!camera_depth(small))
+		return false;
+	for (uint32_t i = 0; i < SMALL; i++) {
+		if (small[i] != mm)
+			return false;
+	}
+	return true;
+}
+
+// How long it took to come to rest once it was told to, ms, or `most`.
+static uint32_t time_to_rest(uint32_t most)
+{
+	const uint32_t begin = driver_ms();
+	camera_go(CAMERA_OFF);
+	while (!camera_off() && driver_ms() - begin < most)
+		driver_wait(10);
+	return driver_ms() - begin;
+}
+
+static uint32_t time_to_close(void)
+{
+	const uint32_t begin = driver_ms();
+	camera_close();
+	return driver_ms() - begin;
+}
+
+// Whether a picture the link asked for is one whole picture: the one number everywhere.
+static bool is_whole(CameraLook what)
+{
+	const uint8_t *picture = NULL;
+	uint32_t bytes = 0;
+	static DepthTable table;
+	if (!camera_look(what, 1500, &picture, &bytes, &table))
+		return false;
+	bool same = bytes == (what == CAMERA_LOOK_DEPTH ? DEPTH_BYTES : (uint32_t)PSCAM_BAYER_BYTES);
+	if (what == CAMERA_LOOK_COLOUR) {
+		for (uint32_t i = 0; same && i < bytes; i++)
+			same = picture[i] == picture[0];
+	}
+	uint16_t first[DEPTH_WIDTH];
+	uint16_t row[DEPTH_WIDTH];
+	depth_row(picture, DEPTH_BYTES, 0, first);
+	for (uint32_t y = 0; same && what == CAMERA_LOOK_DEPTH && y < DEPTH_HEIGHT; y++) {
+		depth_row(picture, bytes, y, row);
+		for (uint32_t x = 0; same && x < DEPTH_WIDTH; x++)
+			same = row[x] == first[0];
+	}
+	same = same && table.mm[800] == driver_mm(800);
+	camera_look_done();
+	return same;
+}
+
+// When all is well ---------------------------------------------------------------------------------------------------
+
+static void all_is_well(void)
+{
+	camera_open();
+	driver_wait(1000);
+	// Nothing at all is asked by itself.
+	EXPECT(seen.ordered == 0 && seen.asked[PSCAM_STATE] == 0);
+	EXPECT(look().known && camera_off());
+
+	camera_go(CAMERA_COLOUR);
+	EXPECT(!camera_off());
+	driver_wait(3000);
+	static const uint16_t ORDER[] = { DRIVER_XAM, PSCAM_START, PSCAM_DEPTH_TABLE, PSCAM_PACKED, PSCAM_READ, PSCAM_READ,
+		PSCAM_READ, PSCAM_READ, PSCAM_READ, PSCAM_READ, PSCAM_READ, PSCAM_READ };
+	EXPECT(memcmp(seen.order, ORDER, sizeof ORDER) == 0);
+	CameraState now = look();
+	EXPECT(now.step == CAMERA_COLOUR && now.goal == CAMERA_COLOUR && now.state == PSCAM_STREAMING && now.told);
+	EXPECT(now.own_table && !now.stuck && now.out == 8);
+	EXPECT(now.depth.pictures > 60 && now.depth.pictures == seen.given[DEPTH] && now.colour.pictures == seen.given[COLOUR]);
+	EXPECT(now.depth.lost == 0 && now.depth.skipped == 0 && now.depth.failed == 0 && seen.missed[DEPTH] == 0);
+	EXPECT(now.colour.lost == 0 && now.colour.skipped == 0 && now.colour.failed == 0 && seen.missed[COLOUR] == 0);
+	EXPECT(now.depth.gap_us > 33000 && now.depth.gap_us < 33700 && now.colour.gap_us > 33000 && now.colour.gap_us < 33700);
+	EXPECT(now.depth.bytes == PSCAM_DEPTH_PACKED_BYTES && now.colour.bytes == PSCAM_BAYER_BYTES && now.said == SMALL);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+
+	EXPECT(is_whole(CAMERA_LOOK_DEPTH) && is_whole(CAMERA_LOOK_COLOUR) && is_whole(CAMERA_LOOK_DEPTH));
+	char text[1024];
+	const size_t length = camera_describe(text, sizeof text);
+	EXPECT(length == strlen(text) && length < sizeof text - 1);
+	EXPECT(strstr(text, "\"step\":\"colour\"") && strstr(text, "\"fps\":30.0"));
+
+	// Off, with every request back before the stop; and all of it once more, without colour.
+	EXPECT(time_to_rest(5000) < 700);
+	EXPECT(seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0 && driver_state() == PSCAM_READY && !seen.told);
+	now = look();
+	EXPECT(now.out == 0 && now.depth.gap_us == 0 && !now.told && now.state == PSCAM_READY);
+	const uint32_t asked = seen.ordered;
+	driver_wait(60000);
+	EXPECT(seen.ordered == asked && camera_off());
+
+	const uint32_t colours = seen.reads[COLOUR];
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	now = look();
+	EXPECT(now.step == CAMERA_DEPTH && now.depth.pictures > 60 && now.depth.lost == 0 && now.colour.gap_us == 0);
+	EXPECT(seen.reads[COLOUR] == colours && seen.asked[PSCAM_START] == 2 && seen.told);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+
+	// The app ends without a word.
+	EXPECT(time_to_close() < 1000);
+	EXPECT(seen.asked[PSCAM_STOP] == 2 && seen.out_at_stop == 0 && driver_out() == 0 && driver_state() == PSCAM_READY);
+	EXPECT(!seen.told && camera_off());
+}
+
+static void step_by_step(void)
+{
+	camera_open();
+	camera_go(CAMERA_STATE);
+	driver_wait(5000);
+	EXPECT(look().step == CAMERA_STATE && look().state == PSCAM_READY && seen.asked[PSCAM_STATE] == 1 && seen.ordered == 0);
+	camera_go(CAMERA_TITLE);
+	driver_wait(1000);
+	EXPECT(look().step == CAMERA_TITLE && seen.told && seen.ordered == 1);
+	camera_go(CAMERA_START);
+	driver_wait(5000);
+	EXPECT(look().step == CAMERA_START && look().state == PSCAM_STREAMING && seen.ordered == 2);
+	EXPECT(driver_state() == PSCAM_STREAMING);
+	camera_go(CAMERA_TABLE);
+	driver_wait(1000);
+	EXPECT(look().step == CAMERA_TABLE && seen.asked[PSCAM_DEPTH_TABLE] == 1 && seen.ordered == 3 && look().own_table);
+	camera_go(CAMERA_PACKED);
+	driver_wait(1000);
+	EXPECT(look().step == CAMERA_PACKED && seen.asked[PSCAM_PACKED] == 1 && seen.ordered == 4);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(1000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 20 && seen.reads[COLOUR] == 0);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(1000);
+	EXPECT(look().step == CAMERA_COLOUR && look().colour.pictures > 20 && seen.asked[PSCAM_START] == 1);
+
+	// The questions beside the way are asked once each, and the pictures don't mind.
+	static const uint8_t CODES[CAMERA_ASKS] = { [CAMERA_ASK_VERSION] = PSCAM_VERSION,
+		[CAMERA_ASK_REGISTRATION] = PSCAM_REGISTRATION,
+		[CAMERA_ASK_TIMING] = PSCAM_TIMING,
+		[CAMERA_ASK_COUNTS] = PSCAM_COUNTS,
+		[CAMERA_ASK_EVENT] = PSCAM_EVENT };
+	for (uint32_t i = CAMERA_ASK_TITLE; i < CAMERA_ASKS; i++) {
+		camera_ask((CameraAsk)i);
+		driver_wait(500);
+		EXPECT(!CODES[i] || seen.asked[CODES[i]] == 1);
+	}
+	EXPECT(seen.told_times == 1 && look().depth.lost == 0 && look().colour.lost == 0 && look().depth.gap_us != 0);
+
+	// Back to a step before the pictures ends them.
+	camera_go(CAMERA_STATE);
+	driver_wait(2000);
+	EXPECT(look().step == CAMERA_STATE && driver_state() == PSCAM_READY);
+	EXPECT(seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
+	EXPECT(time_to_rest(1000) < 200 && !seen.told);
+}
+
+static void asked_with_the_camera_off(void)
+{
+	camera_open();
+	// How the cameras lie is asked only of a sensor that has said it is new enough.
+	camera_ask(CAMERA_ASK_REGISTRATION);
+	driver_wait(500);
+	EXPECT(seen.ordered == 0);
+	camera_ask(CAMERA_ASK_VERSION);
+	driver_wait(500);
+	camera_ask(CAMERA_ASK_REGISTRATION);
+	driver_wait(500);
+	EXPECT(seen.asked[PSCAM_VERSION] == 1 && seen.asked[PSCAM_REGISTRATION] == 1 && seen.ordered == 2);
+	// Told so, xam is told the end of it too, though the camera was never on.
+	camera_ask(CAMERA_ASK_TITLE);
+	driver_wait(500);
+	EXPECT(seen.told && look().told && camera_off());
+	camera_go(CAMERA_OFF);
+	driver_wait(500);
+	EXPECT(!seen.told && !look().told && seen.told_times == 1);
+}
+
+static void by_name(void)
+{
+	camera_open();
+	EXPECT(!camera_command("camera", "") && !camera_command("camera", "title!") && !camera_command("camera", "version"));
+	EXPECT(!camera_command("camera-ask", "") && !camera_command("camera-ask", "depth") && !camera_command("camera-keep", "1"));
+	EXPECT(!camera_command("start", "depth") && !camera_command("", "off"));
+	driver_wait(1000);
+	EXPECT(seen.asked[PSCAM_STATE] == 0 && seen.ordered == 0);
+	EXPECT(camera_command("camera-keep", "on") && camera_command("camera", "depth"));
+	driver_wait(3000);
+	EXPECT(look().step == CAMERA_DEPTH && look().keep && look().depth.pictures > 20);
+	EXPECT(camera_command("camera-ask", "counts") && camera_command("camera-keep", "off"));
+	driver_wait(1000);
+	EXPECT(!look().keep && seen.asked[PSCAM_COUNTS] == 1);
+	EXPECT(camera_command("camera", "off"));
+	driver_wait(1000);
+	EXPECT(camera_off());
+}
+
+// When something is refused ------------------------------------------------------------------------------------------
+
+static void table_refused(void)
+{
+	habits.refuses[PSCAM_DEPTH_TABLE] = 0xC000000D;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	static DepthTable usual;
+	depth_table_usual(&usual);
+	EXPECT(look().step == CAMERA_DEPTH && !look().own_table && look().depth.pictures > 20);
+	EXPECT(small_is(usual.mm[seen.last_raw]) && usual.mm[seen.last_raw] != driver_mm(seen.last_raw));
+}
+
+static void table_empty(void)
+{
+	habits.empty_table = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	static DepthTable usual;
+	depth_table_usual(&usual);
+	EXPECT(!look().own_table && look().depth.pictures > 20 && small_is(usual.mm[seen.last_raw]));
+}
+
+static void packed_refused(void)
+{
+	habits.refuses[PSCAM_PACKED] = 0xC0000010;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.bytes == PSCAM_DEPTH_ROOM && look().depth.pictures > 20);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+}
+
+static void xam_refuses(void)
+{
+	habits.xam_answers = 0x80004005;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(!look().told && look().depth.pictures > 20 && seen.told_times == 1);
+	EXPECT(time_to_rest(2000) < 700);
+}
+
+// A start that doesn't work, at once or in the end, isn't made again by itself.
+static void start_goes_wrong(void)
+{
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(100000);
+	EXPECT(seen.asked[PSCAM_START] == 1 && seen.asked[PSCAM_STOP] == 0 && seen.asked[PSCAM_READ] == 0);
+	CameraState now = look();
+	EXPECT(camera_off() && !now.stuck && now.goal == CAMERA_OFF && !seen.told && now.result != 0);
+	// Told to, it is.
+	camera_go(CAMERA_COLOUR);
+	driver_wait(5000);
+	EXPECT(seen.asked[PSCAM_START] == 2 && camera_off());
+	EXPECT(time_to_close() < 500);
+}
+
+static void start_refused(void)
+{
+	habits.refuses[PSCAM_START] = 0xC000009C;
+	start_goes_wrong();
+}
+
+static void start_fails(void)
+{
+	habits.fails[PSCAM_START] = 0xC000009C;
+	start_goes_wrong();
+}
+
+static void start_refused_and_kept_at(void)
+{
+	habits.refuses[PSCAM_START] = 0xC00000A3;
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(100000);
+	// After 2 s, 4 s, 8 s and so on.
+	EXPECT(seen.asked[PSCAM_START] == 6 && look().goal == CAMERA_DEPTH && !camera_off() && seen.told_times == 1);
+	habits.refuses[PSCAM_START] = 0;
+	driver_wait(64000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 100 && seen.told_times == 1);
+	EXPECT(time_to_rest(5000) < 700);
+}
+
+static void start_never_ends(void)
+{
+	habits.never[PSCAM_START] = true;
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(30000);
+	EXPECT(look().stuck && seen.asked[PSCAM_START] == 1 && look().step == CAMERA_OFF);
+	const uint32_t asked = seen.asked[PSCAM_STATE] + seen.ordered;
+	EXPECT(time_to_rest(5000) < 200 && !seen.told);
+	// No more requests, whatever is asked for: just the end of it, to xam.
+	camera_go(CAMERA_COLOUR);
+	camera_ask(CAMERA_ASK_COUNTS);
+	driver_wait(30000);
+	EXPECT(seen.asked[PSCAM_STATE] + seen.ordered == asked + 1);
+	EXPECT(time_to_close() < 500);
+}
+
+static void stop_never_ends(void)
+{
+	habits.never[PSCAM_STOP] = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(time_to_rest(10000) < 3000);
+	EXPECT(look().stuck && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(5000);
+	EXPECT(seen.asked[PSCAM_START] == 1);
+	EXPECT(time_to_close() < 500 && seen.asked[PSCAM_STOP] == 1);
+}
+
+static void stop_refused(void)
+{
+	habits.refuses[PSCAM_STOP] = 0xC0000001;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(time_to_rest(10000) < 1000 && !look().stuck && look().out == 0);
+	// It sends still, and that is taken as it is.
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(seen.asked[PSCAM_START] == 1 && look().step == CAMERA_DEPTH && look().depth.gap_us != 0);
+}
+
+// Requests for pictures ----------------------------------------------------------------------------------------------
+
+static void reads_refused(void)
+{
+	habits.refuses[PSCAM_READ] = 0xC000000D;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(20000);
+	EXPECT(seen.asked[PSCAM_READ] == 1 && seen.asked[PSCAM_START] == 1 && seen.asked[PSCAM_STOP] == 1);
+	EXPECT(camera_off() && look().result == 0 && look().depth.failed == 1 && driver_state() == PSCAM_READY);
+}
+
+// The third is; the first two come back before the stop.
+static void third_read_refused(void)
+{
+	habits.refuses[PSCAM_READ] = 0xC000009A;
+	habits.after[PSCAM_READ] = 2;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(seen.asked[PSCAM_READ] == 3 && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0 && camera_off());
+	EXPECT(look().out == 0 && driver_out() == 0);
+}
+
+static void later_read_refused(void)
+{
+	habits.refuses[PSCAM_READ] = 0xC000009A;
+	habits.after[PSCAM_READ] = 40;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(20000);
+	EXPECT(seen.asked[PSCAM_READ] == 41 && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0 && camera_off());
+	EXPECT(look().depth.failed + look().colour.failed == 1 && driver_out() == 0);
+}
+
+static void reads_fail(void)
+{
+	habits.fails[PSCAM_READ] = 0xC000009C;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(camera_off() && look().depth.failed == 8 && look().depth.pictures == 0 && seen.asked[PSCAM_STOP] == 1);
+	EXPECT(seen.asked[PSCAM_START] == 1 && driver_out() == 0);
+}
+
+static void no_memory(void)
+{
+	habits.rooms = 2;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(20000);
+	EXPECT(camera_off() && seen.asked[PSCAM_READ] == 2 && seen.asked[PSCAM_STOP] == 1 && seen.out_at_stop == 0);
+}
+
+// No picture comes, and the requests stay out: with the driver over the stop, or ended by it.
+static void stop_with_requests_out(void)
+{
+	habits.silent = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(look().step == CAMERA_DEPTH && look().out == 4 && look().depth.pictures == 0);
+	const uint32_t took = time_to_rest(15000);
+	EXPECT(took > 6000 && took < 9500 && seen.out_at_stop == 4 && seen.asked[PSCAM_STOP] == 1 && !look().stuck);
+	EXPECT(look().out == driver_out());
+	habits.silent = false;
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(look().depth.pictures > 20 && look().out == 4 && driver_out() == 4 && seen.asked[PSCAM_START] == 2);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+	EXPECT(time_to_rest(5000) < 700 && seen.out_at_stop == 0 && driver_out() == 0);
+}
+
+static void stop_keeps_requests(void)
+{
+	habits.keeps = true;
+	stop_with_requests_out();
+}
+
+static void stop_ends_requests(void)
+{
+	stop_with_requests_out();
+}
+
+// Off while the driver has them, and the app ends.
+static void ends_with_requests_out(void)
+{
+	habits.silent = true;
+	habits.keeps = true;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	EXPECT(time_to_close() < 12000 && seen.asked[PSCAM_STOP] == 1);
+}
+
+// How pictures come --------------------------------------------------------------------------------------------------
+
+static void one_number(void)
+{
+	habits.one_number = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(look().depth.pictures == seen.given[DEPTH] && look().depth.lost == 0 && small_is(driver_mm(seen.last_raw)));
+	habits.late_ms = 90;
+	driver_wait(2000);
+	EXPECT(look().depth.skipped > 20 && look().depth.lost == 0);
+}
+
+static void numbers_go_round(void)
+{
+	habits.first_number = UINT32_MAX - 20;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	EXPECT(look().depth.pictures == seen.given[DEPTH] && look().depth.lost == 0 && look().colour.lost == 0);
+	EXPECT(look().depth.pictures > 40 && small_is(driver_mm(seen.last_raw)));
+}
+
+// The thread gets to run too seldom: the newest of what has come is what counts.
+static void thread_is_late(void)
+{
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(2000);
+	habits.late_ms = 90;
+	driver_wait(6000);
+	CameraState now = look();
+	EXPECT(now.depth.pictures > 200 && now.depth.skipped > 50 && now.depth.lost == 0 && seen.missed[DEPTH] == 0);
+	EXPECT(now.depth.gap_us > 28000 && now.depth.gap_us < 40000);
+	habits.late_ms = 250;
+	driver_wait(6000);
+	now = look();
+	EXPECT(now.depth.lost > 20 && now.depth.lost <= seen.missed[DEPTH] && now.depth.lost + 8 >= seen.missed[DEPTH]);
+	habits.late_ms = 0;
+	driver_wait(1000);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+	EXPECT(is_whole(CAMERA_LOOK_DEPTH));
+}
+
+// The sensor comes and goes ------------------------------------------------------------------------------------------
+
+static void absent_at_first(void)
+{
+	driver_sensor(PSCAM_ABSENT, 0);
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(60000);
+	EXPECT(seen.asked[PSCAM_STATE] >= 28 && seen.asked[PSCAM_STATE] <= 32 && seen.ordered == 0);
+	EXPECT(look().goal == CAMERA_DEPTH && look().state == PSCAM_ABSENT);
+	driver_sensor(8, 0);
+	driver_wait(14000);
+	EXPECT(seen.ordered == 0);
+	driver_sensor(PSCAM_READY, 0);
+	driver_wait(10000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 60 && look().depth.lost == 0);
+	EXPECT(seen.asked[PSCAM_START] == 1);
+}
+
+static void called_off_while_it_waits(void)
+{
+	driver_sensor(1, 0);
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(!camera_off() && time_to_rest(5000) < 300 && seen.ordered == 0);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(time_to_close() < 300);
+}
+
+static void unplugged(void)
+{
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	driver_sensor(PSCAM_ABSENT, 0);
+	driver_wait(10000);
+	EXPECT(camera_off() && seen.asked[PSCAM_STOP] == 0 && !look().stuck && look().state == PSCAM_ABSENT && !seen.told);
+	driver_sensor(PSCAM_READY, 0);
+	driver_wait(20000);
+	EXPECT(camera_off() && seen.asked[PSCAM_START] == 1);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	EXPECT(look().depth.pictures > 20 && look().colour.pictures > 20 && look().depth.lost == 0);
+}
+
+// Pulled out and put back while the app keeps at it: the pictures come again by themselves.
+static void plugged_in_again(void)
+{
+	camera_open();
+	camera_keep(true);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	driver_sensor(PSCAM_ABSENT, 0);
+	driver_wait(20000);
+	EXPECT(!camera_off() && seen.asked[PSCAM_START] == 1 && look().state == PSCAM_ABSENT);
+	driver_sensor(1, 0);
+	driver_wait(3000);
+	driver_sensor(PSCAM_READY, 0);
+	driver_wait(4000);
+	// Colour comes first: the sensor gives no depth in its first 5 s.
+	EXPECT(look().step == CAMERA_COLOUR && look().colour.pictures > 20 && look().depth.pictures == 0);
+	driver_wait(5000);
+	EXPECT(look().depth.pictures > 60 && look().depth.lost == 0 && seen.asked[PSCAM_START] == 2 && seen.told_times == 1);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+	EXPECT(time_to_rest(5000) < 700 && seen.out_at_stop == 0);
+}
+
+static void plugged_in_again_with_requests_kept(void)
+{
+	habits.keeps = true;
+	plugged_in_again();
+}
+
+// It stops sending without a word, its state no longer what it was.
+static void falls_asleep(void)
+{
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	driver_sensor(PSCAM_READY, 60000);
+	driver_wait(10000);
+	EXPECT(camera_off() && seen.asked[PSCAM_STOP] == 0 && seen.asked[PSCAM_START] == 1 && !look().stuck);
+}
+
+static void goes_silent(void)
+{
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	const uint32_t pictures = look().depth.pictures;
+	habits.silent = true;
+	driver_wait(30000);
+	// Left as it is, to be looked into.
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures == pictures && look().depth.gap_us == 0 && look().out == 4);
+	EXPECT(seen.asked[PSCAM_START] == 1 && !is_whole(CAMERA_LOOK_DEPTH));
+	habits.silent = false;
+	driver_wait(2000);
+	EXPECT(look().depth.pictures > pictures + 40 && is_whole(CAMERA_LOOK_DEPTH));
+	// Or begun again.
+	camera_keep(true);
+	habits.silent = true;
+	driver_wait(13500);
+	EXPECT(seen.asked[PSCAM_STOP] == 1);
+	habits.silent = false;
+	driver_wait(8000);
+	EXPECT(seen.asked[PSCAM_START] == 2 && look().step == CAMERA_DEPTH && look().depth.gap_us != 0);
+}
+
+static void sends_already(void)
+{
+	driver_sensor(PSCAM_STREAMING, 0);
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(seen.asked[PSCAM_START] == 0 && look().depth.pictures > 60);
+	EXPECT(time_to_rest(5000) < 700 && seen.asked[PSCAM_STOP] == 1);
+}
+
+// The end ------------------------------------------------------------------------------------------------------------
+
+static void ends_during_the_start(void)
+{
+	habits.start_ms = 5000;
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(1000);
+	EXPECT(driver_state() == PSCAM_READY && seen.asked[PSCAM_START] == 1);
+	const uint32_t took = time_to_close();
+	EXPECT(took > 3500 && took < 6000 && seen.asked[PSCAM_STOP] == 1 && driver_state() == PSCAM_READY && !seen.told);
+	EXPECT(seen.asked[PSCAM_READ] == 0);
+}
+
+// A request that never returns: the app ends without its thread.
+static void never_returns(void)
+{
+	habits.hangs[PSCAM_DEPTH_TABLE] = true;
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(!camera_off() && time_to_rest(15000) == 15000);
+	const uint32_t took = time_to_close();
+	EXPECT(took >= 13900 && took < 14500);
+}
+
+static void no_such_call(void)
+{
+	habits.no_call = true;
+	camera_open();
+	EXPECT(camera_off() && !look().known);
+	camera_go(CAMERA_DEPTH);
+	camera_ask(CAMERA_ASK_VERSION);
+	driver_wait(3000);
+	EXPECT(camera_off() && seen.ordered == 0 && seen.asked[PSCAM_STATE] == 0);
+	const uint8_t *picture;
+	uint32_t bytes;
+	static DepthTable table;
+	EXPECT(!camera_look(CAMERA_LOOK_DEPTH, 100, &picture, &bytes, &table));
+	static uint16_t small[SMALL];
+	EXPECT(camera_depth(small) == 0);
+	camera_close();
+}
+
+// Anything at all in any order -----------------------------------------------------------------------------------------
+
+static uint32_t chance(uint32_t *seed, uint32_t of)
+{
+	*seed = *seed * 1664525 + 1013904223;
+	return (*seed >> 8) % of;
+}
+
+static void anything(uint32_t seed)
+{
+	habits.keeps = chance(&seed, 2);
+	habits.start_ms = 50 + chance(&seed, 3000);
+	habits.no_depth_ms = chance(&seed, 2) ? 5000 : 0;
+	camera_open();
+	while (driver_ms() < 40000) {
+		switch (chance(&seed, 10)) {
+		case 0:
+			camera_go(CAMERA_OFF);
+			break;
+		case 1:
+			camera_go((CameraStep)chance(&seed, CAMERA_STEPS));
+			break;
+		case 2:
+			camera_go(CAMERA_COLOUR);
+			break;
+		case 3:
+			camera_ask((CameraAsk)chance(&seed, CAMERA_ASKS));
+			break;
+		case 4:
+			camera_keep(chance(&seed, 2));
+			break;
+		case 5:
+			driver_sensor(PSCAM_ABSENT, 0);
+			break;
+		case 6:
+		case 7:
+			if (driver_state() == PSCAM_ABSENT)
+				driver_sensor(PSCAM_READY, 0);
+			break;
+		case 8:
+			habits.silent = !habits.silent && chance(&seed, 3) == 0;
+			break;
+		default:
+			habits.late_ms = chance(&seed, 2) ? chance(&seed, 200) : 0;
+			break;
+		}
+		driver_wait(chance(&seed, 2) ? chance(&seed, 50) : chance(&seed, 1500));
+	}
+	EXPECT(!look().stuck);
+	// And after all of it, a picture.
+	EXPECT(time_to_rest(15000) < 15000);
+	habits.silent = false;
+	habits.late_ms = 0;
+	if (driver_state() == PSCAM_ABSENT)
+		driver_sensor(PSCAM_READY, 60000);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(10000);
+	EXPECT(look().step == CAMERA_COLOUR && look().depth.gap_us != 0 && look().colour.gap_us != 0 && look().depth.lost == 0);
+	EXPECT(small_is(driver_mm(seen.last_raw)));
+	EXPECT(time_to_close() < 5000 && driver_out() == 0 && driver_state() == PSCAM_READY && !seen.told);
+}
+
+static void anything_1(void)
+{
+	anything(1);
+}
+
+static void anything_2(void)
+{
+	anything(2);
+}
+
+static void anything_3(void)
+{
+	anything(3);
+}
+
+static void anything_4(void)
+{
+	anything(4);
+}
+
+static void anything_5(void)
+{
+	anything(5);
+}
+
+static void anything_6(void)
+{
+	anything(6);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+typedef struct {
+	const char *name;
+	void (*run)(void);
+	FILE *said;
+	pid_t process;
+} Story;
+
+static Story stories[] = {
+	{ .name = "when all is well, pictures come, stop and come again", .run = all_is_well },
+	{ .name = "it goes a step at a time, and is asked things beside that", .run = step_by_step },
+	{ .name = "it is asked things while it is off", .run = asked_with_the_camera_off },
+	{ .name = "the link's commands do what they are called", .run = by_name },
+	{ .name = "the table is refused", .run = table_refused },
+	{ .name = "the table is empty", .run = table_empty },
+	{ .name = "packed pictures are refused", .run = packed_refused },
+	{ .name = "xam refuses", .run = xam_refuses },
+	{ .name = "the start is refused", .run = start_refused },
+	{ .name = "the start fails in the end", .run = start_fails },
+	{ .name = "the start is refused, and the app keeps at it", .run = start_refused_and_kept_at },
+	{ .name = "the start never ends", .run = start_never_ends },
+	{ .name = "the stop never ends", .run = stop_never_ends },
+	{ .name = "the stop is refused", .run = stop_refused },
+	{ .name = "requests for pictures are refused", .run = reads_refused },
+	{ .name = "the third request is refused", .run = third_read_refused },
+	{ .name = "a later request is refused", .run = later_read_refused },
+	{ .name = "requests come to nothing", .run = reads_fail },
+	{ .name = "there is no memory", .run = no_memory },
+	{ .name = "the driver keeps requests over a stop", .run = stop_keeps_requests },
+	{ .name = "the driver ends requests at a stop", .run = stop_ends_requests },
+	{ .name = "the app ends while requests are out", .run = ends_with_requests_out },
+	{ .name = "every picture has the same number", .run = one_number },
+	{ .name = "the numbers go round", .run = numbers_go_round },
+	{ .name = "the thread is late", .run = thread_is_late },
+	{ .name = "the sensor isn't there at first", .run = absent_at_first },
+	{ .name = "it is called off while it waits for the sensor", .run = called_off_while_it_waits },
+	{ .name = "the sensor is pulled out", .run = unplugged },
+	{ .name = "the sensor is pulled out and put back", .run = plugged_in_again },
+	{ .name = "the same, and the driver keeps the requests", .run = plugged_in_again_with_requests_kept },
+	{ .name = "the sensor falls asleep", .run = falls_asleep },
+	{ .name = "the sensor goes silent", .run = goes_silent },
+	{ .name = "the sensor sends already", .run = sends_already },
+	{ .name = "the app ends during the start", .run = ends_during_the_start },
+	{ .name = "a request never returns", .run = never_returns },
+	{ .name = "the kernel has no such call", .run = no_such_call },
+	{ .name = "anything at all, 1", .run = anything_1 },
+	{ .name = "anything at all, 2", .run = anything_2 },
+	{ .name = "anything at all, 3", .run = anything_3 },
+	{ .name = "anything at all, 4", .run = anything_4 },
+	{ .name = "anything at all, 5", .run = anything_5 },
+	{ .name = "anything at all, 6", .run = anything_6 },
+};
+
+enum { STORIES = sizeof stories / sizeof stories[0] };
+
+// All at once; what a story has said is shown if it went wrong.
+int main(void)
+{
+	for (uint32_t i = 0; i < STORIES; i++) {
+		Story *const story = &stories[i];
+		story->said = tmpfile();
+		if (!story->said) {
+			perror("tmpfile");
+			return 1;
+		}
+		(void)fflush(stdout);
+		story->process = fork();
+		if (story->process == 0) {
+			(void)dup2(fileno(story->said), STDOUT_FILENO);
+			(void)dup2(fileno(story->said), STDERR_FILENO);
+			// Line by line, so that nothing is missing should it crash; and one that stands still is ended.
+			(void)setvbuf(stdout, NULL, _IOLBF, 0);
+			(void)alarm(100);
+			story->run();
+			EXPECT(seen.wrong == 0);
+			exit(failed ? 1 : 0);
+		}
+	}
+	for (uint32_t i = 0; i < STORIES; i++) {
+		int status = -1;
+		(void)waitpid(stories[i].process, &status, 0);
+		char name[128];
+		(void)snprintf(name, sizeof name, "camera: %s", stories[i].name);
+		app_check(name, status == 0);
+		if (status == 0)
+			continue;
+		printf("  ended with %d; it said:\n", status);
+		rewind(stories[i].said);
+		char line[512];
+		while (fgets(line, sizeof line, stories[i].said))
+			printf("  %s", line);
+	}
+	app_log_checks();
+	uint32_t passed;
+	uint32_t wrong;
+	app_check_counts(&passed, &wrong);
+	return wrong == 0 ? 0 : 1;
+}

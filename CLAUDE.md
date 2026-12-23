@@ -120,9 +120,10 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
   - `coach.c` (which screen, what the buttons do), `screens.c` and `ui.c` (how it looks), `stage.c` (the figure on the
     screen), `figure.c` and `moves.c` (how it is built and the 35 exercises), `plan.c` (the workouts), `session.c` (one under
     way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound).
+  - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
     small ones are the parts of the console's side that can be tested without it.
-- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `pad_console.c`, `link.c`,
+- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `pad_console.c`, `link.c`,
   `guard_watch.c`, `shot.c`. Each runs on the hardware thread `threads.h` gives it.
 
 What to keep in mind:
@@ -131,6 +132,9 @@ What to keep in mind:
   where they're put, nothing goes under the floor and nothing jumps. Look at its picture too (`mac/previews.sh`).
 - **Whatever changes a screen** shows in `local/previews/` before it is on the console. `tests/play_test.c` holds every letter
   to the part of the picture that televisions show.
+- **Whatever changes in `camera.c`** goes through `tests/camera_test.c` first: there `tests/driver.c` stands in for the
+  kernel's camera driver, as the public readings of it say it behaves, and does wrong whatever a story asks it to. What the
+  console turns out to do otherwise belongs in it too.
 - **The guard** (`guard_watch.h`) starts the app again after a crash or a frame that stands for 10 s, up to three times in a
   row, and goes back to `previous.xex` if a new build stops before it has run for 20 s. `guard_mark` before anything new
   that can take long tells it, and the log, where the drawing thread is.
@@ -146,8 +150,15 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
 - **It works:** whether the sensor is plugged in and ready, the accelerometer, and the motor's angle, by the four XAM calls in
   `src/sensor.c`, whose shapes come from Xenia Canary's `xam_nui.cc`. They answer HRESULTs: only a set top bit is a failure,
   and success is often `0x10000000`. A reading takes a few microseconds.
-- **It doesn't:** colour, depth and skeleton frames. The kernel's camera driver doesn't know an app without Microsoft's
-  library, and how that library asks isn't published. Don't promise body tracking.
+- **Depth and colour pictures: how to ask is public, and not tried here yet.** Games get them by one call of the kernel's,
+  `PsCamDeviceRequest`, xboxkrnl's ordinal `0x30D`, whose blocks the people who teach Xenia to answer it have published since
+  October 2026; `src/pscam.h` names them. `src/camera.c` makes the call, and asks nothing until `mac/live.sh do camera
+  <step>`. No unsigned app is known to have been answered by a real console, so the first runs take one new step at a time,
+  each after telling the user, by `kinect-sources/first-run.md` in the shared notes.
+- **The driver's other codes aren't for trying.** `src/pscam.h` holds the ones that games send, or that only read; some of
+  the rest write to the sensor's flash.
+- **Skeletons** come neither from the kernel nor from xam: a game's own library makes them of the depth pictures, and so must
+  this app. Don't promise body tracking before it has been seen to work.
 - **Never call XAM's ordinal `0x8E3`** (`XamKinectGetHardwareType`): it froze this console. A call whose arguments aren't
   known isn't guessed at: a wrong one freezes the console, and its owner has to pull it back up by hand. One unknown call a
   run at most, and only after telling the user.
@@ -155,7 +166,7 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
   system modules were made for it. **They are Microsoft's code: never commit them, push them, paste them into an issue or a
   build, or send them to any service.** They lie in `local/`, which git ignores, and may lie in the console's `dump\`.
 - **Disassembling those copies is not to be resumed.** It was begun that day and a safety check stopped the assistant in it.
-  How frames are asked for has to come from public sources (libfreenect, Xenia, xcn) or from the user.
+  What the kernel wants has to come from public sources (Xenia and its forks, libfreenect, xcn) or from the user.
 - Microsoft's SDK and its Kinect library and data files stay off limits, as everywhere else here.
 
 ## The console is the real test

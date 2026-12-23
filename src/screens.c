@@ -645,7 +645,7 @@ static void draw_settings(const Coach *coach, DrawList *list)
 	float y = draw_text_box(list, FONT_SMALL, x, 250.0f, 520.0f, DRAW_LEFT, UI_SOFT,
 		"Your workouts and pulses stay in a small file on this console, coach.txt. Nothing is sent anywhere.");
 	y = draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT,
-		"The coach can't see you: the Kinect's cameras only work with Microsoft's own software. It can feel you land, though, if your floor passes it on.");
+		"The coach can't see you yet: the Kinect's cameras are being worked on. It can feel you land, though, if your floor passes it on.");
 	(void)draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, coach->input.link_on
 		? coach->input.link_used ? "The live link to your Mac is on, and in use." : "The live link to your Mac is on."
 		: "The live link is off.");

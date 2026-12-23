@@ -117,6 +117,16 @@ void camera_look_done(void)
 {
 }
 
+void camera_go(CameraStep step)
+{
+	app_log("host: camera_go %d", (int)step);
+}
+
+bool camera_off(void)
+{
+	return true;
+}
+
 // Red on the left and blue on the right, the top row all green; each word blue, green, red, alpha from its top byte.
 bool shot_take(Shot *shot, uint32_t timeout_ms)
 {

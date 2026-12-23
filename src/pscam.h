@@ -26,11 +26,13 @@ enum {
 	PSCAM_STATE = 0,
 	PSCAM_STOP = 2,
 	PSCAM_READ = 5,
+	PSCAM_COUNTS = 8,
 	PSCAM_VERSION = 13,
 	PSCAM_REGISTRATION = 14,
 	PSCAM_DEPTH_TABLE = 24,
 	PSCAM_TIMING = 25,
 	PSCAM_START = 27,
+	PSCAM_EVENT = 29,
 	PSCAM_PACKED = 33,
 
 	// What STATE answers: nothing there, sending pictures, or there and to be started. Anything else is on its way to one
@@ -147,6 +149,35 @@ typedef struct {
 	uint32_t unused_3[5];
 } PscamTiming;
 _Static_assert(sizeof(PscamTiming) == 0x3C, "the driver's shape");
+
+// What became of the pictures, as the driver counts them: colour's, then depth's. No game asks for this, nor for the event
+// below; it is here to see what is wrong when no picture comes.
+typedef struct {
+	uint32_t code;
+	uint32_t unused_1[7];
+	uint32_t given[2];
+	uint32_t unused_2[9];
+	uint32_t out_of_step;
+	uint32_t unused_3[4];
+	uint32_t failed[2];
+	uint32_t unused_4[6];
+	// Pictures that came while no READ was waiting; those begun in a READ's memory; and those that came to their end.
+	uint32_t no_room[2];
+	uint32_t begun[2];
+	uint32_t unused_5[2];
+	uint32_t ended[2];
+} PscamCounts;
+_Static_assert(offsetof(PscamCounts, given) == 0x20 && offsetof(PscamCounts, out_of_step) == 0x4C, "the driver's shape");
+_Static_assert(offsetof(PscamCounts, failed) == 0x60 && offsetof(PscamCounts, no_room) == 0x80, "the driver's shape");
+_Static_assert(sizeof(PscamCounts) == 0xA0, "the driver's shape");
+
+// The last thing the driver heard from the sensor besides pictures: 0 for nothing, 0xC00000A3 in the first 5 s, 0xC000009D
+// once it is gone.
+typedef struct {
+	uint32_t code;
+	uint32_t event;
+	uint32_t spare[6];
+} PscamEvent;
 
 // How the two cameras lie to each other, for colouring what the depth camera sees.
 typedef struct {

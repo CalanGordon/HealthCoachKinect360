@@ -36,6 +36,15 @@ depth_test() {
 	cc $flags -o "$work/depth_test" tests/depth_test.c src/app_log.c src/colour.c src/depth.c -lm &&
 		"$work/depth_test"
 }
+camera_test() {
+	# At fixed addresses, so that they fit in 32 bits as the console's do, and with the time and the threads in the hands of
+	# the test (tests/driver.h). Whole pictures are made small here, minutes' worth, so that part is built as for the
+	# console, which tests it too.
+	cc -std=gnu17 -O3 -Wall -Wextra -Werror -fno-pie -c -o "$work/camera_depth.o" src/depth.c &&
+		cc $flags -Itests/host -pthread -fno-pie -no-pie -Wl,--wrap=clock_gettime,--wrap=pthread_create -o "$work/camera_test" \
+			tests/camera_test.c tests/driver.c src/app_log.c src/camera.c src/put.c "$work/camera_depth.o" -lm &&
+		"$work/camera_test"
+}
 coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $font -lm &&
 		mkdir -p "$work/coach" && (cd "$work/coach" && "$work/coach_test")
@@ -51,7 +60,7 @@ preview() {
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test coach_test play_test synth_test preview"
+jobs="host_test link_test depth_test camera_test coach_test play_test synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

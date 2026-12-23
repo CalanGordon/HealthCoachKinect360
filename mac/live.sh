@@ -16,8 +16,12 @@
 #                         screen home|detail|pulse|progress|settings|kinect
 #                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
 #                         practice on, practice off (in between, nothing it does is kept)
-#                         camera off|state|title|start|table|packed|version|registration|timing|depth|colour
+#                         camera off|state|title|start|table|packed|depth|colour
 #                                       asks the Kinect's camera for everything up to that
+#                         camera-ask title|version|registration|timing|counts|event
+#                                       asks it one thing beside that; the log has the answer
+#                         camera-keep on|off
+#                                       whether it begins again by itself when the pictures end
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still
 #   exit                ends the app, back to Aurora
@@ -29,7 +33,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,31s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,35s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift

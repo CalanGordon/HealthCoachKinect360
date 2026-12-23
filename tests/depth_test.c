@@ -102,6 +102,51 @@ static void test_shrinking(void)
 			memcmp(again, small, sizeof small) == 0);
 }
 
+// The middle one of the sixteen numbers of a small place that say anything, put in order one by one.
+static uint32_t middle_of(uint32_t row, uint32_t column, uint32_t least)
+{
+	uint32_t mm[DEPTH_STEP * DEPTH_STEP];
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < DEPTH_STEP * DEPTH_STEP; i++) {
+		const uint32_t here = table.mm[raw_picture[row * DEPTH_STEP + i / DEPTH_STEP][column * DEPTH_STEP + i % DEPTH_STEP]];
+		if (!here)
+			continue;
+		uint32_t at = count++;
+		for (; at > 0 && mm[at - 1] > here; at--)
+			mm[at] = mm[at - 1];
+		mm[at] = here;
+	}
+	return count > 0 && count >= least ? mm[count / 2] : 0;
+}
+
+// Places of every kind: from none to all sixteen say something, all of it different and in no order, and the rest is what
+// the sensor gives for nothing, or too near to be of use.
+static void test_middles(void)
+{
+	for (uint32_t y = 0; y < DEPTH_HEIGHT; y++) {
+		for (uint32_t x = 0; x < DEPTH_WIDTH; x++) {
+			const uint32_t row = y / DEPTH_STEP;
+			const uint32_t column = x / DEPTH_STEP;
+			const uint32_t i = (y % DEPTH_STEP * DEPTH_STEP + x % DEPTH_STEP) * 5 + row + column * 3;
+			const bool says = i % 16 < (row * 7 + column) % 17;
+			raw_picture[y][x] = (uint16_t)(says ? 600 + (i * 37 + row * 11 + column) % 400 : i % 2 ? DEPTH_RAW_NONE : 100);
+		}
+	}
+	pack();
+	for (uint32_t least = 1; least <= 16; least += 5) {
+		const uint32_t said = depth_shrink(packed, sizeof packed, &table, least, small);
+		uint32_t right = 0;
+		uint32_t says = 0;
+		for (uint32_t i = 0; i < DEPTH_ROWS * DEPTH_COLUMNS; i++) {
+			const uint32_t middle = middle_of(i / DEPTH_COLUMNS, i % DEPTH_COLUMNS, least);
+			right += small[i] == middle;
+			says += middle != 0;
+		}
+		app_check("depth: a small place is the middle one of those that say anything",
+			right == DEPTH_ROWS * DEPTH_COLUMNS && said == says && says > 1000);
+	}
+}
+
 static void test_places(void)
 {
 	float x;
@@ -146,6 +191,7 @@ int main(void)
 	test_packing();
 	test_table();
 	test_shrinking();
+	test_middles();
 	test_places();
 	test_colour();
 	app_log_checks();

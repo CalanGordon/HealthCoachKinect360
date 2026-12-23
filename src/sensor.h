@@ -1,7 +1,6 @@
-// The Kinect as far as an app without Microsoft's library can read it: whether it is plugged in and ready, which way
-// its accelerometer says is down, and its motor's angle. Its cameras' pictures are out of reach (CLAUDE.md, "This
-// app: Kinect research"). Everything here runs on a thread of its own, so a call that never returns holds up nothing
-// else, and only calls this console has answered are made.
+// What xam says of the Kinect: whether it is plugged in and ready, which way its accelerometer says is down, and its
+// motor's angle. Its cameras' pictures come another way (src/camera.h). Everything here runs on a thread of its own, so a
+// call that never returns holds up nothing else, and only calls this console has answered are made.
 
 #ifndef APP_SENSOR_H
 #define APP_SENSOR_H

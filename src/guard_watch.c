@@ -514,11 +514,11 @@ void guard_resume(const void *bytes, uint32_t size_bytes)
 
 void guard_restart(const char *reason)
 {
-	if (state.guide) {
-		app_log("guard: the Guide is open, so the app isn't started again: %s", reason);
-		return;
-	}
-	start_again(reason, NULL, 0);
+	// This may be asked for just because the drawing thread stands. Its last look at the Guide is as old as that then, so
+	// XAM is asked in its place, unless asking is where it stands.
+	const bool stands = state.stood_ms >= 1000 && state.stage != GUARD_INPUT;
+	const bool guide_open = stands ? xsdk_system_ui_open() : state.guide != 0;
+	start_again_or_wait(reason, NULL, 0, guide_open);
 }
 
 void guard_leave(CarryKind kind, const char *image, const char *reason)

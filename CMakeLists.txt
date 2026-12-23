@@ -59,6 +59,8 @@ target_include_directories(app PRIVATE third_party/xsdk)
 # the CPU's own instructions for square roots and for the greater of two.
 set_source_files_properties(src/draw.c src/figure.c src/font.c src/moves.c src/screens.c src/stage.c src/synth.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
+# So is making the Kinect's pictures small: whole numbers only, in loops that the CPU's vector unit takes eight at a time.
+set_source_files_properties(src/depth.c PROPERTIES COMPILE_OPTIONS "-O3")
 # The lettering goes into the image as it is.
 set_source_files_properties(src/font_data.S PROPERTIES COMPILE_OPTIONS "-Wa,-I,${APP_ASSETS}"
 	OBJECT_DEPENDS "${APP_ASSETS}/font.bin")

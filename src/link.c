@@ -50,6 +50,7 @@ enum {
 	TRACE_BYTES = 256 * 1024,
 	SHOT_WAIT_MS = 4000,
 	CAMERA_WAIT_MS = 1500,
+	CAMERA_REST_MS = 3000,
 	BMP_HEADER_BYTES = 54,
 	PRESSES_MAX = 32,
 	REFUSALS_LOGGED = 10,
@@ -558,6 +559,11 @@ static void serve_end(Call *call, LinkAsk what, const char *text)
 	if (force && what == LINK_ASKS_RELAUNCH) {
 		(void)close(call->fd);
 		call->fd = -1;
+		// The kernel stops the Kinect's pictures when a title ends, but whether it then forgets the requests for them, whose
+		// memory goes with the title, isn't known. So they are ended here if they can be.
+		camera_go(CAMERA_OFF);
+		for (uint32_t waited = 0; !camera_off() && waited < CAMERA_REST_MS; waited += 10)
+			(void)xsdk_thread_sleep(10);
 		guard_restart("asked to over the live link, at once");
 		return;
 	}
