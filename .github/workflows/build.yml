@@ -37,6 +37,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Test the parts that need no console
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/host"
+          flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined"
+          cc $flags -o "$RUNNER_TEMP/host/host_test" tests/host_test.c src/app_log.c src/files.c src/guard.c \
+            src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c
+          (cd "$RUNNER_TEMP/host" && ./host_test)
+          cc $flags -Itests/host -pthread -o "$RUNNER_TEMP/host/link_host" tests/link_host.c src/app_log.c src/files.c \
+            src/guard.c src/link.c src/link_proto.c src/put.c src/sha256.c src/tune.c src/update.c
+          tests/link_test.sh "$RUNNER_TEMP/host/link_host"
+
       - name: Fetch the toolchain release
         id: toolchain
         run: |
@@ -95,7 +107,8 @@ jobs:
           # xsdk's docs/GETTING_STARTED.md, section 8.
           set -euo pipefail
           cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$XSDK_HOME/xsdk/cmake/xsdk.cmake" \
-            -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            -DXSDK_TOOLCHAIN="$XSDK_HOME/xsdk-gcc" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DAPP_BUILD="$(printf '%s' "$GITHUB_SHA" | cut -c1-12)"
           cmake --build build
 
       - name: Collect what the release holds
@@ -110,6 +123,8 @@ jobs:
           fi
           mkdir -p out
           cp "$1" out/default.xex
+          # The app's own symbols, for telling where a fault in its log was (src/guard_watch.c).
+          "$XSDK_HOME/xsdk-gcc/bin/powerpc-xsdk-elf-nm" -n build/app > out/symbols.txt
           # What mac/deploy.sh checks the download against, and says it is deploying.
           {
             echo "commit=$GITHUB_SHA"
@@ -148,10 +163,10 @@ jobs:
             # The release stays, so nobody is told of a new one at every push; its tag moves to this commit.
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null ||
               gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
-            gh release upload latest out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload latest out/default.xex out/build.txt out/symbols.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit latest --repo "$GITHUB_REPOSITORY" --title "Latest build" --notes-file out/notes.md --latest
           else
-            gh release create latest out/default.xex out/build.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" \
+            gh release create latest out/default.xex out/build.txt out/symbols.txt out/NOTICES.txt --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" --title "Latest build" --notes-file out/notes.md --latest
           fi
           {

@@ -308,3 +308,73 @@ ftp_check() {
 	*) die "FTP to $XBOX_IP failed (curl $_rc): $(cat "$TMP/ftp.err")" ;;
 	esac
 }
+
+# --- The live link ---------------------------------------------------------------------------------------------------
+
+# The app's own small server (src/link.h), which answers while the app runs, where Aurora's FTP server answers while
+# it doesn't. Every request is signed with a key that the Keychain holds here and link.key holds beside the .xex there
+# (mac/live.sh setup).
+LINK_PORT=8360
+LINK_USER=coach
+LINK_KEY_FILE=link.key
+KEYCHAIN_LINK=xbox360-live-link
+
+# LINK_KEY from the Keychain; fails without one. Call repo_init first: each app has a key of its own.
+LINK_KEY=
+link_key() {
+	[ -n "$LINK_KEY" ] ||
+		LINK_KEY=$(security find-generic-password -s "$KEYCHAIN_LINK" -a "$REPO" -w 2>/dev/null) || return 1
+	[ -n "$LINK_KEY" ]
+}
+
+# link_curl <path and query> [curl options]: one signed request; the answer's body on stdout. Fails on an HTTP error,
+# with what the app said about it still on stdout. The key goes in on standard input, so ps never shows it, and only a
+# hash made with it goes over the network.
+link_curl() {
+	_link_path=$1
+	shift
+	printf 'user = "%s:%s"\ndigest\nsilent\nfail-with-body\n' "$LINK_USER" "$LINK_KEY" |
+		curl -K - --connect-timeout 4 "$@" "http://$XBOX_IP:$LINK_PORT$_link_path"
+}
+
+# Whether the app is running and answers; its state is then in $TMP/state.json.
+link_up() {
+	link_key && link_curl /state --max-time 8 -o "$TMP/state.json" 2>/dev/null
+}
+
+# link_wait <seconds>: waits until the app answers; fails if it doesn't in time.
+link_wait() {
+	_link_until=$(($(date +%s) + $1))
+	until link_up; do
+		[ "$(date +%s)" -lt "$_link_until" ] || return 1
+		sleep 2
+	done
+}
+
+# link_push <a .xex> [the build it should then say it is]: sends the app a new build, which it checks, puts in its own
+# place and starts; then waits for the run that follows to answer. Fails if another build does: the app goes back to
+# the one before when a new one stops before it has settled.
+link_push() {
+	_push_bytes=$(wc -c <"$1" | tr -d ' ')
+	_push_sum=$(openssl dgst -sha256 -r "$1" | cut -d' ' -f1)
+	link_curl "/xex?size=$_push_bytes&sha256=$_push_sum" --max-time 600 -T "$1" || return 1
+	_push_at=$(date +%s)
+	while :; do
+		sleep 2
+		_push_since=$(($(date +%s) - _push_at))
+		# The run before this one, which may answer for a moment more, began before the build was sent.
+		if link_up && _push_ran=$(json "$TMP/state.json" ran_s) && [ "${_push_ran%%.*}" -lt "$_push_since" ]; then
+			break
+		fi
+		[ "$_push_since" -lt 120 ] || {
+			warn "the app hasn't come back within 2 minutes"
+			return 1
+		}
+	done
+	_push_is=$(json "$TMP/state.json" build || true)
+	say "The app is back after $_push_since s, as build $_push_is"
+	[ -z "${2:-}" ] || [ "$_push_is" = "$2" ] || {
+		warn "that isn't the new build, $2: $(json "$TMP/state.json" started_because || true)"
+		return 1
+	}
+}

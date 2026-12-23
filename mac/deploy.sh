@@ -2,7 +2,8 @@
 # mac/deploy.sh [xbox-ip]
 #
 # Fetches default.xex from this repository's "latest" release, which .github/workflows/build.yml publishes, and copies
-# it to the console over FTP: Hdd1:\Apps\<repository name>\default.xex. The repository's name comes from the git
+# it to the console: over the live link if the app is running (mac/live.sh), which then starts it, else over FTP to
+# Hdd1:\Apps\<repository name>\default.xex while Aurora is on screen. The repository's name comes from the git
 # remote, so this works unchanged in a copy of the template.
 #
 # The console's address is the argument, else XBOX_IP in the environment, else XBOX_IP in mac/.env, which git ignores.
@@ -23,7 +24,13 @@ repo_init
 	die "the console's folder would be named '$REPO', ${#REPO} characters, and FATX takes $FATX_NAME_MAX at most: rename the repository"
 make_tmp
 xbox_config "${1:-}"
-ftp_check
+# The app takes the build itself if it is running with its live link on (mac/live.sh); else Aurora's FTP server does.
+by_link=0
+if link_up; then
+	by_link=1
+else
+	ftp_check
+fi
 
 # The API URL of the release asset named $1.
 asset_url() {
@@ -60,6 +67,13 @@ fi
 head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
 [ "$commit" = "$head" ] || warn "the latest build is of commit $short, which isn't your HEAD"
 say "Got $XBOX_XEX: commit $short, $bytes bytes, built $(sed -n 's/^built=//p' "$TMP/build.txt")"
+
+if [ "$by_link" = 1 ]; then
+	say "The app is running: sending it the build over the live link"
+	link_push "$TMP/$XBOX_XEX" "$(printf '%s' "$commit" | cut -c1-12)" ||
+		die "the new build isn't running: see above, and mac/live.sh log"
+	exit 0
+fi
 
 dest="ftp://$XBOX_IP/$XBOX_APPS_DIR/$REPO/$XBOX_XEX"
 say "Copying it to $XBOX_IP, $XBOX_APPS_DIR/$REPO/$XBOX_XEX (password from $FTP_PASS_FROM)"
