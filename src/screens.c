@@ -76,8 +76,8 @@ static void draw_week(const Coach *coach, DrawList *list)
 	}
 	const uint32_t streak = store_streak(&coach->store, today);
 	char text[48];
-	if (streak > 0)
-		(void)put(text, sizeof text, "%u %s in a row", (unsigned)streak, several(streak, "day", "days"));
+	if (streak > 1)
+		(void)put(text, sizeof text, "%u days in a row", (unsigned)streak);
 	else
 		(void)put(text, sizeof text, "This week");
 	const float x = UI_RIGHT - 34.0f - 6.0f * 46.0f - 24.0f;
@@ -419,7 +419,7 @@ static void draw_done(const Coach *coach, DrawList *list)
 	ui_tile(list, 748.0f, 236.0f, 220.0f, coach->accent, number, several(result->moves, "move", "moves"));
 	const uint32_t streak = store_streak(&coach->store, coach->input.when.day);
 	(void)put(number, sizeof number, "%u", (unsigned)streak);
-	ui_tile(list, 996.0f, 236.0f, 220.0f, coach->accent, number, several(streak, "day in a row", "days in a row"));
+	ui_tile(list, 996.0f, 236.0f, 220.0f, coach->accent, number, several(streak, "day so far", "days in a row"));
 	(void)draw_text(list, FONT_HEAD, 500.0f, 410.0f, DRAW_LEFT, UI_TEXT, "How did that feel?");
 	for (int i = FEEL_EASY; i <= FEEL_HARD; i++) {
 		const float x = 500.0f + (float)(i - FEEL_EASY) * 248.0f;
@@ -560,7 +560,7 @@ static void draw_progress(const Coach *coach, DrawList *list)
 	ui_tile(list, 360.0f, 160.0f, 264.0f, UI_TEXT, text, several(minutes, "minute moved", "minutes moved"));
 	const uint32_t streak = store_streak(store, coach->input.when.day);
 	(void)put(text, sizeof text, "%u", (unsigned)streak);
-	ui_tile(list, 656.0f, 160.0f, 264.0f, UI_GOOD, text, several(streak, "day in a row", "days in a row"));
+	ui_tile(list, 656.0f, 160.0f, 264.0f, UI_GOOD, text, several(streak, "day so far", "days in a row"));
 	(void)put(text, sizeof text, "%u", (unsigned)store_longest_streak(store));
 	ui_tile(list, 952.0f, 160.0f, 264.0f, UI_TEXT, text, "your longest run");
 	draw_calendar(coach, list);

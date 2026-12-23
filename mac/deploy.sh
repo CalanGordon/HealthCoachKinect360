@@ -3,8 +3,8 @@
 #
 # Fetches default.xex from this repository's "latest" release, which .github/workflows/build.yml publishes, and copies
 # it to the console: over the live link if the app is running (mac/live.sh), which then starts it, else over FTP to
-# Hdd1:\Apps\<repository name>\default.xex while Aurora is on screen. The repository's name comes from the git
-# remote, so this works unchanged in a copy of the template.
+# Hdd1:\Apps\<repository name>\default.xex while Aurora is on screen. It waits for someone in the middle of a workout to
+# finish. The repository's name comes from the git remote, so this works unchanged in a copy of the template.
 #
 # The console's address is the argument, else XBOX_IP in the environment, else XBOX_IP in mac/.env, which git ignores.
 # The FTP password comes from the macOS Keychain (mac/setup-keychain.sh), else it's Aurora's default.
@@ -69,6 +69,14 @@ head=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)
 say "Got $XBOX_XEX: commit $short, $bytes bytes, built $(sed -n 's/^built=//p' "$TMP/build.txt")"
 
 if [ "$by_link" = 1 ]; then
+	waited=0
+	while link_busy; do
+		[ "$waited" -gt 0 ] || say "Someone is in the middle of a workout on the console: the build waits until it's over"
+		[ "$waited" -lt 3600 ] || die "still in the middle of a workout after an hour: run mac/deploy.sh again later"
+		sleep 15
+		waited=$((waited + 15))
+		link_up || die "the app stopped answering while the build waited: run mac/deploy.sh again"
+	done
 	say "The app is running: sending it the build over the live link"
 	link_push "$TMP/$XBOX_XEX" "$(printf '%s' "$commit" | cut -c1-12)" ||
 		die "the new build isn't running: see above, and mac/live.sh log"

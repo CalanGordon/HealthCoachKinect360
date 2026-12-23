@@ -164,8 +164,11 @@ A build that passes on GitHub proves that the code compiles, links and passes it
 the app itself: there is no emulator in the loop, and Xenia has no display controller and gets much else wrong. So:
 
 - **Look for yourself over the live link** while the app runs: `mac/live.sh state`, `log` and `shot`, and press through what
-  has changed. The user only has to start the app from Aurora once and leave it running; ask for that, or for what only a
-  person in the room can tell: how it looks from the sofa, how it sounds, whether the Kinect feels a jump.
+  has changed. Look at `state` first: `touched_s` is how long ago someone in the room pressed a button (-1 for never), and
+  nobody wants their workout taken over or restarted. Between `do practice on` and `do practice off` nothing is kept, so
+  trying things out doesn't end up in the user's history; `set speed 20` gets through a workout quickly. The user only has
+  to start the app from Aurora once and leave it running; ask for that, or for what only a person in the room can tell: how
+  it looks from the sofa, how it sounds, whether the Kinect feels a jump.
 - **The log is beside the `.xex`.** xsdk writes its first and last lines; one without `exit: status <n>` at its end hung or
   crashed where it stops. After a restart by the guard the new log's first lines say why.
 - **Have the app check itself.** `src/main.c` reads its second frame back and logs `PASS:` or `FAIL:` for what it can tell,

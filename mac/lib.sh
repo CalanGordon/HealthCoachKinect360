@@ -351,6 +351,15 @@ link_wait() {
 	done
 }
 
+# link_busy: whether someone in the room is in the middle of a workout, by the state link_up last fetched. One started over
+# the link with nobody at the controller doesn't count, nor one that is paused, which the app picks up again as it was.
+link_busy() {
+	[ "$(json "$TMP/state.json" screen 2>/dev/null)" = player ] &&
+		[ "$(json "$TMP/state.json" paused 2>/dev/null)" = false ] &&
+		_busy_touched=$(json "$TMP/state.json" touched_s 2>/dev/null) &&
+		[ "${_busy_touched%%.*}" -ge 0 ] && [ "${_busy_touched%%.*}" -lt 3600 ]
+}
+
 # link_push <a .xex> [the build it should then say it is]: sends the app a new build, which it checks, puts in its own
 # place and starts; then waits for the run that follows to answer. Fails if another build does: the app goes back to
 # the one before when a new one stops before it has settled.
