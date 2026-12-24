@@ -1,6 +1,7 @@
 #include "draw_console.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #include "app_log.h"
 #include "font_data.h"
@@ -26,6 +27,8 @@ enum {
 typedef struct {
 	volatile uint32_t *memory;
 	uint32_t address;
+	// The list's picture: three times the same texels, of which each gives the shaders another part of the colours as its red.
+	XsdkTexture part[3];
 	uint32_t fence;
 	bool used;
 } Block;
@@ -38,11 +41,13 @@ static XsdkTexture atlas;
 static XsdkSamplerState sampler;
 static XsdkBlendState shape_blend;
 static XsdkBlendState letter_blend;
+static XsdkBlendState part_blend[3];
 static XsdkDepthStencilState depth_stencil;
 static XsdkRasterState raster;
 static Block blocks[BLOCKS];
 static uint32_t block_now;
 static bool open;
+static bool pictures;
 
 static bool good(NTSTATUS status, const char *what)
 {
@@ -82,7 +87,8 @@ static bool load_shaders(void)
 		{ .usage = XSDK_USAGE_POSITION, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = 0 },
 		{ .usage = XSDK_USAGE_TEXCOORD, .format = XSDK_VERTEX_FLOAT2, .offset_bytes = 8 },
 	};
-	return good(xsdk_shader_load(&shape_vertex, triangle_vertex_shader, sizeof triangle_vertex_shader), "the shapes' vertex shader") &&
+	return good(xsdk_shader_load(&shape_vertex, triangle_vertex_shader, sizeof triangle_vertex_shader),
+			"the shapes' vertex shader") &&
 		good(xsdk_shader_load(&shape_pixel, triangle_pixel_shader, sizeof triangle_pixel_shader), "the shapes' pixel shader") &&
 		good(xsdk_shader_load(&letter_vertex, text_vert.container, text_vert.container_bytes), "the letters' vertex shader") &&
 		good(xsdk_shader_load(&letter_pixel, text_frag.container, text_frag.container_bytes), "the letters' pixel shader") &&
@@ -103,11 +109,29 @@ static bool make_blocks(void)
 	return true;
 }
 
+static bool make_pictures(void)
+{
+	for (uint32_t i = 0; i < BLOCKS; i++) {
+		XsdkTexture whole;
+		if (!good(xsdk_texture_create(&whole, XSDK_FORMAT_A8R8G8B8, DRAW_PICTURE_WIDTH, DRAW_PICTURE_HEIGHT, 1, false),
+				"xsdk_texture_create for a picture"))
+			return false;
+		for (uint32_t k = 0; k < 3; k++) {
+			blocks[i].part[k] = whole;
+			const uint32_t channel = XSDK_CHANNEL_RED + k;
+			xsdk_texture_swizzle(&blocks[i].part[k], (const uint32_t[4]){ channel, channel, channel, XSDK_CHANNEL_ONE });
+		}
+	}
+	return true;
+}
+
 static void release(void)
 {
 	for (uint32_t i = 0; i < BLOCKS; i++) {
 		if (blocks[i].memory)
 			xsdk_gpu_free(blocks[i].memory);
+		if (blocks[i].part[0].texels)
+			xsdk_texture_free(&blocks[i].part[0]);
 		blocks[i] = (Block){ .memory = NULL };
 	}
 	xsdk_shader_free(&letter_pixel);
@@ -134,6 +158,15 @@ bool draw_open(void)
 	// The letters' shader multiplies all of the colour by how much of a pixel a letter covers (xsdk:src/text.frag).
 	over.color_source = XSDK_BLEND_ONE;
 	xsdk_gpu_blend_state(&letter_blend, &over);
+	// A picture's part, as opaque as the constant says, into that part of the frame alone.
+	over.color_source = XSDK_BLEND_CONSTANT_ALPHA;
+	over.color_dest = XSDK_BLEND_ONE_MINUS_CONSTANT_ALPHA;
+	for (uint32_t k = 0; k < 3; k++) {
+		over.write_mask = XSDK_WRITE_RED << k;
+		xsdk_gpu_blend_state(&part_blend[k], &over);
+	}
+	// Without them the player's own colours are only as fine as the skin's corners.
+	pictures = make_pictures();
 	xsdk_gpu_depth_stencil_state(&depth_stencil, &(const XsdkDepthStencil){ .depth_test = false });
 	xsdk_gpu_raster_state(&raster, &(const XsdkRaster){ .cull = XSDK_CULL_NONE });
 	open = true;
@@ -147,7 +180,7 @@ static uint32_t gpu_colour(uint32_t argb)
 }
 
 // Floats go straight from their registers, a word each, which write-combined memory takes.
-static void write_block(const Block *block, const DrawList *list, uint32_t width, uint32_t height)
+static void write_block(Block *block, const DrawList *list, uint32_t width, uint32_t height)
 {
 	// Pixel centres sit on whole coordinates (xsdk:src/text.c), so everything moves up and left by half a pixel.
 	const float to_x = 2.0f / (float)width;
@@ -173,6 +206,14 @@ static void write_block(const Block *block, const DrawList *list, uint32_t width
 		xsdk_gpu_invalidate(block->address, list->corner_count * CORNER_WORDS * 4);
 	if (list->letter_count)
 		xsdk_gpu_invalidate(block->address + CORNERS_BYTES, list->letter_count * LETTER_WORDS * 4);
+	if (pictures && list->picture && list->picture_last > list->picture_first) {
+		// The texture's rows begin at multiples of 256 bytes, and so lie one after another: they all go at once. xsdk's memcpy
+		// keeps to the stores that this memory takes, and is several times as fast as its upload of a texture that isn't tiled.
+		const uint32_t first = list->picture_first * DRAW_PICTURE_WIDTH;
+		const uint32_t bytes = (list->picture_last - list->picture_first) * DRAW_PICTURE_WIDTH * 4;
+		memcpy((void *)&block->part[0].texels[first], &list->picture[first], bytes);
+		xsdk_gpu_invalidate(block->part[0].address + first * 4, bytes);
+	}
 }
 
 static float share(uint32_t argb, uint32_t shift)
@@ -197,29 +238,42 @@ void draw_play(const DrawList *list, uint32_t width, uint32_t height)
 	xsdk_gpu_set_depth_stencil(&depth_stencil);
 	xsdk_gpu_set_raster(&raster);
 	const float to_clip[4] = { 2.0f / (float)width, -2.0f / (float)height, -1.0f, 1.0f };
-	int kind = -1;
+	bool set = false;
+	DrawKind kind = DRAW_SHAPES;
 	for (uint32_t i = 0; i < list->command_count; i++) {
 		const DrawCommand *const command = &list->commands[i];
-		if (command->letters) {
-			if (kind != 1) {
-				xsdk_gpu_set_shaders(&letter_vertex, &letter_pixel);
+		const bool letters = command->kind != DRAW_SHAPES;
+		if (letters && command->kind != DRAW_LETTERS && !pictures)
+			continue;
+		if (letters && (!set || kind == DRAW_SHAPES)) {
+			xsdk_gpu_set_shaders(&letter_vertex, &letter_pixel);
+			xsdk_built_shader_set_literals(&text_vert);
+			xsdk_built_shader_set_literals(&text_frag);
+			xsdk_gpu_set_vertex_constants(TEXT_VERT_PUSH, to_clip, TEXT_VERT_PUSH_REGISTERS);
+		}
+		if (command->kind == DRAW_LETTERS) {
+			if (!set || kind != DRAW_LETTERS) {
 				xsdk_gpu_set_blend(&letter_blend);
-				xsdk_built_shader_set_literals(&text_vert);
-				xsdk_built_shader_set_literals(&text_frag);
-				xsdk_gpu_set_vertex_constants(TEXT_VERT_PUSH, to_clip, TEXT_VERT_PUSH_REGISTERS);
 				xsdk_gpu_set_texture(TEXT_FRAG_SAMPLER_0_0, &atlas, &sampler);
 			}
 			const float alpha = share(command->argb, 24);
 			const float colour[4] = { share(command->argb, 16) * alpha, share(command->argb, 8) * alpha,
 				share(command->argb, 0) * alpha, alpha };
 			xsdk_gpu_set_pixel_constants(TEXT_FRAG_PUSH, colour, TEXT_FRAG_PUSH_REGISTERS);
-		} else if (kind != 0) {
+		} else if (letters) {
+			const uint32_t part = command->kind - DRAW_RED;
+			xsdk_gpu_set_blend(&part_blend[part]);
+			xsdk_gpu_set_blend_constants((const float[4]){ 0.0f, 0.0f, 0.0f, share(command->argb, 24) });
+			xsdk_gpu_set_texture(TEXT_FRAG_SAMPLER_0_0, &block->part[part], &sampler);
+			xsdk_gpu_set_pixel_constants(TEXT_FRAG_PUSH, (const float[4]){ 1.0f, 1.0f, 1.0f, 1.0f }, TEXT_FRAG_PUSH_REGISTERS);
+		} else if (!set || kind != DRAW_SHAPES) {
 			xsdk_gpu_set_shaders(&shape_vertex, &shape_pixel);
 			xsdk_gpu_set_blend(&shape_blend);
 		}
-		kind = command->letters;
-		const uint32_t stride = (command->letters ? LETTER_WORDS : CORNER_WORDS) * 4;
-		const uint32_t start = block->address + (command->letters ? CORNERS_BYTES : 0);
+		set = true;
+		kind = command->kind;
+		const uint32_t stride = (letters ? LETTER_WORDS : CORNER_WORDS) * 4;
+		const uint32_t start = block->address + (letters ? CORNERS_BYTES : 0);
 		for (uint32_t done = 0; done < command->count; done += DRAW_MOST) {
 			const uint32_t left = command->count - done;
 			const uint32_t count = left < DRAW_MOST ? left : DRAW_MOST;

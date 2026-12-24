@@ -84,11 +84,16 @@ static void look(const char *where)
 	float x1 = 640.0f;
 	float y0 = 360.0f;
 	float y1 = 360.0f;
-	for (uint32_t i = 0; i < list.letter_count; i++) {
-		x0 = fminf(x0, list.letters[i].x);
-		x1 = fmaxf(x1, list.letters[i].x);
-		y0 = fminf(y0, list.letters[i].y);
-		y1 = fmaxf(y1, list.letters[i].y);
+	for (uint32_t i = 0; i < list.command_count; i++) {
+		// The player's own picture lies among the letters, and may reach beyond.
+		const DrawCommand *const command = &list.commands[i];
+		const uint32_t end = command->kind == DRAW_LETTERS ? command->first + command->count : command->first;
+		for (uint32_t k = command->first; k < end; k++) {
+			x0 = fminf(x0, list.letters[k].x);
+			x1 = fmaxf(x1, list.letters[k].x);
+			y0 = fminf(y0, list.letters[k].y);
+			y1 = fmaxf(y1, list.letters[k].y);
+		}
 	}
 	(void)put(what, sizeof what, "%s: letters from %.0f, %.0f to %.0f, %.0f", where, (double)x0, (double)y0, (double)x1, (double)y1);
 	check(x0 >= UI_LEFT - 4 && x1 <= UI_RIGHT + 4 && y0 >= 30.0f && y1 <= 690.0f, what);
@@ -412,13 +417,14 @@ static void test_others(void)
 	check(coach.screen == SCREEN_HOME, "B goes back, and back");
 }
 
-// Somebody drawn stands before the Kinect for a second.
-static void see_somebody(void)
+// Somebody drawn stands before the Kinect for a second, so far away.
+static void see_somebody(float away)
 {
 	static Film film;
 	static Player player;
 	static uint16_t mm[OUTLINE_PLACES];
 	film_start(&film);
+	film.scene.away = away;
 	player_start(&player);
 	for (int i = 0; i < 30; i++) {
 		Skeleton placed;
@@ -426,6 +432,35 @@ static void see_somebody(void)
 		player_take(&player, mm, scene_up(&film.scene), 1.0f / 30.0f, &view);
 	}
 	check(view.stand == PLAYER_WELL && view.body.found, "somebody drawn is seen");
+}
+
+// Paints them in colours of their own, as src/skin.c does, or takes those away.
+static void paint(bool on)
+{
+	view.mirror.own = on ? 1.0f : 0.0f;
+	view.mirror.coloured = on;
+	for (uint32_t i = 0; i < OUTLINE_PLACES; i++)
+		view.mirror.rgb[i] = 0x00405060;
+	for (uint32_t i = 0; i < MIRROR_DOTS_DOWN * MIRROR_DOTS_ACROSS; i++)
+		view.mirror.dots[i] = 0x00405060 + i % 64;
+}
+
+// Whether the frame that was drawn last holds their picture, and needs no more of it than the rows that are given to the GPU.
+static bool holds_picture(void)
+{
+	uint32_t parts = 0;
+	uint32_t beyond = 0;
+	for (uint32_t i = 0; i < list.command_count; i++) {
+		const DrawCommand *const command = &list.commands[i];
+		if (command->kind != DRAW_RED && command->kind != DRAW_GREEN && command->kind != DRAW_BLUE)
+			continue;
+		parts++;
+		for (uint32_t k = command->first; k < command->first + command->count; k++) {
+			const float row = list.letters[k].v * DRAW_PICTURE_HEIGHT;
+			beyond += row < (float)list.picture_first + 0.5f || row > (float)list.picture_last - 0.5f;
+		}
+	}
+	return parts == 3 && beyond == 0 && list.picture == view.mirror.dots;
 }
 
 // The tracker's answer to what the coach asks, as if they had done it so often by now.
@@ -535,6 +570,46 @@ static void test_seen(void)
 	coach_open(&coach, NULL, &resume, &input);
 	press(0);
 	check(coach.screen == SCREEN_KINECT && task.counting && task.move == COACH_TRIED && task.turn > 0, "a restart goes on counting");
+}
+
+// In their own colours on every page that shows them, but in none that the owner's computer asks a picture of.
+static void test_coloured(void)
+{
+	start_over(NULL);
+	// Far enough for the picture's first rows to be without them.
+	see_somebody(3.2f);
+	check(view.mirror.first_row > 0, "whoever stands farther off begins lower down");
+	input.player = &view;
+	paint(true);
+	CoachOutput output = { .sounds = 0 };
+	for (int page = 0; page < 2; page++) {
+		if (page == 0)
+			check(coach_command(&coach, "screen", "kinect", &output), "the Kinect's page");
+		else
+			check(coach_command(&coach, "start", "full-body", &output) && coach_command(&coach, "step", "5", &output), "squats");
+		for (int i = 0; i < 60; i++)
+			(void)frame(0, 1.0 / 60.0);
+		look(page ? "squats, in colour" : "kinect, in colour");
+		check(holds_picture(), "the player is seen in their own colours");
+		input.pale = true;
+		(void)frame(0, 0.0);
+		look(page ? "squats, for a picture" : "kinect, for a picture");
+		bool any = list.picture != NULL;
+		for (uint32_t i = 0; i < list.command_count; i++)
+			any = any || (list.commands[i].kind != DRAW_SHAPES && list.commands[i].kind != DRAW_LETTERS);
+		check(!any, "no picture of the screen has them");
+		// Nor does the skin itself: it is as it would be if they had none.
+		static DrawList pale;
+		pale = list;
+		paint(false);
+		(void)frame(0, 0.0);
+		screens_draw(&coach, &list);
+		check(pale.corner_count > 3000 && pale.corner_count == list.corner_count && pale.letter_count == list.letter_count &&
+			memcmp(pale.corners, list.corners, list.corner_count * sizeof list.corners[0]) == 0, "nor any of their colours");
+		paint(true);
+		input.pale = false;
+	}
+	paint(false);
 }
 
 // How many letters are on the screen.
@@ -685,6 +760,7 @@ static void test_monkey(void)
 			input.player = dice % 3 ? &view : NULL;
 			view.stand = (PlayerStand)(dice / 211 % PLAYER_STANDS);
 			view.body.found = dice % 5 != 0;
+			paint(dice % 2 == 0);
 		}
 		answer(view.turn == task.turn ? view.count + (dice % 53 == 0) : 0);
 		if (dice % 499 == 0) {
@@ -715,8 +791,9 @@ int main(void)
 	test_menu();
 	test_claps();
 	test_others();
-	see_somebody();
+	see_somebody(2.7f);
 	test_seen();
+	test_coloured();
 	test_told_late();
 	test_resume();
 	test_practice();

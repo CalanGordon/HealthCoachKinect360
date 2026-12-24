@@ -125,6 +125,8 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
   - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, `reps.c`
     counts by those how often they have done an exercise, and `mirror.c` makes a picture of the player's skin; `player.c`
     joins them into the `PlayerView` that the coach gets.
+  - `align.c` finds how the sensor's colour lens lies to its depth camera's, and `skin.c` gives the mirror the player's own
+    colours by that.
   - `scene.c` draws what a sensor would see of somebody in a room, and `film.c` has them do what the coach shows: for the
     tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
@@ -150,6 +152,11 @@ What to keep in mind:
   stands nearer, the floor is out of sight, black trousers say nothing. `sh tests/run.sh`'s `room_test` prints, for a story that
   fails, a line every third of a second and a picture of its worst moment. A room of the user's that goes wrong becomes a story.
   `tests/home_test.c` puts the player into a hundred homes furnished at random (`HOMES=300 sh tests/run.sh ...` for more).
+- **Whatever changes in `align.c` or `skin.c`** goes through `tests/colour_test.c`: somebody drawn, red on the one side and blue
+  on the other, in a green room, before sensors whose lenses lie otherwise. The coach shows the player in their own colours only
+  once told to, `mac/live.sh do own-colours on`; with `drawn-colours on` somebody drawn has some to show, without the camera.
+  **No frame that `shot` takes has a real player's colours in it** (`CoachInput.pale`); only `see colour` and `see colour-raw`
+  fetch the camera's own picture.
 - **Whatever changes in `reps.c`** goes through `tests/reps_test.c`: every exercise done ten ways (slower, half as far, the arms
   anyhow, one side only), and what mustn't count: standing, walking about, scratching, stretching, bending down.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,

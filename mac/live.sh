@@ -26,6 +26,11 @@
 #                                       turns the depth picture round, should it come as in a looking-glass
 #                         drawn on|off  somebody drawn does the exercises before the coach, as the Kinect would
 #                                       see them; the camera isn't asked for anything
+#                         own-colours on|off|again
+#                                       shows the player in their own colours, once the camera sends them and it is
+#                                       known how its two lenses lie; again: finds that out anew
+#                         drawn-colours on|off
+#                                       somebody drawn has colours, too
 #                         tilt -27..27  the Kinect's motor turns its head to so many degrees above level
 #                         ears off|ask|once|on  whether there are microphones; a piece of 16 ms; how loud it is
 #                                       all the time, and that two claps start a workout, pause it and carry on
@@ -41,7 +46,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,40s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,45s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift

@@ -22,6 +22,12 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint16_t taken[OUTLINE_PLACES];
 static uint32_t number;
 static int32_t gravity[3];
+// The camera's colour picture is one colour all over; whether it is lent, how often it was asked for, and whether it was asked
+// for again before it was given back.
+static uint8_t coloured[COLOUR_BYTES];
+static bool lent;
+static uint32_t asked;
+static bool twice;
 
 int32_t xsdk_thread_sleep(uint32_t milliseconds)
 {
@@ -50,14 +56,41 @@ void sensor_read(SensorState *state)
 	pthread_mutex_unlock(&lock);
 }
 
-uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after)
+uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after, uint32_t *came_us)
 {
 	pthread_mutex_lock(&lock);
 	const uint32_t last = number;
 	if (last != after)
 		memcpy(to, taken, sizeof taken);
+	*came_us = last * 33333;
 	pthread_mutex_unlock(&lock);
 	return last;
+}
+
+const uint8_t *camera_colour(uint32_t came_us)
+{
+	pthread_mutex_lock(&lock);
+	twice = twice || lent;
+	lent = came_us == number * 33333;
+	const bool have = lent;
+	asked++;
+	pthread_mutex_unlock(&lock);
+	return have ? coloured : NULL;
+}
+
+void camera_colour_done(void)
+{
+	pthread_mutex_lock(&lock);
+	lent = false;
+	pthread_mutex_unlock(&lock);
+}
+
+static uint32_t times_asked(void)
+{
+	pthread_mutex_lock(&lock);
+	const uint32_t times = asked;
+	pthread_mutex_unlock(&lock);
+	return times;
 }
 
 static void check(bool good, const char *what)
@@ -88,10 +121,11 @@ static void take(Film *film)
 // Whatever the coach's thread looks at stands still while it does.
 static uint32_t sum_of(const PlayerView *view)
 {
-	const uint8_t *const bytes = (const uint8_t *)view;
+	static uint32_t words[sizeof *view / 4];
+	memcpy(words, view, sizeof words);
 	uint32_t sum = 0;
-	for (size_t i = 0; i < sizeof *view; i++)
-		sum = sum * 31 + bytes[i];
+	for (size_t i = 0; i < sizeof words / sizeof words[0]; i++)
+		sum = sum * 31 + words[i];
 	return sum;
 }
 
@@ -138,7 +172,7 @@ int main(void)
 	const uint32_t done = view ? view->count : 0;
 	check(looks > 80 && changed == 0 && forward && last > 100, "what the coach looks at stands still");
 	size_t length = player_watch_describe(text, sizeof text);
-	check(length < 500 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
+	check(length < 800 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
 		"it says how it goes");
 	printf("%s\n", text);
 	(void)player_watch_command("drawn", "off");
@@ -170,8 +204,48 @@ int main(void)
 	check(view && view->stand == PLAYER_WELL && view->body.found && view->turn == 2 && view->count == 0, "somebody before the camera is seen");
 	check(view && fabsf(view->away - film.scene.away) < 0.15f, "and where they are");
 	length = player_watch_describe(text, sizeof text);
-	check(length < 500 && strstr(text, "\"from\":\"camera\""), "it says that they are the camera's");
+	check(length < 800 && strstr(text, "\"from\":\"camera\""), "it says that they are the camera's");
+	check(!player_watch_drawn() && view && view->mirror.own == 0.0f, "and shows them as ever");
+
+	// In their own colours, if somebody asks for that.
+	check(times_asked() == 0, "nobody asks for the camera's colour pictures unless told to");
+	check(player_watch_command("own-colours", "on") && !player_watch_command("own-colours", "maybe"), "now they are wanted");
+	for (uint32_t i = 0; i < 20; i++) {
+		take(&film);
+		(void)xsdk_thread_sleep(28);
+	}
+	check(times_asked() > 5, "so they are asked for");
+	task = (PlayerTask){ .move = MOVE_JACKS, .side = LEFT, .turn = 3 };
+	player_watch_set(&task);
+	check(player_watch_command("drawn-colours", "on") && player_watch_command("drawn", "on"), "somebody drawn has colours, too");
+	// Once it is found how the lens lies, however slow the machine.
+	bool own = false;
+	for (uint32_t i = 0; i < 450 && !own; i++) {
+		(void)xsdk_thread_sleep(100);
+		(void)player_watch_describe(text, sizeof text);
+		own = strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"own\":1.00,") && !strstr(text, "\"colour_us\":0,");
+	}
+	view = player_watch_see();
+	check(own && view && view->mirror.own == 1.0f && view->mirror.coloured, "and is seen in them");
+	check(view && player_watch_drawn(), "it is known that they are drawn");
 	printf("%s\n", text);
+	const uint32_t before_off = times_asked();
+	check(player_watch_command("own-colours", "off"), "they are no longer wanted");
+	for (uint32_t i = 0; i < 50 && own; i++) {
+		(void)xsdk_thread_sleep(100);
+		(void)player_watch_describe(text, sizeof text);
+		own = !strstr(text, "\"own\":0.00,\"colour_us\":0,");
+	}
+	view = player_watch_see();
+	check(!own && view && view->mirror.own == 0.0f && !view->mirror.coloured, "and they go");
+	(void)player_watch_command("drawn", "off");
+	for (uint32_t i = 0; i < 20; i++) {
+		take(&film);
+		(void)xsdk_thread_sleep(28);
+	}
+	(void)player_watch_describe(text, sizeof text);
+	check(strstr(text, "\"from\":\"camera\"") && times_asked() == before_off, "nor is the camera asked for any");
+	check(!twice, "each picture that was lent was given back");
 	player_watch_stop();
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;

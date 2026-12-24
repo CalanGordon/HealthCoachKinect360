@@ -300,7 +300,7 @@ static void draw_bones(const Vec lens[JOINTS], const uint32_t argb[JOINTS], floa
 
 // The depth picture, darkened, though less where outline.c has the player; over it the joints that were found, green,
 // or red for those that are 10 cm off or more; and over them the true ones, thin and white.
-static void draw_picture(bool found)
+static void show_moment(bool found)
 {
 	for (uint32_t y = 0; y < DEPTH_ROWS * LARGER; y++) {
 		for (uint32_t x = 0; x < DEPTH_COLUMNS * LARGER; x++) {
@@ -481,11 +481,11 @@ static void play(uint32_t number, Film *film)
 			compare(film, found, i >= begins);
 		if (i >= SETTLING && all_off(found) > most_off) {
 			most_off = all_off(found);
-			draw_picture(found);
+			show_moment(found);
 			worst = canvas;
 		}
 		if (i == shown) {
-			draw_picture(found);
+			show_moment(found);
 			write_picture(&canvas, move_key(id), "");
 		}
 	}

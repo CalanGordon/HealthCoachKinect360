@@ -7,17 +7,22 @@
 #include "app_log.h"
 #include "camera.h"
 #include "clock.h"
+#include "colour.h"
 #include "film.h"
 #include "follow.h"
 #include "put.h"
 #include "sensor.h"
+#include "skin.h"
 #include "threads.h"
 #include "xsdk/thread.h"
 
 enum {
-	// One that the coach looks at, one that is ready for it, and one being made.
+	// One that is looked at, one that is ready to be, and one being made: of the coach's views, and of the drawn player's
+	// colour pictures.
 	VIEWS = 3,
 	POLL_MS = 3,
+	// If finding the player has taken longer than this, a look at how the lenses lie waits for a better time.
+	LATE_US = 28000,
 	// The drawn player is held against what is known of them over these pictures.
 	CHECK_FROM = 60,
 	CHECK_TO = 240,
@@ -30,6 +35,11 @@ static const double PATIENCE_SECONDS = 1.0;
 static const double AWAY_SECONDS = 60.0;
 // How far the joints of somebody drawn may be off on average, metres.
 static const float JOINTS_OFF_MOST = 0.08f;
+// How far the drawn colour lens lies from the usual one, aside and down, and how near to that it must be found, places of the
+// colour picture.
+static const float DRAWN_ASIDE = 7.0f;
+static const float DRAWN_DOWN = -5.0f;
+static const float LENS_OFF_MOST = 4.0f;
 
 // What the link is told, and the log: of pictures that were drawn, or the camera's.
 typedef struct {
@@ -46,6 +56,14 @@ typedef struct {
 	float high, down, lean, meter_down;
 	// How far a drawn player's joints are off, metres.
 	float joints_off;
+	// How much of the player's own colours shows, and how long they take; the colour lens as it was found last, if it was, after
+	// so many looks, and by how much it beats any other.
+	float own;
+	uint32_t colour_us;
+	bool lens_found;
+	ColourLens lens;
+	uint32_t looks;
+	float margin;
 } Told;
 
 // Guards all that the threads hand each other: from here to `told`.
@@ -53,15 +71,25 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static PlayerTask task;
 static bool forget;
 static PlayerView views[VIEWS];
+// Whether each is of somebody drawn.
+static bool view_drawn[VIEWS];
 static uint32_t looked_at, ready, making;
 static double ready_at;
 static bool drawn_wanted;
-// The drawn player's last picture, its number, and how they stood in it.
+// Whether the player is to be seen in their own colours, whether the lens is to be found anew for that, and whether somebody
+// drawn has colours, too.
+static bool own_wanted;
+static bool lens_anew;
+static bool hues_wanted;
+// The drawn player's last picture, its number, and how they stood in it; and its colour picture, VIEWS if it has none.
 static uint16_t drawn_mm[OUTLINE_PLACES];
 static uint32_t drawn_number;
 static uint32_t drawn_us;
 static Vec drawn_up;
 static Vec drawn_joint[JOINTS];
+static uint8_t hues[VIEWS][COLOUR_BYTES];
+static uint32_t hue_ready = VIEWS;
+static uint32_t hue_looked_at = VIEWS;
 static Told told;
 
 static pthread_t thread;
@@ -86,7 +114,26 @@ static float degrees(float radians)
 	return radians * 57.29578f;
 }
 
+// One of three that is neither of two.
+static uint32_t third(uint32_t one, uint32_t other)
+{
+	uint32_t free = 0;
+	while (free == one || free == other)
+		free++;
+	return free;
+}
+
 // The drawn player ---------------------------------------------------------------------------------------------------
+
+// The colour lens that they are seen through, which src/align.c is to find.
+static void drawn_eye(SceneEye *eye)
+{
+	scene_eye_usual(eye);
+	eye->lens.aside += DRAWN_ASIDE;
+	eye->lens.down += DRAWN_DOWN;
+	// It would take long to draw, and tries nothing here.
+	eye->grain = 0.0f;
+}
 
 // Draws them where the camera's thread would otherwise be busy with pictures of its own.
 static void *draw(void *context)
@@ -95,11 +142,15 @@ static void *draw(void *context)
 	threads_move(THREAD_CAMERA, "the drawn player's");
 	static Film film;
 	static uint16_t mm[OUTLINE_PLACES];
+	static SceneEye eye;
+	drawn_eye(&eye);
 	bool on = false;
 	double last = 0.0;
 	while (!ending()) {
 		pthread_mutex_lock(&lock);
 		const bool wanted = drawn_wanted;
+		const bool coloured = hues_wanted;
+		const uint32_t hue = coloured ? third(hue_ready, hue_looked_at) : VIEWS;
 		const PlayerTask now_task = task;
 		pthread_mutex_unlock(&lock);
 		if (!wanted) {
@@ -117,12 +168,15 @@ static void *draw(void *context)
 		Skeleton placed;
 		film_show(&film, now_task.move, now_task.side);
 		film_next(&film, fmin(now - last, 0.2), mm, &placed);
+		if (coloured)
+			scene_colours(&film.scene, &placed, &eye, true, hues[hue]);
 		last = now;
 		const uint32_t took = clock_us() - began;
 		pthread_mutex_lock(&lock);
 		memcpy(drawn_mm, mm, sizeof mm);
 		drawn_up = scene_up(&film.scene);
 		follow_joints(&placed, drawn_joint);
+		hue_ready = hue;
 		drawn_us = smoothed(drawn_us, took);
 		drawn_number++;
 		pthread_mutex_unlock(&lock);
@@ -138,12 +192,14 @@ static void *draw(void *context)
 typedef struct {
 	bool drawn;
 	uint32_t number;
-	// How often the sensor had been plugged in or out by then.
+	// When the camera's came; and how often the sensor had been plugged in or out by then.
+	uint32_t came_us;
 	uint32_t plugs;
 	uint16_t mm[OUTLINE_PLACES];
 	Vec up;
-	// Where the joints of somebody drawn are.
+	// Where the joints of somebody drawn are, and which of `hues` has their colours, VIEWS for none.
 	Vec joint[JOINTS];
+	uint32_t hue;
 } Picture;
 
 // Waits for a picture newer than the one there is, for a little while.
@@ -153,7 +209,7 @@ static bool next_picture(Picture *picture)
 	const bool drawn = drawn_wanted;
 	// What either source had before is old by now.
 	if (drawn != picture->drawn)
-		picture->number = drawn ? drawn_number : camera_depth(picture->mm, 0);
+		picture->number = drawn ? drawn_number : camera_depth(picture->mm, 0, &picture->came_us);
 	picture->drawn = drawn;
 	const uint32_t before = picture->number;
 	if (drawn && drawn_number != before) {
@@ -161,10 +217,12 @@ static bool next_picture(Picture *picture)
 		memcpy(picture->joint, drawn_joint, sizeof picture->joint);
 		picture->up = drawn_up;
 		picture->number = drawn_number;
+		picture->hue = hue_ready;
+		hue_looked_at = hue_ready;
 	}
 	pthread_mutex_unlock(&lock);
 	if (!drawn) {
-		picture->number = camera_depth(picture->mm, before);
+		picture->number = camera_depth(picture->mm, before, &picture->came_us);
 		SensorState sensor;
 		sensor_read(&sensor);
 		// Its x is left out until it is known which way it counts: the floor tells how far the sensor leans.
@@ -204,6 +262,33 @@ static void check_drawn(const Told *now)
 		(unsigned)now->slowest_us, (unsigned)now->draw_us);
 }
 
+// Gives the view the player's own colours, or takes them away if nobody wants them.
+static void take_colours(Skin *skin, const Picture *picture, const Outline *outline, bool wanted, float passed, bool late,
+	Mirror *mirror)
+{
+	const uint8_t *hue = NULL;
+	if (wanted && picture->drawn)
+		hue = picture->hue < VIEWS ? hues[picture->hue] : NULL;
+	else if (wanted)
+		hue = camera_colour(picture->came_us);
+	skin_take(skin, outline, hue, passed, late, mirror);
+	if (!picture->drawn)
+		camera_colour_done();
+}
+
+static void tell_lens(const Told *now)
+{
+	app_log("player: the colour lens lies %.1f aside and %.1f down, %s, found after %u looks; no other fits as well, by %.2f",
+		(double)now->lens.aside, (double)now->lens.down, now->lens.mirrored ? "as in a looking-glass" : "the right way round",
+		(unsigned)now->looks, (double)now->margin);
+	if (!now->drawn)
+		return;
+	SceneEye eye;
+	drawn_eye(&eye);
+	app_check("player: the lens that somebody drawn is seen through is found", !now->lens.mirrored &&
+		fabsf(now->lens.aside - eye.lens.aside) < LENS_OFF_MOST && fabsf(now->lens.down - eye.lens.down) < LENS_OFF_MOST);
+}
+
 static const char *floor_known(FloorKnown floor)
 {
 	return floor == FLOOR_SEEN ? "what is seen of it" : floor == FLOOR_BY_FEET ? "the player's feet"
@@ -221,14 +306,17 @@ static void tell(const Told *before, const Told *now)
 		said_at = 0;
 	}
 	if (now->floor != said && (said_at == 0 || now->pictures - said_at >= 60)) {
-		app_log("player: the lens is %.2f m above the floor, by %s; it looks %.1f degrees down and leans by %.1f; the accelerometer says "
-			"%.1f down", (double)now->high, floor_known(now->floor), (double)now->down, (double)now->lean, (double)now->meter_down);
+		app_log("player: the lens is %.2f m above the floor, by %s; it looks %.1f degrees down and leans by %.1f; the accelerometer "
+			"says %.1f down", (double)now->high, floor_known(now->floor), (double)now->down, (double)now->lean,
+			(double)now->meter_down);
 		said = now->floor;
 		said_at = now->pictures;
 	}
 	if (now->stand != before->stand)
 		app_log("player: %s, %.2f m away, joints %s", player_stand_name(now->stand), (double)now->away,
 			now->found ? "found" : "not found");
+	if (now->lens_found && !before->lens_found)
+		tell_lens(now);
 }
 
 static void *watch(void *context)
@@ -240,11 +328,13 @@ static void *watch(void *context)
 	if (!NT_SUCCESS(status))
 		app_log("player: xsdk_thread_set_priority failed: 0x%08X", (unsigned)status);
 	static Player player;
-	static Picture picture;
+	static Skin skin;
+	static Picture picture = { .hue = VIEWS };
 	uint32_t plugs = 0;
 	double last = 0.0;
 	Told now = { .pictures = 0 };
 	player_start(&player);
+	skin_start(&skin);
 	while (!ending()) {
 		if (!next_picture(&picture)) {
 			(void)xsdk_thread_sleep(POLL_MS);
@@ -256,6 +346,9 @@ static void *watch(void *context)
 		if (now.pictures == 0 || picture.drawn != now.drawn || came - last > AWAY_SECONDS) {
 			app_log("player: watching %s", picture.drawn ? "somebody drawn" : "the Kinect's pictures");
 			player_start(&player);
+			// The lenses stay as they are, unless they are others.
+			if (now.pictures == 0 || picture.drawn != now.drawn)
+				skin_start(&skin);
 			now = (Told){ .drawn = picture.drawn };
 			plugs = picture.plugs;
 		}
@@ -263,10 +356,12 @@ static void *watch(void *context)
 		const PlayerTask wanted = task;
 		const bool anew = forget;
 		forget = false;
-		making = 0;
-		while (making == looked_at || making == ready)
-			making++;
+		const bool own = own_wanted;
+		const bool other_lens = lens_anew;
+		lens_anew = false;
+		making = third(looked_at, ready);
 		PlayerView *const view = &views[making];
+		view_drawn[making] = picture.drawn;
 		const uint32_t draw_us = drawn_us;
 		pthread_mutex_unlock(&lock);
 		// Whoever plugged it in again may have put it elsewhere.
@@ -278,6 +373,10 @@ static void *watch(void *context)
 		player_set(&player, &wanted);
 		player_take(&player, picture.mm, picture.up, (float)passed, view);
 		const uint32_t took = clock_us() - began;
+		if (other_lens)
+			skin_start(&skin);
+		take_colours(&skin, &picture, &player.outline, own, (float)passed, took > LATE_US, &view->mirror);
+		const uint32_t coloured = clock_us() - began - took;
 		last = came;
 
 		const Told before = now;
@@ -301,6 +400,12 @@ static void *watch(void *context)
 		now.lean = degrees(atan2f(outline->up.x, outline->up.y));
 		now.meter_down = degrees(atan2f(-player.up.z, player.up.y));
 		now.joints_off = now.drawn ? joints_off(&view->body, picture.joint) : 0.0f;
+		now.own = view->mirror.own;
+		now.colour_us = own ? smoothed(now.colour_us, coloured) : 0;
+		now.lens_found = skin.found;
+		now.lens = skin.next;
+		now.looks = skin.align.looks;
+		now.margin = align_margin(&skin.align);
 		pthread_mutex_lock(&lock);
 		ready = making;
 		ready_at = clock_seconds();
@@ -355,13 +460,23 @@ const PlayerView *player_watch_see(void)
 	return any ? &views[looked_at] : NULL;
 }
 
+bool player_watch_drawn(void)
+{
+	return view_drawn[looked_at];
+}
+
 bool player_watch_command(const char *name, const char *value)
 {
 	const bool on = strcmp(value, "on") == 0;
-	if (strcmp(name, "drawn") != 0 || (!on && strcmp(value, "off") != 0) || !drawing)
+	const bool own = strcmp(name, "own-colours") == 0;
+	const bool again = own && strcmp(value, "again") == 0;
+	bool *const wanted = own ? &own_wanted : strcmp(name, "drawn") == 0 ? &drawn_wanted
+		: strcmp(name, "drawn-colours") == 0 ? &hues_wanted : NULL;
+	if (!wanted || (!on && !again && strcmp(value, "off") != 0) || !running || !drawing)
 		return false;
 	pthread_mutex_lock(&lock);
-	drawn_wanted = on;
+	*wanted = on || again;
+	lens_anew = lens_anew || again;
 	pthread_mutex_unlock(&lock);
 	return true;
 }
@@ -375,10 +490,13 @@ size_t player_watch_describe(char *text, size_t bytes)
 	return put(text, bytes,
 		"\"from\":\"%s\",\"pictures\":%u,\"gap_us\":%u,\"take_us\":%u,\"slowest_us\":%u,\"draw_us\":%u,\"stand\":\"%s\","
 		"\"away\":%.2f,\"found\":%s,\"size\":%.2f,\"off\":%.2f,\"count\":%u,\"at\":%.2f,\"reach\":%.2f,\"floor\":%s,\"high\":%.2f,"
-		"\"down\":%.1f,\"lean\":%.1f,\"meter_down\":%.1f,\"joints_off_mm\":%.0f",
+		"\"down\":%.1f,\"lean\":%.1f,\"meter_down\":%.1f,\"joints_off_mm\":%.0f,\"own\":%.2f,\"colour_us\":%u,\"lens_found\":%s,"
+		"\"lens_aside\":%.1f,\"lens_down\":%.1f,\"lens_mirrored\":%s,\"looks\":%u,\"margin\":%.2f",
 		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
 		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), (double)now.away,
 		now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (double)now.at, (double)now.reach,
 		now.floor == FLOOR_SEEN ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,
-		(double)now.joints_off * 1000.0);
+		(double)now.joints_off * 1000.0, (double)now.own, (unsigned)now.colour_us, now.lens_found ? "true" : "false",
+		(double)now.lens.aside, (double)now.lens.down, now.lens.mirrored ? "true" : "false", (unsigned)now.looks,
+		(double)now.margin);
 }

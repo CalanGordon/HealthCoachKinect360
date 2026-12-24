@@ -113,8 +113,13 @@ void camera_read(CameraState *state);
 // The state as JSON's fields, without the braces; the length.
 size_t camera_describe(char *text, size_t bytes);
 // The last small depth picture, millimetres (src/depth.h), unless it is the one numbered `after`; its number, or 0 if there
-// is none yet.
-uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after);
+// is none yet; and when it came, on clock_us's clock.
+uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after, uint32_t *came_us);
+// For one thread alone: the colour picture that came the nearest to a time (src/colour.h), or NULL if none came within a
+// twentieth of a second of it. It stays as it is until the thread asks for another one or says that it is done with it. They
+// are kept only for as long as somebody asks for them, so the first call finds none.
+const uint8_t *camera_colour(uint32_t came_us);
+void camera_colour_done(void);
 
 typedef enum { CAMERA_LOOK_DEPTH, CAMERA_LOOK_COLOUR } CameraLook;
 

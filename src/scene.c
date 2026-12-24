@@ -12,6 +12,9 @@ enum {
 // From BODY on it is the player.
 typedef enum { NOTHING, ROOM, OTHER, BODY, HAIR, DARK } Thing;
 
+// What is seen of somebody, by its colour.
+typedef enum { SKIN, HAIRS, SHIRT, TROUSERS, SHOES, WEARS } Wear;
+
 typedef struct {
 	Vec at;
 	float r;
@@ -21,11 +24,14 @@ typedef struct {
 typedef struct {
 	Ball from, to;
 	Thing thing;
+	Wear wear;
 } Cone;
 
 typedef struct {
 	Cone cones[CONES_MAX];
 	uint32_t count;
+	// What the next ones wear.
+	Wear wear;
 } Shape;
 
 // What one eye sees: how far along the lens's own axis each place is, metres, 0 for nothing; what is there; and how
@@ -136,7 +142,7 @@ void scene_place(const Scene *scene, const Skeleton *figure, Skeleton *placed)
 static void join(Shape *shape, Ball from, Ball to, Thing thing)
 {
 	if (shape->count < CONES_MAX)
-		shape->cones[shape->count++] = (Cone){ from, to, thing };
+		shape->cones[shape->count++] = (Cone){ from, to, thing, shape->wear };
 }
 
 // Each ball with every other, which fills what lies between them well enough.
@@ -155,7 +161,9 @@ static void shape_limbs(Shape *shape, const Skeleton *skeleton, float thick, int
 	const Vec elbow = skeleton->elbow[side];
 	const Vec wrist = skeleton->wrist[side];
 	const Vec hand = skeleton->hand[side];
+	shape->wear = SHIRT;
 	join(shape, (Ball){ shoulder, 0.060f * thick }, (Ball){ elbow, 0.042f * thick }, arm);
+	shape->wear = SKIN;
 	const Ball below = { vec_mix(elbow, wrist, 0.30f), 0.041f * thick };
 	join(shape, (Ball){ elbow, 0.041f * thick }, below, arm);
 	join(shape, below, (Ball){ wrist, 0.028f * thick }, arm);
@@ -169,11 +177,13 @@ static void shape_limbs(Shape *shape, const Skeleton *skeleton, float thick, int
 	const Vec bulge = vec_along(vec_sub(knee, vec_mix(hip, ankle, 0.5f)), skeleton->hips.forward, 0.05f);
 	const Vec front = vec_square(bulge, shin, skeleton->hips.forward);
 	const Ball calf = { vec_along(vec_mix(knee, ankle, 0.30f), front, -0.018f), 0.054f * thick };
+	shape->wear = TROUSERS;
 	join(shape, (Ball){ hip, 0.088f * thick }, (Ball){ knee, 0.056f * thick }, thigh);
 	join(shape, (Ball){ knee, 0.054f * thick }, calf, leg);
 	join(shape, calf, (Ball){ ankle, 0.036f * thick }, leg);
 	const Ball foot[] = { { skeleton->heel[side], 0.040f * thick }, { skeleton->toe[side], 0.030f * thick },
 		{ ankle, 0.038f * thick } };
+	shape->wear = SHOES;
 	join_all(shape, foot, 3, leg);
 }
 
@@ -196,13 +206,16 @@ static void shape_body(const Scene *scene, const Skeleton *skeleton, bool other,
 	}
 	const Ball belly[] = { { skeleton->hip[LEFT], 0.090f * thick }, { skeleton->hip[RIGHT], 0.090f * thick },
 		{ vec_along(skeleton->waist, skeleton->hips.up, -0.06f * size), 0.115f * thick } };
+	shape->wear = TROUSERS;
 	join_all(shape, belly, 3, skin);
 	const Vec ribs = vec_along(skeleton->chest_at, chest->up, -0.115f * size);
 	const Ball breast[] = { { vec_along(skeleton->chest_at, chest->right, -0.130f * size), 0.078f * thick },
 		{ vec_along(skeleton->chest_at, chest->right, 0.130f * size), 0.078f * thick },
 		{ vec_along(ribs, chest->right, -0.055f * size), 0.100f * thick },
 		{ vec_along(ribs, chest->right, 0.055f * size), 0.100f * thick }, { skeleton->waist, 0.110f * thick } };
+	shape->wear = SHIRT;
 	join_all(shape, breast, 5, skin);
+	shape->wear = SKIN;
 	join(shape, (Ball){ vec_along(skeleton->chest_at, chest->up, 0.02f * size), 0.054f * size },
 		(Ball){ vec_along(skeleton->neck, head->up, 0.085f * size), 0.048f * size }, skin);
 	const Vec skull = skeleton->skull;
@@ -211,6 +224,7 @@ static void shape_body(const Scene *scene, const Skeleton *skeleton, bool other,
 	const Ball crown = { vec_along(vec_along(skull, head->up, 0.022f * size), head->forward, -0.016f * size), 0.098f * size };
 	const Ball nape = { vec_along(vec_along(skull, head->up, -0.020f * size), head->forward, -0.034f * size), 0.080f * size };
 	join(shape, brow, chin, skin);
+	shape->wear = HAIRS;
 	join(shape, crown, nape, other ? OTHER : HAIR);
 }
 
@@ -462,5 +476,280 @@ void scene_see(const Scene *scene, const Skeleton *placed, uint16_t mm[PLACES], 
 		mm[place] = nothing ? 0 : in_steps(&table, lens.far[from], off);
 		if (player)
 			player[place] = mm[place] != 0 && lens.thing[from] >= BODY;
+	}
+}
+
+// In colours -----------------------------------------------------------------------------------------------------------
+
+enum {
+	LOOK_COLUMNS = COLOUR_WIDTH / 2,
+	LOOK_ROWS = COLOUR_HEIGHT / 2,
+};
+
+// Red, green and blue, in shares of the brightest.
+typedef struct {
+	float part[3];
+} Paint;
+
+// How the colour lens looks: the way of each of its columns and rows, x and y to 1 along its axis; and how far from the
+// depth camera's lens it stands, along x.
+typedef struct {
+	uint32_t columns, rows;
+	float x[LOOK_COLUMNS];
+	float y[LOOK_ROWS];
+	float aside;
+} Looks;
+
+// Whatever is in the room is of a colour between these two: greens, or beiges.
+static const Paint GREENS[2] = { { { 0.15f, 0.42f, 0.18f } }, { { 0.33f, 0.72f, 0.37f } } };
+static const Paint BEIGES[2] = { { { 0.44f, 0.38f, 0.30f } }, { { 0.80f, 0.75f, 0.66f } } };
+
+void scene_eye_usual(SceneEye *eye)
+{
+	*eye = (SceneEye){ .light = 1.0f, .grain = 0.01f, .lamp = { 0.9f, 2.3f, -0.8f }, .wall = WALL_CHEQUERED, .seed = 1 };
+	colour_lens_usual(&eye->lens);
+}
+
+// The other way round from colour_seen: which way a place of the colour picture looks.
+static void set_looks(const ColourLens *lens, bool quick, Looks *looks)
+{
+	const uint32_t each = quick ? 4 : 2;
+	looks->columns = COLOUR_WIDTH / each;
+	looks->rows = COLOUR_HEIGHT / each;
+	float unused;
+	for (uint32_t i = 0; i < looks->columns; i++) {
+		const float at = (float)(i * each) + (float)(each - 1) / 2.0f;
+		const float across = lens->mirrored ? (COLOUR_WIDTH - 1) - at : at;
+		const float column = (across - (COLOUR_WIDTH - 1) / 2.0f - lens->aside) / (4.0f * lens->size) + (DEPTH_COLUMNS - 1) / 2.0f;
+		depth_place(column, 0.0f, 1000.0f, &looks->x[i], &unused, &unused);
+	}
+	for (uint32_t i = 0; i < looks->rows; i++) {
+		const float at = (float)(i * each) + (float)(each - 1) / 2.0f;
+		const float row = (at - (COLOUR_HEIGHT - 1) / 2.0f - lens->down) / (4.0f * lens->size) + (DEPTH_ROWS - 1) / 2.0f;
+		depth_place(0.0f, row, 1000.0f, &unused, &looks->y[i], &unused);
+	}
+	depth_place((DEPTH_COLUMNS - 1) / 2.0f + lens->near / (4.0f * lens->size), 0.0f, 1000.0f, &looks->aside, &unused, &unused);
+}
+
+static Paint mixed(Paint from, Paint to, float share)
+{
+	Paint paint;
+	for (uint32_t i = 0; i < 3; i++)
+		paint.part[i] = from.part[i] + (to.part[i] - from.part[i]) * share;
+	return paint;
+}
+
+// A colour of the room's: its darkest at 0, its lightest at 1.
+static Paint room_paint(const SceneEye *eye, float light)
+{
+	const Paint *const two = eye->dress == DRESS_TOLD_APART ? GREENS : BEIGES;
+	return mixed(two[0], two[1], light);
+}
+
+static Paint wall_paint(const SceneEye *eye, float x, float y)
+{
+	if (eye->wall == WALL_CHEQUERED)
+		return room_paint(eye, ((int)floorf(x / 0.25f) + (int)floorf(y / 0.25f)) % 2 ? 1.0f : 0.0f);
+	if (eye->wall == WALL_BOOKS) {
+		// Every 4 cm another book, on boards a foot apart.
+		const float shelf = y / 0.32f;
+		uint32_t seed = (uint32_t)((int)floorf(shelf) * 7919 + (int)floorf(x / 0.04f) * 104729 + 1);
+		(void)roll(&seed);
+		(void)roll(&seed);
+		return room_paint(eye, shelf - floorf(shelf) < 0.08f ? 0.0f : 1.4f * even(&seed) - 0.2f);
+	}
+	return room_paint(eye, 1.0f);
+}
+
+// What of the room a look from `from` meets, seen as the room has it: its paint, and how far that is.
+static float meet_room(const Scene *scene, const SceneEye *eye, Vec from, Vec way, Paint *paint)
+{
+	float far = 0.0f;
+	Vec unused = from;
+	if (way.y < -1e-4f) {
+		nearer(&far, &unused, -from.y / way.y, from);
+		*paint = room_paint(eye, 0.25f);
+	}
+	const float before = far;
+	if (way.z > 1e-4f)
+		nearer(&far, &unused, scene->wall / way.z, from);
+	if (far != before)
+		*paint = wall_paint(eye, from.x + way.x * far, from.y + way.y * far);
+	if (scene->sofa) {
+		const float bare = far;
+		nearer(&far, &unused, meet_box(from, way, vec(-1.0f, 0.0f, scene->wall - 0.95f), vec(1.0f, 0.42f, scene->wall)), from);
+		nearer(&far, &unused, meet_box(from, way, vec(-1.0f, 0.0f, scene->wall - 0.30f), vec(1.0f, 0.85f, scene->wall)), from);
+		if (far != bare)
+			*paint = room_paint(eye, 0.6f);
+	}
+	for (uint32_t i = 0; i < scene->boxes; i++) {
+		const float bare = far;
+		nearer(&far, &unused, meet_box(from, way, scene->box[i].low, scene->box[i].high), from);
+		if (far != bare)
+			*paint = room_paint(eye, 0.15f * (float)(i % 6));
+	}
+	return far;
+}
+
+// What somebody wears where a look meets them, at `at` as the lens has it.
+static Paint worn(const Scene *scene, const Skeleton *placed, const SceneEye *eye, const Cone *cone, Vec at)
+{
+	static const Paint skin = { { 0.72f, 0.50f, 0.40f } };
+	static const Paint hair = { { 0.17f, 0.11f, 0.09f } };
+	static const Paint clothes[DRESSES][3] = {
+		[DRESS_TOLD_APART] = { { { 0.76f, 0.13f, 0.13f } }, { { 0.12f, 0.15f, 0.36f } }, { { 0.86f, 0.86f, 0.86f } } },
+		[DRESS_GREY] = { { { 0.45f, 0.46f, 0.48f } }, { { 0.20f, 0.26f, 0.40f } }, { { 0.70f, 0.70f, 0.70f } } },
+		[DRESS_LIGHT] = { { { 0.85f, 0.84f, 0.82f } }, { { 0.62f, 0.56f, 0.46f } }, { { 0.80f, 0.80f, 0.80f } } },
+		[DRESS_BLACK] = { { { 0.07f, 0.07f, 0.08f } }, { { 0.06f, 0.06f, 0.07f } }, { { 0.10f, 0.10f, 0.10f } } },
+	};
+	static const Paint right_side = { { 0.14f, 0.24f, 0.78f } };
+	if (cone->thing == OTHER)
+		return room_paint(eye, 0.2f * (float)cone->wear);
+	if (cone->thing == DARK)
+		return (Paint){ { 0.04f, 0.04f, 0.04f } };
+	if (cone->wear == SKIN || cone->wear == HAIRS)
+		return cone->wear == SKIN ? skin : hair;
+	const Paint *const cloth = &clothes[eye->dress][cone->wear - SHIRT];
+	if (cone->wear != SHIRT || eye->dress != DRESS_TOLD_APART)
+		return *cloth;
+	const Vec chest = to_lens(scene, placed->chest_at);
+	const Vec right = vec_sub(to_lens(scene, vec_along(placed->chest_at, placed->chest.right, 1.0f)), chest);
+	return vec_dot(vec_sub(at, chest), right) > 0.0f ? right_side : *cloth;
+}
+
+// Makes from and to take in all looks between two of their slopes; what lies beyond the picture reaches to its edge.
+static void looks_between(const float *looks, uint32_t count, float least, float most, uint32_t *from, uint32_t *to)
+{
+	const float first = looks[0];
+	const float last = looks[count - 1];
+	least = fminf(least, fmaxf(first, last));
+	most = fmaxf(most, fminf(first, last));
+	for (uint32_t i = 0; i < count; i++) {
+		if (looks[i] < least || looks[i] > most)
+			continue;
+		*from = i < *from ? i : *from;
+		*to = i > *to ? i : *to;
+	}
+}
+
+// The looks that a ball may be met by, from the first to the last.
+static void looks_around(const Looks *looks, Ball ball, uint32_t from[2], uint32_t to[2])
+{
+	const float near = fmaxf(ball.at.z - ball.r, 0.1f);
+	const float x[2] = { fminf(ball.at.x - ball.r, (ball.at.x - ball.r) / ball.at.z * near) / near,
+		fmaxf(ball.at.x + ball.r, (ball.at.x + ball.r) / ball.at.z * near) / near };
+	const float y[2] = { fminf(ball.at.y - ball.r, (ball.at.y - ball.r) / ball.at.z * near) / near,
+		fmaxf(ball.at.y + ball.r, (ball.at.y + ball.r) / ball.at.z * near) / near };
+	looks_between(looks->x, looks->columns, x[0], x[1], &from[0], &to[0]);
+	looks_between(looks->y, looks->rows, y[0], y[1], &from[1], &to[1]);
+}
+
+// Darkens what the lamp doesn't reach of the room.
+static void shade_room(const Scene *scene, const Shape *shape, const SceneEye *eye, const Looks *looks, const float *far,
+	Paint *seen)
+{
+	static Cone cones[CONES_MAX];
+	const Vec lamp = to_lens(scene, eye->lamp);
+	// Everybody within one ball, as the lamp sees them.
+	Vec middle = vec(0.0f, 0.0f, 0.0f);
+	for (uint32_t i = 0; i < shape->count; i++) {
+		cones[i] = shape->cones[i];
+		cones[i].from.at = vec_sub(to_lens(scene, cones[i].from.at), lamp);
+		cones[i].to.at = vec_sub(to_lens(scene, cones[i].to.at), lamp);
+		middle = vec_along(middle, vec_add(cones[i].from.at, cones[i].to.at), 0.5f / (float)shape->count);
+	}
+	float reach = 0.0f;
+	for (uint32_t i = 0; i < shape->count; i++)
+		reach = fmaxf(reach, fmaxf(vec_length(vec_sub(cones[i].from.at, middle)) + cones[i].from.r,
+			vec_length(vec_sub(cones[i].to.at, middle)) + cones[i].to.r));
+	for (uint32_t row = 0; row < looks->rows; row++) {
+		for (uint32_t column = 0; column < looks->columns; column++) {
+			const uint32_t at = row * looks->columns + column;
+			const Vec there = vec(looks->x[column] * far[at] + looks->aside, looks->y[row] * far[at], far[at]);
+			const Vec way = vec_sub(there, lamp);
+			const float along = vec_dot(way, middle) / vec_dot(way, way);
+			if (far[at] <= 0.0f || along <= 0.0f || vec_length(vec_sub(vec_scale(way, along), middle)) > reach)
+				continue;
+			bool dark = false;
+			for (uint32_t i = 0; i < shape->count && !dark; i++) {
+				Vec unused;
+				const float meets = meet_cone(&cones[i], way, &unused);
+				dark = meets > 0.0f && meets < 0.97f;
+			}
+			for (uint32_t k = 0; k < 3 && dark; k++)
+				seen[at].part[k] *= 1.0f - eye->shade;
+		}
+	}
+}
+
+void scene_colours(const Scene *scene, const Skeleton *placed, const SceneEye *eye, bool quick, uint8_t picture[COLOUR_BYTES])
+{
+	static Shape shape;
+	static Looks looks;
+	static float far[LOOK_ROWS * LOOK_COLUMNS];
+	static Paint seen[LOOK_ROWS * LOOK_COLUMNS];
+	set_looks(&eye->lens, quick, &looks);
+	const Vec up = scene_up(scene);
+	const Vec ahead = vec(0.0f, sinf(scene->down), cosf(scene->down));
+	const Vec stands = vec(looks.aside, scene->high, 0.0f);
+	for (uint32_t row = 0; row < looks.rows; row++) {
+		for (uint32_t column = 0; column < looks.columns; column++) {
+			const Vec look = vec(looks.x[column], looks.y[row], 1.0f);
+			const Vec way = vec(look.x, vec_dot(look, up), vec_dot(look, ahead));
+			const uint32_t at = row * looks.columns + column;
+			seen[at] = (Paint){ { 0.0f, 0.0f, 0.0f } };
+			far[at] = meet_room(scene, eye, stands, way, &seen[at]);
+		}
+	}
+	shape.count = 0;
+	if (!scene->nobody)
+		shape_body(scene, placed, false, &shape);
+	if (scene->other)
+		shape_body(scene, scene->other, true, &shape);
+	if (eye->shade > 0.0f && shape.count)
+		shade_room(scene, &shape, eye, &looks, far, seen);
+	for (uint32_t i = 0; i < shape.count; i++) {
+		Cone cone = shape.cones[i];
+		cone.from.at = to_lens(scene, cone.from.at);
+		cone.to.at = to_lens(scene, cone.to.at);
+		cone.from.at.x -= looks.aside;
+		cone.to.at.x -= looks.aside;
+		if (cone.from.at.z < cone.from.r + 0.1f || cone.to.at.z < cone.to.r + 0.1f)
+			continue;
+		uint32_t from[2] = { looks.columns, looks.rows };
+		uint32_t to[2] = { 0, 0 };
+		looks_around(&looks, cone.from, from, to);
+		looks_around(&looks, cone.to, from, to);
+		for (uint32_t row = from[1]; row <= to[1]; row++) {
+			for (uint32_t column = from[0]; column <= to[0]; column++) {
+				const uint32_t at = row * looks.columns + column;
+				const Vec way = vec(looks.x[column], looks.y[row], 1.0f);
+				Vec skin = vec(0.0f, 0.0f, -1.0f);
+				const float there = meet_cone(&cone, way, &skin);
+				if (there <= 0.0f || (far[at] > 0.0f && there >= far[at]))
+					continue;
+				far[at] = there;
+				const Vec met = vec(way.x * there + looks.aside, way.y * there, there);
+				const float light = 0.70f - 0.30f * vec_dot(skin, way) / vec_length(way);
+				const Paint paint = worn(scene, placed, eye, &cone, met);
+				for (uint32_t k = 0; k < 3; k++)
+					seen[at].part[k] = paint.part[k] * light;
+			}
+		}
+	}
+	// Behind which glass each place of a square of four lies.
+	static const uint8_t glass[2][2] = { { 1, 0 }, { 2, 1 } };
+	const float parts[3] = { 255.0f * eye->light * (1.0f + eye->warm), 255.0f * eye->light,
+		255.0f * eye->light * (1.0f - eye->warm) };
+	const uint32_t each = quick ? 4 : 2;
+	uint32_t seed = eye->seed * 2654435761u + 1;
+	for (uint32_t row = 0; row < COLOUR_HEIGHT; row++) {
+		const Paint *const line = &seen[row / each * looks.columns];
+		for (uint32_t column = 0; column < COLOUR_WIDTH; column++) {
+			const uint32_t part = glass[row % 2][(column + eye->swapped) % 2];
+			const float grain = eye->grain > 0.0f ? 255.0f * eye->grain * bell(&seed) : 0.0f;
+			const float value = line[column / each].part[part] * parts[part] + grain + 0.5f;
+			picture[row * COLOUR_WIDTH + column] = value <= 0.0f ? 0 : value >= 255.0f ? 255 : (uint8_t)value;
+		}
 	}
 }

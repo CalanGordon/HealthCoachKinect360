@@ -156,9 +156,11 @@ void depth_turn(uint16_t picture[DEPTH_ROWS * DEPTH_COLUMNS])
 
 void depth_place(float column, float row, float mm, float *x, float *y, float *z)
 {
-	*z = mm / 1000.0f;
-	*x = (MIDDLE_COLUMN - column) * *z / FOCAL;
-	*y = (MIDDLE_ROW - row) * *z / FOCAL;
+	// Whoever wants only one of the three may give the same room for the other two.
+	const float metres = mm / 1000.0f;
+	*x = (MIDDLE_COLUMN - column) * metres / FOCAL;
+	*y = (MIDDLE_ROW - row) * metres / FOCAL;
+	*z = metres;
 }
 
 bool depth_seen(float x, float y, float z, float *column, float *row)

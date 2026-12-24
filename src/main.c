@@ -58,13 +58,22 @@ enum {
 	// The sensor's readings the coach is shown.
 	STRAYS = 180,
 	COMMANDS = 8,
-	STATE_BYTES = 3072,
+	STATE_BYTES = 4096,
 	STATE_WAIT_MS = 200,
 	BAR_X = 520,
 	BAR_Y = 400,
 	BAR_WIDTH = 240,
 	BAR_HEIGHT = 6,
+	// Below the bar a picture of two halves, so many dots wide and high, each dot so many pixels.
+	HALVES_Y = 420,
+	HALVES_ACROSS = 60,
+	HALVES_DOWN = 4,
+	HALVES_DOT = 4,
 };
+
+// The halves' colours: little more than the ground's, and each of a colour's three parts another.
+static const uint32_t HALF_LEFT = 0x00203448;
+static const uint32_t HALF_RIGHT = 0x00482C18;
 
 // How long the camera may take to come to rest before the app ends all the same: longer than a start and a stop together,
 // both by a sensor that hardly answers.
@@ -239,7 +248,7 @@ static When wall_clock(void)
 		.minute = (uint32_t)(local.tm_hour * 60 + local.tm_min) };
 }
 
-static void read_input(const Pad *pad, bool guide_open, double passed)
+static void read_input(const Pad *pad, bool guide_open, bool shot, double passed)
 {
 	static double clock_at;
 	input.passed = passed;
@@ -269,6 +278,7 @@ static void read_input(const Pad *pad, bool guide_open, double passed)
 	ears_read(&ears);
 	input.claps = (CoachClaps){ .on = ears.hears, .pairs = ears.pairs, .began = ears.pair_at };
 	input.player = player_watch_see();
+	input.pale = shot && !player_watch_drawn();
 	LinkState link;
 	link_read(&link);
 	input.link_on = link.on;
@@ -298,13 +308,26 @@ static void act_on(const CoachOutput *output)
 	}
 }
 
-// The name and a bar on a plain ground.
+// The name, a bar and a picture on a plain ground.
 static void draw_opening(void)
 {
+	static uint32_t halves[HALVES_DOWN][DRAW_PICTURE_WIDTH];
+	for (uint32_t row = 0; row < HALVES_DOWN; row++) {
+		// Beyond the last dot as well, which the one before goes over into.
+		for (uint32_t i = 0; i < DRAW_PICTURE_WIDTH; i++)
+			halves[row][i] = i < HALVES_ACROSS / 2 ? HALF_LEFT : HALF_RIGHT;
+	}
 	draw_start(&list);
 	draw_rect(&list, 0.0f, 0.0f, DRAW_WIDTH, DRAW_HEIGHT, UI_INK, UI_INK);
 	(void)draw_text(&list, FONT_TITLE, DRAW_WIDTH / 2.0f, BAR_Y - 34.0f, DRAW_CENTRE, UI_TEXT, TITLE);
 	draw_rect(&list, BAR_X, BAR_Y, BAR_WIDTH, BAR_HEIGHT, UI_GOOD, UI_GOOD);
+	const float right = BAR_X + (float)HALVES_ACROSS * HALVES_DOT;
+	const float below = HALVES_Y + (float)HALVES_DOWN * HALVES_DOT;
+	const float u = (float)HALVES_ACROSS / DRAW_PICTURE_WIDTH;
+	const float v = (float)HALVES_DOWN / DRAW_PICTURE_HEIGHT;
+	draw_picture_strip(&list, (const DrawLetter[2]){ { BAR_X, HALVES_Y, 0.0f, 0.0f }, { right, HALVES_Y, u, 0.0f } },
+		(const DrawLetter[2]){ { BAR_X, below, 0.0f, v }, { right, below, u, v } }, 2);
+	draw_picture(&list, halves[0], 0, HALVES_DOWN, 1.0f);
 }
 
 // Row y of a frame the GPU has resolved into row, each pixel as 0xAARRGGBB. The frame lies in memory as a tiled texture
@@ -337,7 +360,8 @@ static uint32_t count_colour(const uint32_t row[DRAW_WIDTH], uint32_t from, uint
 }
 
 // Once the GPU has finished the opening's second frame: the bar is where it belongs and as wide as it should be, the
-// ground is about it, and a row through the name holds both its colour and the ground's.
+// ground is about it, a row through the name holds both its colour and the ground's, and the picture's halves lie side by side
+// in their own colours.
 static void check_frame(uint32_t address)
 {
 	const NTSTATUS status = xsdk_gpu_wait(xsdk_gpu_fence(), FENCE_TIMEOUT_MS);
@@ -355,6 +379,16 @@ static void check_frame(uint32_t address)
 	const uint32_t ink = got ? count_colour(row, 0, DRAW_WIDTH, UI_TEXT) : 0;
 	const uint32_t ground = got ? count_colour(row, 0, DRAW_WIDTH, UI_INK) : 0;
 	app_check("app: a frame holds the name's letters on their ground", ink > 20 && ground > DRAW_WIDTH / 2);
+	got = NT_SUCCESS(status) && frame_row(address, HALVES_Y + HALVES_DOWN * HALVES_DOT / 2, row);
+	const uint32_t half = HALVES_ACROSS / 2 * HALVES_DOT;
+	const uint32_t left = got ? count_colour(row, BAR_X, BAR_X + half, HALF_LEFT) : 0;
+	const uint32_t right = got ? count_colour(row, BAR_X + half, BAR_X + 2 * half, HALF_RIGHT) : 0;
+	// Where they meet the one goes over into the other, half a dot to either side.
+	const bool halves = left >= half - HALVES_DOT && right >= half - HALVES_DOT;
+	app_check("app: a frame holds a picture in its colours", halves);
+	if (got && !halves)
+		app_log("app: the picture has %u and %u pixels of its colours, of %u each; row %08X %08X", (unsigned)left, (unsigned)right,
+			(unsigned)half, (unsigned)row[BAR_X + half / 2], (unsigned)row[BAR_X + half + half / 2]);
 }
 
 static void check_sound(void)
@@ -409,7 +443,9 @@ static LinkAsk run(void)
 		if (!trial && asked != LINK_ASKS_NOTHING && camera_rests() && !guide_open)
 			return asked;
 		guard_mark(GUARD_THINK);
-		read_input(&pad, guide_open, passed_us / 1e6);
+		// Settled for the whole frame, as it may be asked for at any time: one that is taken is drawn for that.
+		const bool shot = shot_wanted();
+		read_input(&pad, guide_open, shot, passed_us / 1e6);
 		if (pad.pressed && !pad.from_link)
 			touched_at = input.now;
 		CoachOutput output;
@@ -451,13 +487,14 @@ static LinkAsk run(void)
 		// The resolve copies eDRAM into the front buffer, then clears eDRAM for the next frame.
 		xsdk_gpu_resolve(address, screen_width, screen_height, UI_INK);
 		play_us = clock_us() - began_us;
-		if (frame + 1 == OPENING_FRAMES || shot_wanted())
+		if (frame + 1 == OPENING_FRAMES || shot)
 			guard_mark(GUARD_CHECK);
 		if (frame + 1 == OPENING_FRAMES)
 			check_frame(address);
 		if (frame == SOUND_CHECK_FRAME)
 			check_sound();
-		shot_frame(address, screen_width, screen_height);
+		if (shot)
+			shot_frame(address, screen_width, screen_height);
 		guard_mark(GUARD_PRESENT_END);
 		xsdk_present_end();
 	}

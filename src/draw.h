@@ -14,8 +14,11 @@ enum {
 	DRAW_WIDTH = 1280,
 	DRAW_HEIGHT = 720,
 	DRAW_CORNERS_MAX = 60000,
-	DRAW_LETTERS_MAX = 12000,
+	DRAW_LETTERS_MAX = 16000,
 	DRAW_COMMANDS_MAX = 512,
+	// A list may have one picture of so many dots.
+	DRAW_PICTURE_WIDTH = 320,
+	DRAW_PICTURE_HEIGHT = 240,
 	// The corners a hull may have.
 	DRAW_HULL_MAX = 128,
 };
@@ -26,14 +29,19 @@ typedef struct {
 	uint32_t argb;
 } DrawCorner;
 
+// A letter's, or one of what the picture lies on: pixels, and where that is in the lettering or the picture, 0 to 1 each way.
 typedef struct {
 	float x, y;
 	float u, v;
 } DrawLetter;
 
-// So many corners of triangles, or of a colour's letters, three to a triangle.
+// So many corners of triangles, three to each: of shapes, every corner in its own colour; of a colour's letters; or, in the
+// list's letters too, of what the picture lies on. Of that a draw has the one part of its colours alone, red, green or blue, as
+// the letters' shaders give the GPU one number a pixel; it is as opaque as `argb` is.
+typedef enum { DRAW_SHAPES, DRAW_LETTERS, DRAW_RED, DRAW_GREEN, DRAW_BLUE } DrawKind;
+
 typedef struct {
-	bool letters;
+	DrawKind kind;
 	uint32_t first;
 	uint32_t count;
 	uint32_t argb;
@@ -46,6 +54,10 @@ typedef struct {
 	uint32_t corner_count;
 	uint32_t letter_count;
 	uint32_t command_count;
+	// The picture, 0x00RRGGBB a dot, or NULL; and its rows that are in use, from the first up to the one before the last. It
+	// stays whoever's it is, and as it is until the list is drawn.
+	const uint32_t *picture;
+	uint32_t picture_first, picture_last;
 	// Triangles that found no room.
 	uint32_t dropped;
 	// What everything added from here on is faded by, 0 to 1, and moved by, pixels.
@@ -84,6 +96,10 @@ void draw_hull(DrawList *list, const DrawDisc *discs, uint32_t count, uint32_t a
 void draw_strip(DrawList *list, const DrawCorner *above, const DrawCorner *below, uint32_t count);
 // A convex shape by its corners, in order.
 void draw_shape(DrawList *list, const float (*points)[2], uint32_t count, uint32_t argb);
+// Lays the picture over what lies between two lines of as many corners each; then, once all of it lies, draws it, `share` as
+// opaque. Nothing else may be drawn in between.
+void draw_picture_strip(DrawList *list, const DrawLetter *above, const DrawLetter *below, uint32_t count);
+void draw_picture(DrawList *list, const uint32_t *picture, uint32_t first, uint32_t last, float share);
 
 // One line, its baseline at y; returns its width.
 float draw_text(DrawList *list, FontFace face, float x, float y, DrawAlign align, uint32_t argb, const char *utf8);

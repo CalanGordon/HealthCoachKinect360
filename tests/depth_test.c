@@ -183,6 +183,12 @@ static void test_places(void)
 		same = same && depth_seen(x, y, z, &column, &row) && fabsf(column - at) < 1e-2f && fabsf(row - at * 0.7f) < 1e-2f;
 	}
 	app_check("depth: a place in the room is seen where it came from", same);
+	// Whoever wants only the height gives one room for the other two, and must still get the height.
+	float height;
+	float other;
+	depth_place(20.0f, 30.0f, 2600.0f, &x, &y, &z);
+	depth_place(20.0f, 30.0f, 2600.0f, &other, &height, &other);
+	app_check("depth: a place's height doesn't depend on where the rest goes", height == y);
 	float column;
 	float row;
 	app_check("depth: what is behind the sensor isn't seen", !depth_seen(0.0f, 0.0f, -1.0f, &column, &row));

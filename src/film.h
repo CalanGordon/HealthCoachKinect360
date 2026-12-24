@@ -30,8 +30,9 @@ typedef struct {
 void film_start(Film *film);
 // Has them do a move, or stand if it is MOVE_NONE; nothing if that is what they do.
 void film_show(Film *film, MoveId move, int side);
-// The picture `passed` seconds after the last one, and the figure as it stands in the room (src/scene.h).
+// The picture `passed` seconds after the last one, and the figure as it stands in the room (src/scene.h); or only that.
 void film_next(Film *film, double passed, uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS], Skeleton *placed);
+void film_step(Film *film, double passed, Skeleton *placed);
 // How many repetitions of the move they have done, those begun as fractions.
 float film_reps(const Film *film);
 

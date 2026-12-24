@@ -54,6 +54,12 @@ enum {
 	// The picture whose number and time are logged beside the first one's.
 	LATER_PICTURE = 100,
 
+	// The colour pictures that are kept: one is lent, one is written, and the two streams aren't in step.
+	COPIES = 4,
+	// How long they are kept after somebody last asked for one, and how far one may be from the time it is asked for.
+	WANTED_US = 1000000,
+	APART_US = 50000,
+
 	CACHE_LINE = 128,
 	// The fewest of a small place's sixteen that must say something.
 	LEAST = 6,
@@ -91,10 +97,11 @@ typedef union {
 	uint8_t bytes[0x1400];
 } Block;
 
-// What a request that is finished later came to, as the kernel's call of on_finished leaves it.
+// What a request that is finished later came to, and when, as the kernel's call of on_finished leaves it.
 typedef struct {
 	volatile uint32_t status;
 	volatile uint32_t bytes;
+	volatile uint32_t came_us;
 	volatile uint32_t finished;
 } Outcome;
 
@@ -123,6 +130,13 @@ typedef struct {
 	bool silent;
 	CameraStream seen;
 } Ring;
+
+// A colour picture that is kept.
+typedef struct {
+	uint8_t *bytes;
+	uint32_t came_us;
+	bool whole;
+} Copy;
 
 static const char *const step_names[CAMERA_STEPS] = { "off", "state", "title", "start", "table", "packed", "depth",
 	"colour" };
@@ -187,6 +201,12 @@ static bool asked_anew;
 static DepthTable table;
 static uint16_t small[DEPTH_ROWS * DEPTH_COLUMNS];
 static uint32_t small_number;
+static uint32_t small_us;
+// `lent` is one of them, or COPIES for none. Whether somebody wants them, and when they last said so.
+static Copy copies[COPIES];
+static uint32_t lent = COPIES;
+static bool copies_wanted;
+static uint32_t copies_wanted_us;
 
 static uint32_t look_state = LOOK_IDLE;
 static uint8_t *look_memory;
@@ -218,6 +238,7 @@ static void on_finished(const PscamHeader *of, uint32_t status, uint32_t bytes)
 	Outcome *const outcome = (Outcome *)(uintptr_t)of->context;
 	outcome->status = status;
 	outcome->bytes = bytes;
+	outcome->came_us = clock_us();
 	keep_where();
 	__atomic_store_n(&outcome->finished, 1, __ATOMIC_RELEASE);
 	(void)KeSetEvent((void *)(uintptr_t)event_object, 0, 0);
@@ -669,9 +690,47 @@ static void take_depth(const Slot *slot, uint32_t bytes)
 	const uint32_t took = clock_us() - before;
 	pthread_mutex_lock(&lock);
 	memcpy(small, made, sizeof small);
+	small_us = slot->outcome.came_us;
 	small_number++;
 	shared.said = said;
 	shared.work_us = took;
+	pthread_mutex_unlock(&lock);
+}
+
+// The copy to write next: an empty one, or the oldest, but never the one that is lent. COPIES if nobody wants any.
+static uint32_t next_copy(void)
+{
+	uint32_t next = COPIES;
+	pthread_mutex_lock(&lock);
+	copies_wanted = copies_wanted && clock_us() - copies_wanted_us < WANTED_US;
+	for (uint32_t i = 0; i < COPIES && copies_wanted; i++) {
+		if (i == lent)
+			continue;
+		if (next == COPIES || (copies[next].whole && (!copies[i].whole || (int32_t)(copies[i].came_us - copies[next].came_us) < 0)))
+			next = i;
+	}
+	if (next < COPIES)
+		copies[next].whole = false;
+	pthread_mutex_unlock(&lock);
+	return next;
+}
+
+// Keeps a colour picture for whoever wants the player in their own colours.
+static void take_colour(const Slot *slot, uint32_t bytes)
+{
+	const uint32_t next = bytes == PSCAM_BAYER_BYTES ? next_copy() : COPIES;
+	if (next == COPIES)
+		return;
+	Copy *const copy = &copies[next];
+	if (!copy->bytes)
+		copy->bytes = malloc(PSCAM_BAYER_BYTES);
+	if (!copy->bytes)
+		return;
+	// Nobody else touches one that isn't whole.
+	memcpy(copy->bytes, slot->memory, PSCAM_BAYER_BYTES);
+	pthread_mutex_lock(&lock);
+	copy->came_us = slot->outcome.came_us;
+	copy->whole = true;
 	pthread_mutex_unlock(&lock);
 }
 
@@ -723,6 +782,8 @@ static void take_picture(Ring *ring, const Slot *slot, uint32_t came)
 		give_look(ring, slot, bytes);
 	if (ring == &depth)
 		take_depth(slot, bytes);
+	else
+		take_colour(slot, bytes);
 }
 
 // Takes up what has come, and asks for as many more. False once a request is refused, or too many come to nothing.
@@ -1188,14 +1249,44 @@ size_t camera_describe(char *text, size_t bytes)
 	return describe_stream(text, bytes, used, "colour", &now.colour);
 }
 
-uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after)
+uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after, uint32_t *came_us)
 {
 	pthread_mutex_lock(&lock);
 	const uint32_t number = small_number;
 	if (number != after)
 		memcpy(to, small, sizeof small);
+	*came_us = small_us;
 	pthread_mutex_unlock(&lock);
 	return number;
+}
+
+const uint8_t *camera_colour(uint32_t came_us)
+{
+	pthread_mutex_lock(&lock);
+	copies_wanted = true;
+	copies_wanted_us = clock_us();
+	lent = COPIES;
+	uint32_t least = APART_US + 1;
+	for (uint32_t i = 0; i < COPIES; i++) {
+		const uint32_t after = copies[i].came_us - came_us;
+		const uint32_t apart = after < UINT32_MAX / 2 ? after : 0 - after;
+		// One from before a long pause would seem new again when the clock has gone round.
+		copies[i].whole = copies[i].whole && apart < WANTED_US;
+		if (copies[i].whole && apart < least) {
+			least = apart;
+			lent = i;
+		}
+	}
+	const uint8_t *const bytes = lent < COPIES ? copies[lent].bytes : NULL;
+	pthread_mutex_unlock(&lock);
+	return bytes;
+}
+
+void camera_colour_done(void)
+{
+	pthread_mutex_lock(&lock);
+	lent = COPIES;
+	pthread_mutex_unlock(&lock);
 }
 
 bool camera_look(CameraLook what, uint32_t timeout_ms, const uint8_t **picture, uint32_t *bytes, DepthTable *with)

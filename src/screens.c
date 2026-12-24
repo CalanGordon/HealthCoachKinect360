@@ -361,47 +361,98 @@ static const char *stand_hint(PlayerStand stand)
 	}
 }
 
-// The player themselves, their joints over them; `width` is a bone's. They brighten with every repetition.
+// How much of the player's own colours is on the screen.
+static float own_colours(const Coach *coach)
+{
+	return coach->input.pale ? 0.0f : coach->input.player->mirror.own;
+}
+
+// How fresh the last repetition is, 1 as it is counted.
+static float fresh_rep(const Coach *coach)
+{
+	return expf(-5.0f * (float)(coach->age - coach->rep_age));
+}
+
+// A light behind somebody in their own colours, by which dark clothes stand out from the dark page. It flares up with every
+// repetition, and fades where somebody has just gone.
+static void draw_light(const Coach *coach, DrawList *list, const MirrorView *view, uint32_t skin)
+{
+	const PlayerView *const seen = coach->input.player;
+	const float own = own_colours(coach);
+	if (!seen->body.found || own <= 0.0f)
+		return;
+	float x;
+	float y;
+	mirror_place(view, seen->body.joint[JOINT_WAIST], &x, &y);
+	draw_glow(list, x, y, 1.1f * view->scale, 1.0f, argb_fade(skin, (0.36f + 0.34f * fresh_rep(coach)) * own));
+}
+
+// The player themselves, their joints over them; `width` is a bone's. Their skin brightens with every repetition. In their own
+// colours the joints are only hinted at.
 static void draw_mirror(const Coach *coach, DrawList *list, const MirrorView *view, uint32_t skin, float width,
 	uint32_t triangles_most)
 {
 	const PlayerView *const seen = coach->input.player;
-	if (!seen || seen->stand == PLAYER_NOBODY)
+	if (seen->stand == PLAYER_NOBODY)
 		return;
-	const float fresh = expf(-5.0f * (float)(coach->age - coach->rep_age));
+	MirrorView at = *view;
+	at.pale = coach->input.pale;
 	if (seen->body.found)
-		mirror_draw_shadow(list, &seen->body, view);
-	mirror_draw(list, &seen->mirror, view, argb_mix(skin, UI_TEXT, 0.5f * fresh), triangles_most);
+		mirror_draw_shadow(list, &seen->body, &at);
+	mirror_draw(list, &seen->mirror, &at, argb_mix(skin, UI_TEXT, 0.5f * fresh_rep(coach)), triangles_most);
 	if (seen->body.found)
-		mirror_draw_bones(list, &seen->body, view, width, UI_TEXT);
+		mirror_draw_bones(list, &seen->body, &at, width, argb_fade(UI_TEXT, 1.0f - 0.65f * own_colours(coach)));
 }
 
-// Beside the coach, what the Kinect sees: the player, and above them how often they have done it, or what is amiss. Lying
-// down both are too long to be side by side, so the player is above the coach then, and farther up where the coach's arm
-// would be behind them.
+// The middle between the coach and the ring, where a player who stands is.
+static const float BESIDE = 598.0f;
+
+// Where the player is seen beside the coach. Lying down both are too long to be side by side, so the player is above the coach
+// then, and farther up where the coach's arm would be behind them.
+static MirrorView beside(const Coach *coach)
+{
+	const float lying = ui_ease(coach->lying_share);
+	return (MirrorView){ .x = BESIDE - 292.0f * lying, .y = 566.0f - 196.0f * lying - 85.0f * ui_ease(coach->raised_share),
+		.scale = 164.0f - 14.0f * lying, .centre = coach->seen_at };
+}
+
+static uint32_t beside_skin(const Coach *coach)
+{
+	return argb_mix(0xFF8593AE, coach->accent, 0.22f);
+}
+
+// It comes before the coach, whose hands may be raised into it.
+static void draw_beside_light(const Coach *coach, DrawList *list)
+{
+	const float alpha = list->alpha;
+	list->alpha *= ui_ease(coach->seen_share);
+	const MirrorView view = beside(coach);
+	draw_light(coach, list, &view, beside_skin(coach));
+	list->alpha = alpha;
+}
+
+// Beside the coach, what the Kinect sees: the player, and above them how often they have done it, or what is amiss.
 static void draw_beside(const Coach *coach, DrawList *list)
 {
-	enum { MIDDLE = 598, TRIANGLES_MOST = 7000 };
+	enum { TRIANGLES_MOST = 7000 };
 	const PlayerView *const seen = coach->input.player;
 	const Step *const step = session_step(&coach->session);
 	const Move *const move = move_get(step->move);
 	const float alpha = list->alpha;
 	list->alpha *= ui_ease(coach->seen_share);
-	const float lying = ui_ease(coach->lying_share);
-	const MirrorView view = { .x = MIDDLE - 292.0f * lying, .y = 566.0f - 196.0f * lying - 85.0f * ui_ease(coach->raised_share),
-		.scale = 164.0f - 14.0f * lying, .centre = coach->seen_at };
-	draw_mirror(coach, list, &view, argb_mix(0xFF8593AE, coach->accent, 0.22f), 3.5f, TRIANGLES_MOST);
+	const MirrorView view = beside(coach);
+	draw_mirror(coach, list, &view, beside_skin(coach), 3.5f, TRIANGLES_MOST);
 	const char *const hint = stand_hint(seen->stand);
 	// What is seen may still be of the move before, for a picture or two.
 	const bool counted = (seen->counts && move->reps > 0) || coach->reps > 0;
 	if (hint) {
-		(void)draw_text(list, FONT_SMALL, MIDDLE, 150.0f, DRAW_CENTRE, UI_WARN, hint);
+		(void)draw_text(list, FONT_SMALL, BESIDE, 150.0f, DRAW_CENTRE, UI_WARN, hint);
 	} else if (counted && (step->kind == STEP_WORK || coach->reps > 0)) {
 		char text[16];
 		(void)put(text, sizeof text, "%u", (unsigned)coach->reps);
 		const float fresh = expf(-6.0f * (float)(coach->age - coach->rep_age));
-		draw_text_scaled(list, FONT_TITLE, MIDDLE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
-		(void)draw_text(list, FONT_SMALL, MIDDLE, 176.0f, DRAW_CENTRE, UI_SOFT, "counted");
+		draw_text_scaled(list, FONT_TITLE, BESIDE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
+		(void)draw_text(list, FONT_SMALL, BESIDE, 176.0f, DRAW_CENTRE, UI_SOFT, "counted");
 	} else if (move->reps == 0 && step->kind == STEP_WORK) {
 		(void)draw_text(list, FONT_SMALL, view.x, 150.0f, DRAW_CENTRE, UI_SOFT, "You");
 	}
@@ -418,6 +469,8 @@ static void draw_player(const Coach *coach, DrawList *list)
 	char text[96];
 	if (breath)
 		draw_breath(coach, list);
+	if (coach->input.player)
+		draw_beside_light(coach, list);
 	draw_figure(coach, list);
 	(void)draw_text(list, FONT_SMALL, UI_LEFT, 66.0f, DRAW_LEFT, UI_SOFT, workout_get(session->plan.workout)->name);
 	if (coach->input.player) {
@@ -802,7 +855,9 @@ static void draw_seen(const Coach *coach, DrawList *list)
 	const float x = coach->seen_at.x;
 	const MirrorView view = { .x = middle, .y = 574.0f, .scale = 190.0f,
 		.centre = { x - fminf(fmaxf(x, -0.6f), 0.6f), 0.0f, coach->seen_at.z } };
-	draw_mirror(coach, list, &view, argb_mix(0xFF8593AE, coach->accent, 0.15f), 4.5f, TRIANGLES_MOST);
+	const uint32_t skin = argb_mix(0xFF8593AE, coach->accent, 0.15f);
+	draw_light(coach, list, &view, skin);
+	draw_mirror(coach, list, &view, skin, 4.5f, TRIANGLES_MOST);
 
 	draw_panel(list, 700.0f, 160.0f, 264.0f, 290.0f, 22.0f, UI_PANEL, argb_light(UI_PANEL, 0.80f));
 	draw_map(coach, list, 832.0f, 196.0f, 50.0f);

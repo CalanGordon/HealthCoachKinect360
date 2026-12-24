@@ -9,6 +9,8 @@ enum {
 	// Pieces of the skin smaller than this are put together, pixels; at most so many places of it each way.
 	PIECE_LEAST = 3,
 	COARSEST = 4,
+	// The player's own picture lies on every second place of the skin, or every fourth if that would be more squares than this.
+	SQUARES_MOST = 1200,
 };
 
 // What one picture says of a place counts by so much against those before it.
@@ -217,6 +219,8 @@ void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 	const bool faded = maker->first_column <= maker->last_column && maker->first_row <= maker->last_row;
 	mirror->columns = 0;
 	mirror->rows = 0;
+	mirror->own = 0.0f;
+	mirror->coloured = false;
 	if (!there && !faded)
 		return;
 	uint32_t whole[4] = { part[0], part[1], part[2], part[3] };
@@ -234,6 +238,8 @@ void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 	whole[3] = least_of((whole[3] + COARSEST - 1) / COARSEST * COARSEST, DEPTH_ROWS - 1);
 	take_part(maker, outline, whole);
 	fill_beside(maker, whole);
+	mirror->first_column = whole[0];
+	mirror->first_row = whole[2];
 	mirror->columns = whole[1] - whole[0] + 1;
 	mirror->rows = whole[3] - whole[2] + 1;
 	find_ahead(outline, whole, mirror);
@@ -286,25 +292,89 @@ typedef struct {
 	// The colour at each brightness, worked out once; and how solid all of it is, 0 to 255.
 	uint32_t shades[256];
 	uint32_t whole;
+	// How much of the player's own colours shows.
+	float own;
 	// It has every so many places of the mirror's, which makes so many across.
 	uint32_t step, columns;
 } Skin;
 
 static void put_line(const Skin *skin, uint32_t row, DrawCorner *line)
 {
-	const MirrorPoint *const points = &skin->mirror->points[row * skin->step * skin->mirror->columns];
+	const uint32_t first = row * skin->step * skin->mirror->columns;
+	const MirrorPoint *const points = &skin->mirror->points[first];
+	const uint32_t *const rgb = &skin->mirror->rgb[first];
 	for (uint32_t i = 0; i < skin->columns; i++) {
 		const MirrorPoint *const point = &points[i * skin->step];
 		mirror_place(skin->view, point->at, &line[i].x, &line[i].y);
-		line[i].argb = skin->shades[point->light] | (point->solid * skin->whole + 127) / 255 << 24;
+		uint32_t shade = skin->shades[point->light];
+		if (skin->own > 0.0f && point->solid)
+			shade = argb_mix(shade, rgb[i * skin->step], skin->own);
+		line[i].argb = shade | (point->solid * skin->whole + 127) / 255 << 24;
 	}
+}
+
+// Every fourth place of a row, or every second one, as the picture of the player's own colours lies on them.
+static void put_picture_line(const Mirror *mirror, const MirrorView *view, uint32_t row, uint32_t step, DrawLetter *line)
+{
+	const MirrorPoint *const points = &mirror->points[row * step * mirror->columns];
+	for (uint32_t i = 0; i * step < mirror->columns; i++) {
+		mirror_place(view, points[i * step].at, &line[i].x, &line[i].y);
+		// A place's middle is that of its four dots.
+		line[i].u = (float)(2 * (mirror->first_column + i * step) + 1) / MIRROR_DOTS_ACROSS;
+		line[i].v = (float)(2 * (mirror->first_row + row * step) + 1) / MIRROR_DOTS_DOWN;
+	}
+}
+
+static bool all_solid(const Mirror *mirror, uint32_t row, uint32_t column, uint32_t step)
+{
+	const MirrorPoint *const above = &mirror->points[row * step * mirror->columns + column * step];
+	const MirrorPoint *const below = above + step * mirror->columns;
+	return (above[0].solid & above[step].solid & below[0].solid & below[step].solid) == 255;
+}
+
+// Lays the picture over every square of the skin that is all there, in the skin's own order.
+static void draw_own(DrawList *list, const Mirror *mirror, const MirrorView *view, float share)
+{
+	uint32_t step = 2;
+	while (mirror->shown > (float)(SQUARES_MOST * step * step) && step < COARSEST)
+		step *= 2;
+	// The last row and column that have a neighbour.
+	const uint32_t columns = (mirror->columns - 1) / step;
+	const uint32_t rows = (mirror->rows - 1) / step;
+	if (columns == 0 || rows == 0)
+		return;
+	const uint32_t column = least_of((mirror->column + step / 2) / step, columns);
+	const uint32_t from = least_of((mirror->row + step / 2) / step, rows);
+	DrawLetter lines[2][DEPTH_COLUMNS];
+	for (uint32_t down = 0; down < 2; down++) {
+		uint32_t now = 0;
+		put_picture_line(mirror, view, from, step, lines[now]);
+		for (uint32_t i = 1; i <= (down ? rows - from : from); i++) {
+			now ^= 1;
+			const uint32_t row = down ? from + i : from - i;
+			put_picture_line(mirror, view, row, step, lines[now]);
+			const DrawLetter *const above = lines[down ? now ^ 1 : now];
+			const DrawLetter *const below = lines[down ? now : now ^ 1];
+			const uint32_t upper = down ? row - 1 : row;
+			for (uint32_t at = column; at < columns; at++) {
+				if (all_solid(mirror, upper, at, step))
+					draw_picture_strip(list, &above[at], &below[at], 2);
+			}
+			for (uint32_t at = column; at-- > 0;) {
+				if (all_solid(mirror, upper, at, step))
+					draw_picture_strip(list, &above[at], &below[at], 2);
+			}
+		}
+	}
+	draw_picture(list, mirror->dots, 2 * mirror->first_row, 2 * (mirror->first_row + mirror->rows), share);
 }
 
 void mirror_draw(DrawList *list, const Mirror *mirror, const MirrorView *view, uint32_t argb, uint32_t triangles_most)
 {
 	if (mirror->columns < 2 || mirror->rows < 2 || mirror->shown < 1.0f)
 		return;
-	Skin skin = { .mirror = mirror, .view = view, .whole = argb >> 24, .step = mirror->apart * view->scale < PIECE_LEAST ? 2 : 1 };
+	Skin skin = { .mirror = mirror, .view = view, .whole = argb >> 24, .own = mirror->coloured && !view->pale ? mirror->own : 0.0f,
+		.step = mirror->apart * view->scale < PIECE_LEAST ? 2 : 1 };
 	while (mirror->shown * 2.0f / (float)(skin.step * skin.step) > (float)triangles_most && skin.step < COARSEST)
 		skin.step *= 2;
 	for (uint32_t i = 0; i < 256; i++)
@@ -329,6 +399,8 @@ void mirror_draw(DrawList *list, const Mirror *mirror, const MirrorView *view, u
 				draw_strip(list, &above[at], &below[at], 2);
 		}
 	}
+	if (skin.own > 0.0f)
+		draw_own(list, mirror, view, skin.own * (float)skin.whole / 255.0f);
 }
 
 static const uint8_t bones[][2] = {

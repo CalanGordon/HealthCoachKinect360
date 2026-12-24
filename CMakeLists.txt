@@ -16,6 +16,7 @@ endif()
 
 add_executable(app
 	src/aim.c
+	src/align.c
 	src/app_log.c
 	src/camera.c
 	src/claps.c
@@ -53,6 +54,7 @@ add_executable(app
 	src/session.c
 	src/sha256.c
 	src/shot.c
+	src/skin.c
 	src/sound.c
 	src/stage.c
 	src/store.c
@@ -72,9 +74,9 @@ target_include_directories(app PRIVATE third_party/xsdk)
 set_source_files_properties(src/claps.c src/draw.c src/figure.c src/follow.c src/font.c src/mirror.c src/moves.c
 	src/outline.c src/scene.c src/screens.c src/stage.c src/synth.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
-# So is making the Kinect's pictures small, in whole numbers. None of this becomes vector code by itself: xSDK's compiler has
-# that switched off, as it would use instructions that this CPU lacks.
-set_source_files_properties(src/depth.c PROPERTIES COMPILE_OPTIONS "-O3")
+# So is making the Kinect's pictures small and looking up the player's colours, in whole numbers. None of this becomes vector
+# code by itself: xSDK's compiler has that switched off, as it would use instructions that this CPU lacks.
+set_source_files_properties(src/align.c src/depth.c src/skin.c PROPERTIES COMPILE_OPTIONS "-O3")
 # The lettering goes into the image as it is.
 set_source_files_properties(src/font_data.S PROPERTIES COMPILE_OPTIONS "-Wa,-I,${APP_ASSETS}"
 	OBJECT_DEPENDS "${APP_ASSETS}/font.bin")

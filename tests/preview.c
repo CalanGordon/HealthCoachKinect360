@@ -20,6 +20,7 @@
 #include "../src/pad.h"
 #include "../src/player.h"
 #include "../src/put.h"
+#include "../src/skin.h"
 #include "picture.h"
 
 static DrawList list;
@@ -112,16 +113,24 @@ static bool filmed;
 static Film film;
 static Player player;
 static PlayerView view;
+// And in their own colours, if `coloured`.
+static bool coloured;
+static SceneEye eye;
+static Skin skin;
 
 // The Kinect's next picture.
 static void see(const CoachOutput *output)
 {
 	static uint16_t mm[OUTLINE_PLACES];
+	static uint8_t colours[COLOUR_BYTES];
 	Skeleton placed;
 	player_set(&player, &output->task);
 	film_show(&film, output->task.move, output->task.side);
 	film_next(&film, 1.0 / 30.0, mm, &placed);
 	player_take(&player, mm, scene_up(&film.scene), 1.0f / 30.0f, &view);
+	if (coloured)
+		scene_colours(&film.scene, &placed, &eye, false, colours);
+	skin_take(&skin, &player.outline, coloured ? colours : NULL, 1.0f / 30.0f, false, &view.mirror);
 	input.player = &view;
 }
 
@@ -308,6 +317,7 @@ static void seen(void)
 	filmed = true;
 	film_start(&film);
 	player_start(&player);
+	skin_start(&skin);
 	order("screen", "home", 0.6);
 	order("screen", "kinect", 1.3);
 	shoot("seen-01-kinect");
@@ -354,6 +364,67 @@ static void seen(void)
 	shoot("seen-16-kinect-looks-up");
 }
 
+// Lets the colours come up, as the lens is known, and go again.
+static void shoot_coloured(const char *name)
+{
+	coloured = true;
+	pass(0.7);
+	shoot(name);
+	coloured = false;
+	pass(0.1);
+}
+
+// The same with the player in their own colours.
+static void in_colour(void)
+{
+	film.scene.down = 0.01f;
+	scene_eye_usual(&eye);
+	eye.lamp = vec(-0.6f, 2.3f, -1.4f);
+	eye.shade = 0.3f;
+	skin.lens = eye.lens;
+	skin.next = eye.lens;
+	skin.found = true;
+	order("screen", "kinect", 4.0);
+	shoot_coloured("own-01-kinect");
+	order("start", "full-body", 0.5);
+	order("step", "5", 8.0);
+	shoot_coloured("own-02-squats");
+	order("step", "3", 5.0);
+	shoot_coloured("own-03-arms");
+	order("step", "7", 7.5);
+	shoot_coloured("own-04-push-ups");
+	order("step", "1", 3.5);
+	step_to(0.05f, 1.6f);
+	shoot_coloured("own-05-near");
+	step_to(0.05f, 2.7f);
+	// In what people do wear.
+	static const char *const names[DRESSES] = { NULL, "own-06-grey", "own-07-light", "own-08-black" };
+	order("screen", "kinect", 1.0);
+	for (uint32_t i = 1; i < DRESSES; i++) {
+		eye.dress = (SceneDress)i;
+		eye.light = 0.7f;
+		shoot_coloured(names[i]);
+	}
+	eye.light = 0.3f;
+	shoot_coloured("own-09-dim");
+	order("start", "full-body", 0.5);
+	order("step", "5", 8.0);
+	shoot_coloured("own-10-squats-black");
+	// Just as one is counted; and lying down, where the coach's arms reach up to them.
+	eye.dress = DRESS_GREY;
+	eye.light = 0.8f;
+	coloured = true;
+	pass(0.7);
+	const uint32_t had = coach.reps;
+	for (int i = 0; i < 600 && coach.reps == had; i++)
+		pass(1.0 / 60.0);
+	shoot("own-11-squats-counted");
+	coloured = false;
+	order("start", "core", 0.5);
+	order("step", "3", 6.0);
+	shoot_coloured("own-12-dead-bug");
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -370,5 +441,6 @@ int main(int argc, char **argv)
 	screens();
 	heard();
 	seen();
+	in_colour();
 	return 0;
 }

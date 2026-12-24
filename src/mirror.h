@@ -21,8 +21,16 @@ typedef struct {
 	uint8_t solid;
 } MirrorPoint;
 
+enum {
+	// Two dots each way for each place of the depth picture.
+	MIRROR_DOTS_ACROSS = 2 * DEPTH_COLUMNS,
+	MIRROR_DOTS_DOWN = 2 * DEPTH_ROWS,
+};
+
 typedef struct {
-	// The part of the depth picture that has the player in it, places across and down, and a point for each, row by row.
+	// The part of the depth picture that has the player in it: where it begins, places across and down, and a point for each,
+	// row by row.
+	uint32_t first_column, first_row;
 	uint32_t columns, rows;
 	// Which of its places looks the way the view does. Drawn from there outwards, nothing is painted over by what is behind it.
 	uint32_t column, row;
@@ -30,6 +38,13 @@ typedef struct {
 	// than a little, so that the skin isn't drawn now finer and now coarser.
 	float apart, shown;
 	MirrorPoint points[OUTLINE_PLACES];
+	// The player's own colours, which src/skin.c puts there. How much of them shows, 0 to 1, comes and goes slowly, even while a
+	// single picture is without. Where it is `coloured` there is one for each point, 0x00RRGGBB, and a finer picture of them to
+	// be laid over the skin, by the places of the whole depth picture.
+	float own;
+	bool coloured;
+	uint32_t rgb[OUTLINE_PLACES];
+	uint32_t dots[MIRROR_DOTS_DOWN * MIRROR_DOTS_ACROSS];
 } Mirror;
 
 typedef struct {
@@ -51,14 +66,16 @@ void mirror_start(MirrorMaker *maker);
 void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror);
 
 // Where it is drawn: the place on the screen of a place on the room's floor, and the pixels to a metre. The room is looked
-// at as the coach's figure is, a little from above.
+// at as the coach's figure is, a little from above. `pale` leaves the player's own colours out.
 typedef struct {
 	float x, y, scale;
 	Vec centre;
+	bool pale;
 } MirrorView;
 
 void mirror_place(const MirrorView *view, Vec at, float *x, float *y);
-// The skin in a colour. It is drawn in coarser pieces where it would take more than about `triangles_most`.
+// The skin in a colour, or in the player's own. It is drawn in coarser pieces where it would take more than about
+// `triangles_most`.
 void mirror_draw(DrawList *list, const Mirror *mirror, const MirrorView *view, uint32_t argb, uint32_t triangles_most);
 // The bones and joints, `width` wide: in `argb` those that the sensor sees, faintly those that are only supposed.
 void mirror_draw_bones(DrawList *list, const Body *body, const MirrorView *view, float width, uint32_t argb);

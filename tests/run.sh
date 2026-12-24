@@ -31,7 +31,9 @@ coach="src/coach.c src/draw.c src/figure.c src/font.c src/mirror.c src/moves.c s
 	src/put.c src/reps.c src/screens.c src/session.c src/stage.c src/store.c src/thud.c src/ui.c"
 # What finds the player in the Kinect's pictures, and somebody drawn to be found.
 eyes="src/depth.c src/follow.c src/outline.c"
-drawn="src/film.c src/scene.c"
+# The player in their own colours.
+hues="src/align.c src/colour.c src/skin.c"
+drawn="src/film.c src/scene.c $hues"
 font="src/font_data.S -Wa,-I,$assets"
 
 host_test() {
@@ -80,7 +82,8 @@ player_test() {
 		patiently "$work/player_test"
 }
 room_test() {
-	cc $flags -o "$work/room_test" tests/room_test.c src/scene.c $coach $eyes $font -lm && patiently "$work/room_test"
+	cc $flags -o "$work/room_test" tests/room_test.c src/scene.c src/colour.c $coach $eyes $font -lm &&
+		patiently "$work/room_test"
 }
 reps_test() {
 	cc $flags -o "$work/reps_test" tests/reps_test.c $coach $eyes $font -lm && patiently "$work/reps_test"
@@ -100,7 +103,7 @@ fast_eyes() {
 			-c -o "$work/$1_$file.o" "src/$file.c" || return 1
 	done
 }
-tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c $coach $font"
+tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c src/colour.c $coach $font"
 body_test() {
 	fast_eyes body &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
@@ -108,13 +111,22 @@ body_test() {
 }
 home_test() {
 	fast_eyes home &&
-		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/home_test" tests/home_test.c src/scene.c $coach $font \
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/home_test" tests/home_test.c src/scene.c src/colour.c $coach $font \
 			"$work/home_outline.o" "$work/home_follow.o" "$work/home_depth.o" -lm && patiently "$work/home_test" "${HOMES:-100}"
 }
 body_check() {
 	mkdir -p "$work/unseen" &&
 		cc $flags -pthread -isystem "$fetched" -o "$work/body_check" $tracker $eyes -lm &&
 		patiently "$work/body_check" "$work/unseen" 5
+}
+# The player's own colours at full speed, before many sensors, and before one with the sanitizers.
+colours="tests/colour_test.c $drawn $eyes $coach $font"
+colour_test() {
+	cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
+		-o "$work/colour_test" $colours -lm && patiently "$work/colour_test"
+}
+colour_check() {
+	cc $flags -o "$work/colour_check" $colours -lm && patiently "$work/colour_check" 1
 }
 synth_test() {
 	cc $flags -o "$work/synth_test" tests/synth_test.c src/synth.c src/put.c -lm && "$work/synth_test"
@@ -124,7 +136,7 @@ preview() {
 		patiently "$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test ears_test claps_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check synth_test preview"
+jobs="host_test link_test depth_test camera_test ears_test claps_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

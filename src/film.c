@@ -73,7 +73,7 @@ float film_reps(const Film *film)
 	return film->move == MOVE_NONE ? 0.0f : (float)(done(film) / move->seconds) * (float)move->reps;
 }
 
-void film_next(Film *film, double passed, uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS], Skeleton *placed)
+void film_step(Film *film, double passed, Skeleton *placed)
 {
 	film->shown += passed;
 	const float over = ease((float)(film->shown / film->over));
@@ -85,7 +85,12 @@ void film_next(Film *film, double passed, uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS
 	else
 		film->now = there;
 	film->scene.turned = film->turned_before + (turned_at(film->move, film->side) - film->turned_before) * over;
-	film->scene.seed = ++film->pictures;
 	scene_place(&film->scene, &film->now, placed);
+}
+
+void film_next(Film *film, double passed, uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS], Skeleton *placed)
+{
+	film_step(film, passed, placed);
+	film->scene.seed = ++film->pictures;
 	scene_see(&film->scene, placed, mm, NULL);
 }

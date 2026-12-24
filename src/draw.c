@@ -10,6 +10,9 @@ void draw_start(DrawList *list)
 	list->corner_count = 0;
 	list->letter_count = 0;
 	list->command_count = 0;
+	list->picture = NULL;
+	list->picture_first = 0;
+	list->picture_last = 0;
 	list->dropped = 0;
 	list->alpha = 1.0f;
 	list->dx = 0.0f;
@@ -69,19 +72,19 @@ uint32_t argb_light(uint32_t argb, float light)
 }
 
 // Room for so many corners more, in the last command if it is of the same kind and colour; NULL if there is none.
-static DrawCommand *command_for(DrawList *list, bool letters, uint32_t argb, uint32_t count)
+static DrawCommand *command_for(DrawList *list, DrawKind kind, uint32_t argb, uint32_t count)
 {
-	const uint32_t used = letters ? list->letter_count : list->corner_count;
-	const uint32_t most = letters ? DRAW_LETTERS_MAX : DRAW_CORNERS_MAX;
+	const uint32_t used = kind == DRAW_LETTERS ? list->letter_count : list->corner_count;
+	const uint32_t most = kind == DRAW_LETTERS ? DRAW_LETTERS_MAX : DRAW_CORNERS_MAX;
 	DrawCommand *last = list->command_count ? &list->commands[list->command_count - 1] : NULL;
-	const bool fits = last && last->letters == letters && (!letters || last->argb == argb);
+	const bool fits = last && last->kind == kind && (kind == DRAW_SHAPES || last->argb == argb);
 	if (used + count > most || (!fits && list->command_count == DRAW_COMMANDS_MAX)) {
 		list->dropped += count / 3;
 		return NULL;
 	}
 	if (!fits) {
 		last = &list->commands[list->command_count++];
-		*last = (DrawCommand){ .letters = letters, .first = used, .argb = argb };
+		*last = (DrawCommand){ .kind = kind, .first = used, .argb = argb };
 	}
 	last->count += count;
 	return last;
@@ -93,7 +96,7 @@ typedef struct {
 
 static void add_triangle(DrawList *list, Point a, uint32_t a_argb, Point b, uint32_t b_argb, Point c, uint32_t c_argb)
 {
-	if (!command_for(list, false, 0, 3))
+	if (!command_for(list, DRAW_SHAPES, 0, 3))
 		return;
 	DrawCorner *const corner = &list->corners[list->corner_count];
 	corner[0] = (DrawCorner){ a.x + list->dx, a.y + list->dy, argb_fade(a_argb, list->alpha) };
@@ -438,6 +441,44 @@ void draw_strip(DrawList *list, const DrawCorner *above, const DrawCorner *below
 	}
 }
 
+void draw_picture_strip(DrawList *list, const DrawLetter *above, const DrawLetter *below, uint32_t count)
+{
+	for (uint32_t i = 0; i + 1 < count; i++) {
+		if (list->letter_count + 6 > DRAW_LETTERS_MAX) {
+			list->dropped += 2;
+			continue;
+		}
+		const DrawLetter *const from[6] = { &above[i], &above[i + 1], &below[i], &below[i], &above[i + 1], &below[i + 1] };
+		DrawLetter *const letter = &list->letters[list->letter_count];
+		for (uint32_t k = 0; k < 6; k++)
+			letter[k] = (DrawLetter){ from[k]->x + list->dx, from[k]->y + list->dy, from[k]->u, from[k]->v };
+		list->letter_count += 6;
+	}
+}
+
+void draw_picture(DrawList *list, const uint32_t *picture, uint32_t first, uint32_t last, float share)
+{
+	uint32_t from = 0;
+	for (uint32_t i = 0; i < list->command_count; i++) {
+		const DrawCommand *const command = &list->commands[i];
+		from = command->kind != DRAW_SHAPES ? command->first + command->count : from;
+	}
+	const uint32_t count = list->letter_count - from;
+	const uint32_t argb = argb_fade(0xFFFFFFFF, share * list->alpha);
+	if (count == 0)
+		return;
+	if (list->picture || list->command_count + 3 > DRAW_COMMANDS_MAX || argb >> 24 == 0) {
+		list->letter_count = from;
+		list->dropped += argb >> 24 ? count / 3 : 0;
+		return;
+	}
+	list->picture = picture;
+	list->picture_first = first;
+	list->picture_last = last;
+	for (uint32_t kind = DRAW_RED; kind <= DRAW_BLUE; kind++)
+		list->commands[list->command_count++] = (DrawCommand){ .kind = (DrawKind)kind, .first = from, .count = count, .argb = argb };
+}
+
 static void add_letters(DrawList *list, FontFace face, float x, float y, float scale, uint32_t argb, const char *utf8,
 	const char *end)
 {
@@ -450,7 +491,7 @@ static void add_letters(DrawList *list, FontFace face, float x, float y, float s
 		const FontGlyph *const glyph = font_glyph(face, point);
 		pen += font_kern(face, before, point) * scale;
 		before = point;
-		if (glyph->x1 > glyph->x0 && point != ' ' && command_for(list, true, colour, 6)) {
+		if (glyph->x1 > glyph->x0 && point != ' ' && command_for(list, DRAW_LETTERS, colour, 6)) {
 			const float x0 = pen + glyph->x0 * scale;
 			const float y0 = base + glyph->y0 * scale;
 			const float x1 = pen + glyph->x1 * scale;

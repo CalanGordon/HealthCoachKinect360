@@ -37,7 +37,8 @@ static CameraState look(void)
 static bool small_is(uint32_t mm)
 {
 	static uint16_t small[SMALL];
-	if (!camera_depth(small, 0))
+	uint32_t came_us;
+	if (!camera_depth(small, 0, &came_us))
 		return false;
 	for (uint32_t i = 0; i < SMALL; i++) {
 		if (small[i] != mm)
@@ -60,6 +61,25 @@ static bool newest_is_small(void)
 		habits.silent = false;
 	}
 	return newest;
+}
+
+// When the last depth picture came.
+static uint32_t depth_came(void)
+{
+	static uint16_t small[SMALL];
+	uint32_t came_us = 0;
+	EXPECT(camera_depth(small, 0, &came_us) != 0);
+	return came_us;
+}
+
+// The number that a colour picture is full of, or -1 if it isn't the same everywhere.
+static int number_of(const uint8_t *picture)
+{
+	for (uint32_t i = 0; i < PSCAM_BAYER_BYTES; i++) {
+		if (picture[i] != picture[0])
+			return -1;
+	}
+	return picture[0];
 }
 
 // How long it took to come to rest once it was told to, ms, or `most`.
@@ -159,6 +179,89 @@ static void all_is_well(void)
 	EXPECT(time_to_close() < 1000);
 	EXPECT(seen.asked[PSCAM_STOP] == 2 && seen.out_at_stop == 0 && driver_out() == 0 && driver_state() == PSCAM_READY);
 	EXPECT(!seen.told && camera_off());
+}
+
+// Whether the last three colour pictures are kept, and each is lent when one of its time is asked for: of the times of the three
+// depth pictures before the last, as what goes with that may still be to come.
+static bool three_are_kept(void)
+{
+	enum { PICTURE_US = 33333 };
+	const uint32_t came_us = depth_came() - PICTURE_US;
+	int numbers[3];
+	for (uint32_t i = 0; i < 3; i++) {
+		const uint8_t *const picture = camera_colour(came_us - i * PICTURE_US);
+		numbers[i] = picture ? number_of(picture) : -1;
+	}
+	camera_colour_done();
+	return numbers[0] >= 0 && numbers[1] == ((numbers[0] + 127) & 127) && numbers[2] == ((numbers[0] + 126) & 127);
+}
+
+// Whoever wants the player's own colours borrows one colour picture after another.
+static void colours_are_lent(void)
+{
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	// None is kept that nobody wants.
+	EXPECT(!camera_colour(depth_came()));
+	uint32_t found = 0;
+	uint32_t whole = 0;
+	for (uint32_t i = 0; i < 40; i++) {
+		driver_wait(40 + i * 7 % 90);
+		const uint8_t *const picture = camera_colour(depth_came());
+		if (!picture)
+			continue;
+		found++;
+		const int number = number_of(picture);
+		// However long it is kept, nobody writes to it.
+		driver_wait(i * 13 % 300);
+		whole += number >= 0 && number_of(picture) == number;
+	}
+	EXPECT(found == 40 && whole == 40);
+
+	// The one nearest to a time, of the last few; and none from another time.
+	camera_colour_done();
+	driver_wait(200);
+	EXPECT(three_are_kept());
+	const uint32_t came_us = depth_came();
+	EXPECT(!camera_colour(came_us + 100000) && !camera_colour(came_us - 1000000));
+	camera_colour_done();
+
+	// After a while without a word no more are kept.
+	driver_wait(3000);
+	EXPECT(!camera_colour(depth_came()));
+	driver_wait(100);
+	EXPECT(camera_colour(depth_came()) != NULL);
+	// One that is lent as the pictures end stays as it is, too.
+	const uint8_t *const last = camera_colour(depth_came());
+	const int number = last ? number_of(last) : -1;
+	EXPECT(time_to_rest(5000) < 700);
+	EXPECT(number >= 0 && number_of(last) == number);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(2000);
+	EXPECT(number_of(last) == number);
+	EXPECT(time_to_close() < 1000);
+}
+
+// The clock counts microseconds in 32 bits, which go round every 72 minutes: after a pause of more than half of that, what was
+// kept before it mustn't pass for what is new.
+static void colours_after_a_pause(void)
+{
+	camera_open();
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	(void)camera_colour(depth_came());
+	driver_wait(300);
+	EXPECT(three_are_kept());
+	EXPECT(time_to_rest(5000) < 700);
+	driver_wait(40 * 60 * 1000);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(3000);
+	EXPECT(!camera_colour(depth_came()));
+	camera_colour_done();
+	driver_wait(300);
+	EXPECT(three_are_kept());
+	EXPECT(time_to_close() < 1000);
 }
 
 static void step_by_step(void)
@@ -341,8 +444,9 @@ static void table_goes_on(void)
 static bool ends_are(bool first, bool last)
 {
 	static uint16_t small[SMALL];
-	return camera_depth(small, 0) && (small[0] != 0) == first && (small[1] != 0) == first && small[2] && small[DEPTH_COLUMNS - 3] &&
-		(small[DEPTH_COLUMNS - 2] != 0) == last && (small[DEPTH_COLUMNS - 1] != 0) == last;
+	uint32_t came_us;
+	return camera_depth(small, 0, &came_us) && (small[0] != 0) == first && (small[1] != 0) == first && small[2] &&
+		small[DEPTH_COLUMNS - 3] && (small[DEPTH_COLUMNS - 2] != 0) == last && (small[DEPTH_COLUMNS - 1] != 0) == last;
 }
 
 static void turned_round(void)
@@ -1055,7 +1159,9 @@ static void no_such_call(void)
 	static DepthTable table;
 	EXPECT(!camera_look(CAMERA_LOOK_DEPTH, 100, &picture, &bytes, &table));
 	static uint16_t small[SMALL];
-	EXPECT(camera_depth(small, 0) == 0);
+	uint32_t came_us;
+	EXPECT(camera_depth(small, 0, &came_us) == 0 && !camera_colour(came_us));
+	camera_colour_done();
 	camera_close();
 }
 
@@ -1162,6 +1268,8 @@ typedef struct {
 
 static Story stories[] = {
 	{ .name = "when all is well, pictures come, stop and come again", .run = all_is_well },
+	{ .name = "colour pictures are lent", .run = colours_are_lent },
+	{ .name = "colour pictures are lent after a long pause", .run = colours_after_a_pause },
 	{ .name = "it goes a step at a time, and is asked things beside that", .run = step_by_step },
 	{ .name = "it is asked things while it is off", .run = asked_with_the_camera_off },
 	{ .name = "the link's commands do what they are called", .run = by_name },

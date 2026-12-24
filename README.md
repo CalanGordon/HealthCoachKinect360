@@ -11,10 +11,13 @@ Microsoft XDK and no leaked SDK material, here or in xSDK.
 - **Pulse:** press A with every beat, and it counts.
 - **Progress:** a calendar, streaks and your last workouts, kept in `coach.txt` beside the app. Nothing is sent
   anywhere.
-- **The Kinect, so far:** whether the sensor is there, and its accelerometer, which can feel you land from a jump if your
-  floor passes the shake on (Settings, Kinect check). Its two cameras come next. How a game asks the console's kernel for
-  their pictures was worked out in public in October 2026, by the people who teach Xenia to run Kinect games; the app can
-  ask the same way, and that stays switched off until it has been tried on a real console.
+- **The Kinect, on a console so far:** whether the sensor is there, and its accelerometer, which can feel you land from a
+  jump if your floor passes the shake on (Settings, Kinect check).
+- **The Kinect, built and waiting:** the app finds you in the depth camera's pictures without Microsoft's library, follows
+  your joints, counts what you do and shows you beside the coach, in your own colours if you like. Two claps pause a workout
+  and carry on, and the motor turns the sensor's head. So far all of this has only seen people drawn for its tests, and it
+  stays switched off until it has been tried on a real console, step by step. How a game asks the console's kernel for the
+  pictures was worked out in public in October 2026, by the people who teach Xenia to run Kinect games.
 - **A live link** for its owner's Mac: read the state and the log, take a picture of the screen, press buttons, and send a
   new build that starts by itself (below).
 

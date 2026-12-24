@@ -69,8 +69,10 @@ typedef struct {
 	bool guide_open;
 	CoachKinect kinect;
 	CoachClaps claps;
-	// What the Kinect's cameras see, or NULL while no pictures come.
+	// What the Kinect's cameras see, or NULL while no pictures come; and whether the player isn't to be seen in their own
+	// colours now, as this frame leaves the console.
 	const PlayerView *player;
+	bool pale;
 	// Whether the live link is on, and in use.
 	bool link_on;
 	bool link_used;
