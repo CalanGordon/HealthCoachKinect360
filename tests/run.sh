@@ -16,6 +16,14 @@ trap 'rm -rf "$work"' EXIT
 cc -std=gnu17 -O2 -w -I"$fetched" -o "$work/font" tools/font.c -lm
 "$work/font" "$fetched/Poppins-Regular.ttf" "$fetched/Poppins-SemiBold.ttf" "$assets/font.bin"
 
+# The machine has fewer processors than there are jobs. watch_test goes by the clock, so whatever only takes long makes way.
+cc() {
+	nice -n 10 cc "$@"
+}
+patiently() {
+	nice -n 10 "$@"
+}
+
 flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # The parts with no xsdk call in them.
 parts="src/aim.c src/app_log.c src/files.c src/guard.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
@@ -54,20 +62,20 @@ ears_test() {
 }
 coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $eyes $font -lm &&
-		mkdir -p "$work/coach" && (cd "$work/coach" && "$work/coach_test")
+		mkdir -p "$work/coach" && (cd "$work/coach" && patiently "$work/coach_test")
 }
 play_test() {
-	cc $flags -o "$work/play_test" tests/play_test.c $coach $eyes $drawn $font -lm && "$work/play_test"
+	cc $flags -o "$work/play_test" tests/play_test.c $coach $eyes $drawn $font -lm && patiently "$work/play_test"
 }
 player_test() {
 	cc $flags -o "$work/player_test" tests/player_test.c tests/picture.c $coach $eyes $drawn $font -lm &&
-		"$work/player_test"
+		patiently "$work/player_test"
 }
 room_test() {
-	cc $flags -o "$work/room_test" tests/room_test.c src/scene.c $coach $eyes $font -lm && "$work/room_test"
+	cc $flags -o "$work/room_test" tests/room_test.c src/scene.c $coach $eyes $font -lm && patiently "$work/room_test"
 }
 reps_test() {
-	cc $flags -o "$work/reps_test" tests/reps_test.c $coach $eyes $font -lm && "$work/reps_test"
+	cc $flags -o "$work/reps_test" tests/reps_test.c $coach $eyes $font -lm && patiently "$work/reps_test"
 }
 watch_test() {
 	# In real time and with real threads, whose dealings with each other the thread sanitizer watches. It can't have the
@@ -88,24 +96,24 @@ tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c $coach $fon
 body_test() {
 	fast_eyes body &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
-			"$work/body_outline.o" "$work/body_follow.o" "$work/body_depth.o" -lm && "$work/body_test" "$pictures"
+			"$work/body_outline.o" "$work/body_follow.o" "$work/body_depth.o" -lm && patiently "$work/body_test" "$pictures"
 }
 home_test() {
 	fast_eyes home &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/home_test" tests/home_test.c src/scene.c $coach $font \
-			"$work/home_outline.o" "$work/home_follow.o" "$work/home_depth.o" -lm && "$work/home_test" "${HOMES:-100}"
+			"$work/home_outline.o" "$work/home_follow.o" "$work/home_depth.o" -lm && patiently "$work/home_test" "${HOMES:-100}"
 }
 body_check() {
 	mkdir -p "$work/unseen" &&
 		cc $flags -pthread -isystem "$fetched" -o "$work/body_check" $tracker $eyes -lm &&
-		"$work/body_check" "$work/unseen" 5
+		patiently "$work/body_check" "$work/unseen" 5
 }
 synth_test() {
 	cc $flags -o "$work/synth_test" tests/synth_test.c src/synth.c src/put.c -lm && "$work/synth_test"
 }
 preview() {
 	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c $coach $eyes $drawn $font -lm &&
-		"$work/preview" "$pictures"
+		patiently "$work/preview" "$pictures"
 }
 
 jobs="host_test link_test depth_test camera_test ears_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check synth_test preview"

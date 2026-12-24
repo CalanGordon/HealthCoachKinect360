@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "../src/camera.h"
+#include "../src/clock.h"
 #include "../src/film.h"
 #include "../src/player_watch.h"
 #include "../src/sensor.h"
@@ -106,6 +107,7 @@ int main(void)
 	check(!player_watch_command("camera", "depth") && !player_watch_command("drawn", "maybe"), "it knows its own orders");
 
 	// Somebody drawn does squats, and is counted.
+	const double began = clock_seconds();
 	check(player_watch_command("drawn", "on"), "somebody is drawn");
 	PlayerTask task = { .move = MOVE_SQUAT, .side = LEFT, .turn = 1, .counting = true };
 	player_watch_set(&task);
@@ -129,7 +131,10 @@ int main(void)
 	}
 	view = player_watch_see();
 	check(view && view->stand == PLAYER_WELL && view->body.found, "they are seen");
-	check(view && view->counts && view->turn == 1 && view->count >= 2 && view->count <= 3, "and counted");
+	// It takes them 1.3 s to begin; and however long the machine has taken for all this, the last may not be counted yet.
+	const float squats = (float)((clock_seconds() - began - 1.3) / (double)move_get(MOVE_SQUAT)->seconds);
+	check(view && view->counts && view->turn == 1 && (float)view->count > squats - 1.3f && (float)view->count < squats + 0.5f,
+		"and counted");
 	const uint32_t done = view ? view->count : 0;
 	check(looks > 80 && changed == 0 && forward && last > 100, "what the coach looks at stands still");
 	size_t length = player_watch_describe(text, sizeof text);
