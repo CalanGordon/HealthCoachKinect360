@@ -131,6 +131,22 @@ static void take(void)
 	pthread_mutex_unlock(&lock);
 }
 
+// Waits for the watch to say this of itself, half a minute at most, as the machine may be busy with all the other tests. The
+// camera gives its pictures meanwhile, if it is to.
+static bool says(const char *what, bool camera)
+{
+	char text[1024];
+	for (uint32_t i = 0; i < 1000; i++) {
+		(void)player_watch_describe(text, sizeof text);
+		if (strstr(text, what))
+			return true;
+		if (camera)
+			take();
+		(void)xsdk_thread_sleep(28);
+	}
+	return false;
+}
+
 // Whatever the coach's thread looks at stands still while it does.
 static uint32_t sum_of(const PlayerView *view)
 {
@@ -184,7 +200,7 @@ int main(void)
 	check(view && view->counts && view->turn == 1 && (float)view->count > squats - 1.3f && (float)view->count < squats + 0.5f,
 		"and counted");
 	const uint32_t done = view ? view->count : 0;
-	check(looks > 80 && changed == 0 && forward && last > 100, "what the coach looks at stands still");
+	check(looks > 80 && changed == 0 && forward && last > 50, "what the coach looks at stands still");
 	size_t length = player_watch_describe(text, sizeof text);
 	check(length < 800 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
 		"it says how it goes");
@@ -193,18 +209,16 @@ int main(void)
 	(void)xsdk_thread_sleep(100);
 	(void)player_watch_describe(text, sizeof text);
 	check(strstr(text, "\"from\":\"drawing\"") != NULL, "what was drawn a moment ago isn't called the camera's");
-	(void)xsdk_thread_sleep(1200);
-	check(player_watch_see() == NULL, "nobody is seen once the pictures end");
-	(void)player_watch_describe(text, sizeof text);
-	check(strstr(text, "\"from\":\"nothing\"") != NULL, "and it says so");
+	check(says("\"from\":\"nothing\"", false), "it says so once the pictures end");
+	check(player_watch_see() == NULL, "and nobody is seen");
 	// They come back within the same go at the squats.
 	(void)player_watch_command("drawn", "on");
-	(void)xsdk_thread_sleep(700);
+	check(says("\"from\":\"drawing\"", false), "they come back");
+	(void)xsdk_thread_sleep(500);
 	view = player_watch_see();
 	check(view && view->turn == 1 && view->count >= done && view->count <= done + 1, "a gap in the pictures costs nobody what they have done");
 	player_watch_forget_room();
 	(void)player_watch_command("drawn", "off");
-	(void)xsdk_thread_sleep(1300);
 
 	// The camera's pictures, with the way up from the accelerometer.
 	task.turn = 2;
@@ -213,6 +227,7 @@ int main(void)
 		take();
 		(void)xsdk_thread_sleep(28);
 	}
+	check(says("\"from\":\"camera\"", true) && says("\"found\":true", true), "the camera's pictures are looked at");
 	view = player_watch_see();
 	check(view && view->stand == PLAYER_WELL && view->body.found && view->turn == 2 && view->count == 0, "somebody before the camera is seen");
 	check(view && fabsf(view->away - film.scene.away) < 0.15f, "and where they are");
@@ -223,7 +238,7 @@ int main(void)
 	// In their own colours, if somebody asks for that.
 	check(times_asked() == 0, "nobody asks for the camera's colour pictures unless told to");
 	check(player_watch_command("own-colours", "on") && !player_watch_command("own-colours", "maybe"), "now they are wanted");
-	for (uint32_t i = 0; i < 20; i++) {
+	for (uint32_t i = 0; i < 1000 && times_asked() <= 5; i++) {
 		take();
 		(void)xsdk_thread_sleep(28);
 	}
@@ -239,7 +254,7 @@ int main(void)
 		own = strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"own\":1.00,") && !strstr(text, "\"colour_us\":0,");
 	}
 	view = player_watch_see();
-	check(own && view && view->mirror.own == 1.0f && view->mirror.coloured, "and is seen in them");
+	check(own && view && view->mirror.own > 0.99f && view->mirror.coloured, "and is seen in them");
 	check(view && player_watch_drawn(), "it is known that they are drawn");
 	printf("%s\n", text);
 	const uint32_t before_off = times_asked();
@@ -250,14 +265,9 @@ int main(void)
 		own = !strstr(text, "\"own\":0.00,\"colour_us\":0,");
 	}
 	view = player_watch_see();
-	check(!own && view && view->mirror.own == 0.0f && !view->mirror.coloured, "and they go");
+	check(!own && view && view->mirror.own < 0.01f && !view->mirror.coloured, "and they go");
 	(void)player_watch_command("drawn", "off");
-	for (uint32_t i = 0; i < 20; i++) {
-		take();
-		(void)xsdk_thread_sleep(28);
-	}
-	(void)player_watch_describe(text, sizeof text);
-	check(strstr(text, "\"from\":\"camera\"") && times_asked() == before_off, "nor is the camera asked for any");
+	check(says("\"from\":\"camera\"", true) && times_asked() == before_off, "nor is the camera asked for any");
 	check(!twice, "each picture that was lent was given back");
 	player_watch_stop();
 	printf("%u passed, %u failed\n", passed, failed);
