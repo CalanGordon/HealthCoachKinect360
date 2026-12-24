@@ -128,7 +128,8 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
   - `align.c` finds how the sensor's colour lens lies to its depth camera's, and `skin.c` gives the mirror the player's own
     colours by that.
   - `scene.c` draws what a sensor would see of somebody in a room, and `film.c` has them do what the coach shows: for the
-    tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera.
+    tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera; `align.c`
+    and `skin.c` only with `do drawn-colours on` and `do own-colours on` as well.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
     small ones are the parts of the console's side that can be tested without it.
 - **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `ears.c`, `player_watch.c` (the thread

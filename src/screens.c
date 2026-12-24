@@ -379,7 +379,10 @@ static void draw_light(const Coach *coach, DrawList *list, const MirrorView *vie
 {
 	const PlayerView *const seen = coach->input.player;
 	const float own = own_colours(coach);
-	if (!seen->body.found || own <= 0.0f)
+	// Nobody is drawn before it is sure that they are there, and so has no light yet either. Of whoever has gone nothing shows
+	// any more, and theirs fades.
+	const bool shows = seen->mirror.columns > 0 && seen->mirror.shown > 0.0f;
+	if (!seen->body.found || own <= 0.0f || (shows && seen->stand == PLAYER_NOBODY))
 		return;
 	float x;
 	float y;
@@ -387,7 +390,7 @@ static void draw_light(const Coach *coach, DrawList *list, const MirrorView *vie
 	draw_glow(list, x, y, 1.1f * view->scale, 1.0f, argb_fade(skin, (0.36f + 0.34f * fresh_rep(coach)) * own));
 }
 
-// The player themselves, their joints over them; `width` is a bone's. Their skin brightens with every repetition. In their own
+// The player themselves, their joints over them; `width` is a bone's. The pale skin brightens with every repetition. In their own
 // colours the joints are only hinted at.
 static void draw_mirror(const Coach *coach, DrawList *list, const MirrorView *view, uint32_t skin, float width,
 	uint32_t triangles_most)

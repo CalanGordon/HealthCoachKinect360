@@ -572,6 +572,19 @@ static void test_seen(void)
 	check(coach.screen == SCREEN_KINECT && task.counting && task.move == COACH_TRIED && task.turn > 0, "a restart goes on counting");
 }
 
+// The screen as it is with what the coach has been told since.
+static void draw_now(DrawList *to)
+{
+	(void)frame(0, 0.0);
+	screens_draw(&coach, to);
+}
+
+static bool same_shapes(const DrawList *one, const DrawList *other)
+{
+	return one->corner_count == other->corner_count && one->letter_count == other->letter_count &&
+		memcmp(one->corners, other->corners, one->corner_count * sizeof one->corners[0]) == 0;
+}
+
 // In their own colours on every page that shows them, but in none that the owner's computer asks a picture of.
 static void test_coloured(void)
 {
@@ -600,14 +613,28 @@ static void test_coloured(void)
 		check(!any, "no picture of the screen has them");
 		// Nor does the skin itself: it is as it would be if they had none.
 		static DrawList pale;
-		pale = list;
+		draw_now(&pale);
 		paint(false);
-		(void)frame(0, 0.0);
-		screens_draw(&coach, &list);
-		check(pale.corner_count > 3000 && pale.corner_count == list.corner_count && pale.letter_count == list.letter_count &&
-			memcmp(pale.corners, list.corners, list.corner_count * sizeof list.corners[0]) == 0, "nor any of their colours");
-		paint(true);
+		draw_now(&list);
+		check(pale.corner_count > 3000 && same_shapes(&pale, &list), "nor any of their colours");
 		input.pale = false;
+		// Until it is sure that somebody is there nothing is drawn of them. Whoever has just gone leaves their light to fade.
+		static DrawList nobody;
+		view.stand = PLAYER_NOBODY;
+		draw_now(&nobody);
+		paint(true);
+		draw_now(&list);
+		check(same_shapes(&nobody, &list), "nobody's light is there before them");
+		view.mirror.coloured = false;
+		draw_now(&list);
+		check(same_shapes(&nobody, &list), "nor if a picture has no colours in between");
+		const uint32_t columns = view.mirror.columns;
+		view.mirror.columns = 0;
+		draw_now(&list);
+		check(!same_shapes(&nobody, &list), "but it fades after them");
+		view.mirror.columns = columns;
+		view.stand = PLAYER_WELL;
+		paint(true);
 	}
 	paint(false);
 }
