@@ -18,6 +18,7 @@
 #include "clock.h"
 #include "coach.h"
 #include "draw_console.h"
+#include "ears.h"
 #include "files.h"
 #include "guard_watch.h"
 #include "link.h"
@@ -57,7 +58,7 @@ enum {
 	// The sensor's readings the coach is shown.
 	STRAYS = 180,
 	COMMANDS = 8,
-	STATE_BYTES = 2048,
+	STATE_BYTES = 3072,
 	STATE_WAIT_MS = 200,
 	BAR_X = 520,
 	BAR_Y = 400,
@@ -104,7 +105,8 @@ static volatile uint32_t state_wanted;
 
 static bool link_command(const char *name, const char *value)
 {
-	if (camera_command(name, value) || player_watch_command(name, value) || sensor_command(name, value)) {
+	if (camera_command(name, value) || player_watch_command(name, value) || sensor_command(name, value) ||
+		ears_command(name, value)) {
 		app_log("app: %s %s, over the link", name, value);
 		return true;
 	}
@@ -156,6 +158,9 @@ static void answer_state(void)
 	used = put_more(state_text, sizeof state_text, used, ",\"player\":{");
 	if (used < sizeof state_text)
 		used += player_watch_describe(state_text + used, sizeof state_text - used);
+	used = put_more(state_text, sizeof state_text, used, "},\"ears\":{");
+	if (used < sizeof state_text)
+		used += ears_describe(state_text + used, sizeof state_text - used);
 	(void)put_more(state_text, sizeof state_text, used, "}");
 	pthread_mutex_unlock(&lock);
 	state_wanted = 0;
@@ -479,6 +484,7 @@ int main(void)
 		return 1;
 	sensor_start();
 	camera_open();
+	ears_open();
 	player_watch_start();
 	sound_start();
 	input.when = wall_clock();
@@ -496,6 +502,7 @@ int main(void)
 	sound_stop();
 	link_stop();
 	player_watch_stop();
+	ears_close();
 	camera_close();
 	sensor_stop();
 	xsdk_present_close();

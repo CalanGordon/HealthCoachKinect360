@@ -6,6 +6,7 @@
 
 #include "app_log.h"
 #include "clock.h"
+#include "flush.h"
 #include "pscam.h"
 #include "put.h"
 #include "threads.h"
@@ -548,19 +549,6 @@ static void answer_aside(void)
 }
 
 // The pictures -------------------------------------------------------------------------------------------------------
-
-// Nothing of a picture's memory may be waiting in the CPU's cache once the driver writes it.
-static void flush(const uint8_t *memory, uint32_t bytes)
-{
-#ifdef __XSDK__
-	for (uint32_t i = 0; i < bytes; i += CACHE_LINE)
-		__asm__ volatile("dcbf 0, %0" ::"r"(memory + i) : "memory");
-	__asm__ volatile("sync" ::: "memory");
-#else
-	(void)memory;
-	(void)bytes;
-#endif
-}
 
 static bool queue(Ring *ring, Slot *slot)
 {

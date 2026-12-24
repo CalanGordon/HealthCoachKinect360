@@ -48,6 +48,10 @@ camera_test() {
 			tests/camera_test.c tests/driver.c src/app_log.c src/camera.c src/put.c "$work/camera_depth.o" -lm &&
 		"$work/camera_test"
 }
+ears_test() {
+	cc $flags -Itests/host -pthread -fno-pie -no-pie -o "$work/ears_test" tests/ears_test.c src/app_log.c src/ears.c \
+		src/put.c -lm && "$work/ears_test"
+}
 coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $eyes $font -lm &&
 		mkdir -p "$work/coach" && (cd "$work/coach" && "$work/coach_test")
@@ -88,7 +92,7 @@ preview() {
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test coach_test play_test player_test watch_test body_test body_check synth_test preview"
+jobs="host_test link_test depth_test camera_test ears_test coach_test play_test player_test watch_test body_test body_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

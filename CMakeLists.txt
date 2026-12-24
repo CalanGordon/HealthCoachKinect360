@@ -23,6 +23,7 @@ add_executable(app
 	src/depth.c
 	src/draw.c
 	src/draw_console.c
+	src/ears.c
 	src/figure.c
 	src/files.c
 	src/film.c

@@ -128,7 +128,7 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
     tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
     small ones are the parts of the console's side that can be tested without it.
-- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `player_watch.c` (the thread
+- **The console's side:** `draw_console.c` (the list to the GPU), `sound.c`, `sensor.c`, `camera.c`, `ears.c`, `player_watch.c` (the thread
   that hands the camera's pictures to `player.c`), `pad_console.c`, `link.c`, `guard_watch.c`, `shot.c`. Each runs on the
   hardware thread `threads.h` gives it.
 
@@ -162,6 +162,9 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
   and success is often `0x10000000`. A reading takes a few microseconds.
 - **Turning the motor: not tried here yet.** `mac/live.sh do tilt <degrees>` makes the call that many games make, and
   `src/aim.c` keeps it within what the motor's maker allows. The app never does it by itself.
+- **The microphones: not tried here yet.** `src/ears.c` asks for them by xam's `0x490`, and only when told: `mac/live.sh do ears
+  ask`, then `once`, then `on`, one new one a run. It measures how loud they are; the sound itself is kept nowhere, and
+  mustn't leave the console unless the user says so.
 - **Depth and colour pictures: how to ask is public, and not tried here yet.** Games get them by one call of the kernel's,
   `PsCamDeviceRequest`, xboxkrnl's ordinal `0x30D`, whose blocks the people who teach Xenia to answer it have published since
   October 2026; `src/pscam.h` names them. `src/camera.c` makes the call, and asks nothing until `mac/live.sh do camera
