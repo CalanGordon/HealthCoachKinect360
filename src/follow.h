@@ -85,8 +85,12 @@ typedef struct {
 	float held[JOINTS];
 	uint32_t pictures;
 	uint32_t lost;
-	// For how many pictures this player's size has been read off while they stood upright.
+	// For how many pictures this player's size has been read off while they stood upright and it was about what it was taken
+	// for; and for how many the figure has been followed since it was last begun anew.
 	uint32_t sized;
+	uint32_t settled;
+	// For how many pictures no size is to be read off yet, since their head was out of the picture.
+	uint32_t head_out;
 	// Where their ankles were last, or must have been if they can't be seen, and which way the feet point.
 	Vec foot[2];
 	Vec ahead;

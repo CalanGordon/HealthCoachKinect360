@@ -1015,6 +1015,32 @@ static void never_returns_and_ends_at_once(void)
 	EXPECT(took >= 13900 && took < 14500);
 }
 
+// A question asked beside the way to the pictures is waited for as well, so that the app's picture moves meanwhile.
+static void question_never_returns(void)
+{
+	habits.hangs[PSCAM_VERSION] = true;
+	camera_open();
+	EXPECT(camera_ask(CAMERA_ASK_VERSION));
+	driver_wait(1000);
+	EXPECT(!camera_off() && time_to_rest(15000) == 15000);
+	const uint32_t took = time_to_close();
+	EXPECT(took >= 900 && took < 1200);
+}
+
+static void xam_never_answers(void)
+{
+	habits.xam_hangs = true;
+	camera_open();
+	EXPECT(camera_ask(CAMERA_ASK_TITLE));
+	driver_wait(1000);
+	char text[1024];
+	(void)camera_describe(text, sizeof text);
+	EXPECT(strstr(text, "\"asking\":\"xam\""));
+	EXPECT(!camera_off() && time_to_rest(15000) == 15000);
+	const uint32_t took = time_to_close();
+	EXPECT(took >= 900 && took < 1200);
+}
+
 static void no_such_call(void)
 {
 	habits.no_call = true;
@@ -1194,6 +1220,8 @@ static Story stories[] = {
 	{ .name = "the app ends during the start", .run = ends_during_the_start },
 	{ .name = "a request never returns", .run = never_returns },
 	{ .name = "the same, and the app ends without having told it to rest", .run = never_returns_and_ends_at_once },
+	{ .name = "a question asked beside it never returns", .run = question_never_returns },
+	{ .name = "xam never answers", .run = xam_never_answers },
 	{ .name = "the kernel has no such call", .run = no_such_call },
 	{ .name = "anything at all, 1", .run = anything_1 },
 	{ .name = "anything at all, 2", .run = anything_2 },

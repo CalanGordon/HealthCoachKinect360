@@ -183,7 +183,7 @@ static void shape_body(const Scene *scene, const Skeleton *skeleton, bool other,
 	const Thing skin = other ? OTHER : BODY;
 	const Thing thigh = scene->dark_legs && !other ? DARK : skin;
 	const Thing leg = scene->dark_shins && !other ? DARK : thigh;
-	const float size = scene->tall;
+	const float size = other && scene->other_tall > 0.0f ? scene->other_tall : scene->tall;
 	const float thick = size * scene->stout;
 	const Basis *const chest = &skeleton->chest;
 	const Basis *const head = &skeleton->head;

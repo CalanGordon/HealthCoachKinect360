@@ -49,7 +49,9 @@ typedef struct {
 	bool one_number;
 	uint32_t first_number;
 	bool empty_table;
+	// What xam answers to the message, and whether it never does.
 	uint32_t xam_answers;
+	bool xam_hangs;
 	// Whether the kernel has the camera's call at all, and how many rooms for pictures it has.
 	bool no_call;
 	uint32_t rooms;

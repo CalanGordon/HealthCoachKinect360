@@ -29,9 +29,9 @@ typedef struct {
 	float arms_way, rest_way;
 	float arms;
 	// The lower ankle's height in each of those poses, metres; and whether that tells how far the player is as much as all the
-	// rest does.
+	// rest does. And whether only their feet tell it, by how far they are apart.
 	float heel[REPS_ROUND];
-	bool heels;
+	bool heels, feet;
 	// How far to either side the coach's hips go, metres; how fast the player can go at the most, in ways a second; and for how
 	// many seconds they must have got somewhere before it counts.
 	float roams;

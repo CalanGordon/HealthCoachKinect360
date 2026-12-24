@@ -50,13 +50,19 @@ typedef struct {
 	uint32_t count;
 
 	// Whether somebody is there, and since how many pictures nobody has been; since how many whoever it is has been the player,
-	// and hasn't been seen to move; by how much they have swayed since then, millimetres nearer; and whether they ever moved or
-	// swayed, which a piece of furniture never does.
+	// and has shown no sign of life; by how much they have swayed since they moved last, millimetres nearer, and had when they
+	// last swayed another way; and whether they ever moved or swayed, which a piece of furniture never does.
 	bool seen;
 	uint32_t unseen;
 	uint32_t since, still;
-	float sways;
+	float sways, swayed;
 	bool alive;
+	// Whether they came into the room on their feet, rather than were there when it was first seen, as its furniture is, or were
+	// put there; whether they have been on their feet since they became the player; and for how many pictures, less those without,
+	// somebody else has been there who is more likely to be the player than they are.
+	bool came;
+	bool upright;
+	uint32_t rival;
 	// Of the player: the skin that shows, square metres; its middle; the box around it; the highest and the lowest of it, but
 	// for a stray place or two; and whether that is where the picture's upper edge or its lower one cuts them off.
 	float area;

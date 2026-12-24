@@ -205,7 +205,7 @@ static void test_ways(void)
 		uint32_t counted[WAYS];
 		char how[WAYS][60];
 		for (uint32_t i = 0; i < WAYS; i++) {
-			const bool sensible = (ways[i].arms == ARMS_AS_COACH || (!coach->mat && move != MOVE_BOXING && move != MOVE_STEP_TOUCH)) &&
+			const bool sensible = (ways[i].arms == ARMS_AS_COACH || (!coach->mat && move != MOVE_BOXING)) &&
 				(!ways[i].other_side || coach->sided);
 			counted[i] = sensible ? play(move, &ways[i], ROUNDS, NULL) : done;
 			(void)put(how[i], sizeof how[i], "%.2f to %.2f of the way, unlike %.2f", (double)least, (double)most, (double)unlike);
@@ -413,6 +413,79 @@ static void test_glitches(void)
 	}
 }
 
+// Whoever lies flat with the legs stretched out for a second and then curls up half as far as the coach.
+static void test_stretched_out(void)
+{
+	static Reps reps;
+	const Move *const coach = move_get(MOVE_CRUNCH);
+	reps_start(&reps, MOVE_CRUNCH, LEFT);
+	least = 9.0f;
+	most = -9.0f;
+	unlike = 0.0f;
+	const float far = farthest(MOVE_CRUNCH);
+	Skeleton rest;
+	Skeleton up;
+	Vec from[JOINTS];
+	Vec to[JOINTS];
+	solve_at(MOVE_CRUNCH, 0.0f, LEFT, &rest);
+	solve_at(MOVE_CRUNCH, far, LEFT, &up);
+	follow_joints(&rest, from);
+	follow_joints(&up, to);
+	for (float seconds = 0.0f; seconds < 3.0f + 10.0f * coach->seconds; seconds += PICTURE_SECONDS) {
+		Vec joint[JOINTS];
+		// The knees are drawn up from the second second to the third.
+		const float drawn = fminf(fmaxf(seconds - 1.0f, 0.0f), 1.0f);
+		const float curled = seconds < 3.0f ? 0.0f : 0.25f - 0.25f * cosf((seconds - 3.0f) / coach->seconds * 2.0f * PI);
+		for (uint32_t i = 0; i < JOINTS; i++)
+			joint[i] = vec_mix(from[i], to[i], curled);
+		for (uint32_t side = LEFT; side <= RIGHT; side++) {
+			const Vec hip = joint[JOINT_HIP + side];
+			const Vec head = joint[JOINT_HEAD];
+			// Away from the head along the floor.
+			const Vec away = vec_unit(vec(hip.x - head.x, 0.0f, hip.z - head.z), vec(0.0f, 0.0f, 1.0f));
+			const Vec knee = vec(hip.x + 0.40f * away.x, 0.12f, hip.z + 0.40f * away.z);
+			const Vec ankle = vec(hip.x + 0.80f * away.x, 0.08f, hip.z + 0.80f * away.z);
+			joint[JOINT_KNEE + side] = vec_mix(knee, joint[JOINT_KNEE + side], drawn);
+			joint[JOINT_ANKLE + side] = vec_mix(ankle, joint[JOINT_ANKLE + side], drawn);
+		}
+		take(&reps, joint);
+	}
+	char what[160];
+	(void)put(what, sizeof what, "%s half as far after lying stretched out: %u counted of 10, %.2f to %.2f of the way, unlike %.2f",
+		coach->name, (unsigned)reps.count, (double)least, (double)most, (double)unlike);
+	printf("%s\n", what);
+	check(reps.count >= 9 && reps.count <= 11, what);
+}
+
+// Whoever punches with the arms alone, the chest turning with them a little or not at all.
+static void test_square_chest(void)
+{
+	for (uint32_t i = 0; i < 3; i++) {
+		static Reps reps;
+		const Move *const coach = move_get(MOVE_BOXING);
+		const float share = 0.25f * (float)i;
+		reps_start(&reps, MOVE_BOXING, LEFT);
+		least = 9.0f;
+		most = -9.0f;
+		unlike = 0.0f;
+		for (float t = 0.0f; t < 10.001f; t += PICTURE_SECONDS / coach->seconds) {
+			Pose pose;
+			Skeleton now;
+			Vec joint[JOINTS];
+			move_pose(MOVE_BOXING, t, LEFT, &pose);
+			pose.twist *= share;
+			figure_solve(&pose, &now);
+			follow_joints(&now, joint);
+			take(&reps, joint);
+		}
+		char what[160];
+		(void)put(what, sizeof what, "%s, the chest turning %.2f as far: %u counted of 20, %.2f to %.2f of the way, unlike %.2f",
+			coach->name, (double)share, (unsigned)reps.count, (double)least, (double)most, (double)unlike);
+		printf("%s\n", what);
+		check(reps.count >= 19 && reps.count <= 21, what);
+	}
+}
+
 // How far somebody went is told, so that the coach can say so.
 static void test_reach(void)
 {
@@ -436,6 +509,8 @@ int main(void)
 	test_beginning();
 	test_idling();
 	test_one_side_only();
+	test_stretched_out();
+	test_square_chest();
 	test_glitches();
 	test_reach();
 	printf("%u passed, %u failed\n", passed, failed);

@@ -749,7 +749,7 @@ static const Entry entries[MOVES] = {
 	[MOVE_BOXING] = { "boxing", { "Shadow boxing", "Left, right, left, right: punch the air",
 		"Turn your hips and bring your hands back to your chin", KIND_CARDIO, 1.15f, 2, false, false, false, 38.0f, 1.0f,
 		boxing } },
-	[MOVE_SKATERS] = { "skaters", { "Skaters", "Leap from side to side like a speed skater",
+	[MOVE_SKATERS] = { "skaters", { "Skaters", "Leap side to side, the free foot behind you",
 		"Push off sideways and land with a soft knee", KIND_CARDIO, 1.70f, 2, false, true, false, 0.0f, 1.0f, skaters } },
 
 	[MOVE_SQUAT] = { "squat", { "Squats", "Sit back as if onto a chair, then stand up",

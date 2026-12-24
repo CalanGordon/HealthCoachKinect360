@@ -33,10 +33,12 @@ typedef struct {
 	bool sofa;
 	// The room alone.
 	bool nobody;
-	// What else stands in it; and somebody else, where they are in the room already (scene_place).
+	// What else stands in it; and somebody else, where they are in the room already (scene_place), and how tall if not as tall as
+	// the player.
 	SceneBox box[SCENE_BOXES];
 	uint32_t boxes;
 	const Skeleton *other;
+	float other_tall;
 	// The player holds something between their hands, as big as a controller; and wears trousers that send nothing back, or
 	// boots.
 	bool holds, dark_legs, dark_shins;

@@ -32,6 +32,11 @@ static const float REST_SWING = 0.35f;
 static const float HEELS_WIDE = 0.25f;
 static const float HEELS_LEAST = 0.05f;
 static const float HEELS_BEYOND = 0.30f;
+// Where all but the arms go little, and the feet so much farther apart or closer together, metres, the feet alone tell: whoever
+// steps to the side and back has done it, whether they clap or not.
+static const float FEET_LEAST = 0.20f;
+// Joints that fit as badly as this say nothing: that isn't somebody, or not where they are.
+static const float FITS_MOST = 0.35f;
 // Whoever is less like any of the coach's poses than this, metres for each part of the posture that is seen, does
 // something else.
 static const float UNLIKE_MOST = 0.24f;
@@ -96,6 +101,19 @@ static float along(const Reps *reps, uint32_t which, const Posture *posture, con
 static float up_on_toes(const Reps *reps, float heel)
 {
 	return (heel - reps->heel[reps->near]) / (reps->heel[reps->far] - reps->heel[reps->near]);
+}
+
+// How far the right ankle is to the right of the left one, as the hips see them, metres.
+static float feet_apart(const Posture *posture)
+{
+	return posture->part[POSTURE_LEGS + 3].x - posture->part[POSTURE_LEGS + 2].x;
+}
+
+// The same by how far the feet are apart.
+static float by_feet(const Reps *reps, const Posture *posture)
+{
+	const float near = feet_apart(&reps->round[0][reps->near]);
+	return (feet_apart(posture) - near) / (feet_apart(&reps->round[0][reps->far]) - near);
 }
 
 // How unlike a posture is to the one of the coach's poses it is most like, metres for each part, by what of it is seen.
@@ -184,7 +202,9 @@ void reps_start(Reps *reps, MoveId id, int side)
 	take_round(reps, 0, side);
 	float wide = find_ends(reps, false);
 	reps->heels = wide < HEELS_WIDE && reps->heel[reps->far] - reps->heel[reps->near] > HEELS_LEAST;
-	reps->arms = wide < REST_LEAST && !reps->heels ? 1.0f : 0.0f;
+	reps->feet = wide < REST_LEAST && !reps->heels &&
+		fabsf(feet_apart(&reps->round[0][reps->far]) - feet_apart(&reps->round[0][reps->near])) > FEET_LEAST;
+	reps->arms = wide < REST_LEAST && !reps->heels && !reps->feet ? 1.0f : 0.0f;
 	if (reps->arms > 0.0f)
 		wide = find_ends(reps, true);
 	reps->arms_way = apart(&reps->round[0][reps->near], &reps->round[0][reps->far], true);
@@ -197,7 +217,9 @@ void reps_start(Reps *reps, MoveId id, int side)
 	for (uint32_t i = 0; i < REPS_ROUND * 2; i++) {
 		const uint32_t k = i % REPS_ROUND;
 		float share;
-		const float at = reps->heels ? up_on_toes(reps, reps->heel[k]) : along(reps, 0, &reps->round[0][k], NULL, reps->arms, &share);
+		const Posture *const posture = &reps->round[0][k];
+		const float at = reps->heels ? up_on_toes(reps, reps->heel[k]) : reps->feet ? by_feet(reps, posture)
+			: along(reps, 0, posture, NULL, reps->arms, &share);
 		const int now = end_of(at);
 		if (now && now != end) {
 			ways += i >= REPS_ROUND;
@@ -231,9 +253,8 @@ static bool low_enough(const Reps *reps, uint32_t which, const Posture *posture,
 static int come_to(Reps *reps, uint32_t which, const Posture *posture)
 {
 	const float at = reps->at;
-	// From the middle it is half the way to the first side.
-	const float swing = reps->swaps && !reps->end ? 0.5f * REST_SWING : REST_SWING;
-	if (reps->arms > 0.0f && reps->rest_way > REST_SOME && reps->rest_most - reps->rest_least < swing)
+	// But for whoever punches to the left and to the right: the chest needn't turn with it.
+	if (reps->arms > 0.0f && !reps->swaps && reps->rest_way > REST_SOME && reps->rest_most - reps->rest_least < REST_SWING)
 		return 0;
 	if (reps->swaps) {
 		const int end = end_of(at);
@@ -244,7 +265,8 @@ static int come_to(Reps *reps, uint32_t which, const Posture *posture)
 	const bool hips = lower < LOWER || reps->hips_most - reps->hips_least > LOWER_SWING * lower;
 	if (reps->end <= 0 && at - reps->least >= SWING_LEAST && hips)
 		return 1;
-	if (reps->end >= 0 && reps->most - at >= fmaxf(SWING_LEAST, BACK_SHARE * (reps->most - reps->least)))
+	// Whoever stretched out for a moment, far beyond where the coach is at rest, needn't go back there each time.
+	if (reps->end >= 0 && reps->most - at >= fmaxf(SWING_LEAST, BACK_SHARE * (reps->most - fmaxf(reps->least, 0.0f))))
 		return -1;
 	return 0;
 }
@@ -281,8 +303,11 @@ static uint32_t find_side(Reps *reps, const Body *body, const Posture *posture, 
 		const float up = up_on_toes(reps, lower_ankle(body->joint) / body->size);
 		reps->at = 0.5f * (fminf(fmaxf(up, -HEELS_BEYOND), 1.0f + HEELS_BEYOND) +
 			fminf(fmaxf(reps->at, -HEELS_BEYOND), 1.0f + HEELS_BEYOND));
-		*share = fminf(body->seen[JOINT_ANKLE + LEFT], body->seen[JOINT_ANKLE + RIGHT]);
+	} else if (reps->feet) {
+		reps->at = by_feet(reps, posture);
 	}
+	if (reps->heels || reps->feet)
+		*share = fminf(body->seen[JOINT_ANKLE + LEFT], body->seen[JOINT_ANKLE + RIGHT]);
 	return which;
 }
 
@@ -312,7 +337,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		reps->begun = false;
 		reps->ways -= !reps->swaps && reps->end > 0 && reps->ways > 0;
 	}
-	if (!reps->seen || !reps->counts || reps->unlike > UNLIKE_MOST || goes)
+	if (!reps->seen || !reps->counts || reps->unlike > UNLIKE_MOST || goes || body->off > FITS_MOST)
 		return false;
 	const float at = reps->at;
 	const float rest = along(reps, which, &posture, body->seen, 0.0f, &share);

@@ -19,7 +19,7 @@
 static const float PICTURE_SECONDS = 1.0f / 30.0f;
 static const float PI = 3.14159265f;
 
-enum { PROCESSES = 4, OUTPUT = 32000, LINES_MOST = 130, LINE = 176 };
+enum { PROCESSES = 4, OUTPUT = 40000, LINES_MOST = 130, LINE = 200 };
 
 // What a story is held to, from one second to another: of the player's places those that are left out, and those taken that
 // aren't theirs, to 100 of theirs; how far the joints are off, and how far the lens's height above the floor, metres; how far the
@@ -99,6 +99,33 @@ static void somebody_passes(float seconds, float from, float away, float speed)
 	there.tall = 0.97f;
 	scene_place(&there, &figure, &other);
 	scene.other = &other;
+}
+
+// Somebody else in a pose, so tall, so far off and so far to the player's right.
+static void somebody_there(const Pose *pose, float tall, float away, float aside)
+{
+	Skeleton figure;
+	Scene there = scene;
+	figure_solve(pose, &figure);
+	there.away = away;
+	there.aside = aside;
+	there.turned = 0.0f;
+	there.tall = tall;
+	scene_place(&there, &figure, &other);
+	scene.other = &other;
+	scene.other_tall = tall;
+}
+
+// On a seat as high as a chair's, the feet before it and the hands on the knees.
+static void sit(Pose *pose)
+{
+	pose_stand(pose);
+	pose->hips = vec(0.0f, 0.53f, -0.10f);
+	for (int side = LEFT; side <= RIGHT; side++) {
+		const float out = side == LEFT ? -1.0f : 1.0f;
+		pose->leg[side] = (Limb){ .planted = true, .a = vec(0.12f * out, 0.085f, 0.34f), .b = vec(0.1f * out, 0.5f, 1.0f) };
+		pose->arm[side] = (Limb){ .planted = true, .a = vec(0.14f * out, 0.62f, 0.26f), .b = vec(0.8f * out, -0.5f, -0.3f) };
+	}
 }
 
 static void hold_controller(Pose *pose)
@@ -473,6 +500,154 @@ static void go_lies_still(float seconds, Pose *pose)
 	move_pose(MOVE_SUPERMAN, 0.0f, LEFT, pose);
 }
 
+// The player goes out to their right for a drink and comes back to where they were.
+static void fetch_a_drink(float seconds, float from, float back, float there, Pose *pose)
+{
+	if (seconds < back)
+		walk(seconds, from, from + 1.5f, there, 2.4f, pose);
+	else
+		walk(seconds, back, back + 1.5f, 2.4f, there, pose);
+}
+
+// A child plays on the carpet beside them all the while.
+static void go_drink_and_child(float seconds, Pose *pose)
+{
+	Pose plays;
+	move_pose(MOVE_BREATHE, seconds / 10.0f - floorf(seconds / 10.0f), LEFT, &plays);
+	somebody_there(&plays, 0.62f, 2.8f + 0.05f * sinf(seconds * 1.3f), -0.95f + 0.12f * sinf(seconds * 0.9f));
+	fetch_a_drink(seconds, 2.5f, 7.0f, 0.1f, pose);
+	exercise(MOVE_SQUAT, seconds, 12.0f, pose);
+}
+
+static void begin_before_sofa(void)
+{
+	scene.sofa = true;
+	scene.away = 2.3f;
+}
+
+// Somebody comes in while they are out, and sits down on the sofa.
+static void go_drink_and_sofa(float seconds, Pose *pose)
+{
+	Pose at;
+	scene.other = NULL;
+	if (seconds > 4.2f) {
+		sit(&at);
+		at.pitch = 0.10f * sinf(seconds * 0.8f);
+		if (seconds < 6.0f)
+			move_pose(MOVE_MARCH, seconds / 1.1f - floorf(seconds / 1.1f), LEFT, &at);
+		somebody_there(&at, 0.97f, seconds < 6.0f ? 2.65f : 3.05f, mix(-2.4f, -0.75f, ease((seconds - 4.2f) / 1.8f)));
+	}
+	fetch_a_drink(seconds, 2.5f, 8.0f, 0.1f, pose);
+	exercise(MOVE_SQUAT, seconds, 14.0f, pose);
+}
+
+// They bring a chair, put it down beside them, step aside, do a squat, and fetch a drink.
+static void begin_brings_chair(void)
+{
+	scene.boxes = 1;
+}
+
+static void go_brings_chair(float seconds, Pose *pose)
+{
+	scene.nobody = seconds < 1.0f;
+	if (seconds < 3.5f)
+		walk(seconds, 1.0f, 3.0f, 2.2f, 0.0f, pose);
+	else if (seconds < 8.5f)
+		walk(seconds, 3.5f, 4.3f, 0.0f, -0.35f, pose);
+	else if (seconds < 12.0f)
+		walk(seconds, 8.5f, 10.0f, -0.35f, -2.4f, pose);
+	else
+		walk(seconds, 12.0f, 13.5f, -2.4f, -0.35f, pose);
+	const float left = 0.27f + (seconds < 3.5f ? scene.aside : 0.0f);
+	scene.box[0] = (SceneBox){ vec(left, 0.0f, 2.64f), vec(left + 0.44f, 0.92f, 3.05f) };
+	if (seconds < 8.5f)
+		exercise(MOVE_SQUAT, seconds, 5.0f, pose);
+	exercise(MOVE_SQUAT, seconds, 14.5f, pose);
+}
+
+// Somebody bumps against the sensor, which looks down by a degree more from then on.
+static void go_nudged(float seconds, Pose *pose)
+{
+	scene.down = 0.0175f * ease((seconds - 4.0f) / 0.2f);
+	exercise(MOVE_SQUAT, seconds, 5.0f, pose);
+}
+
+static void begin_level_low(void)
+{
+	scene.down = 0.0f;
+	scene.high = 0.7f;
+	scene.away = 3.0f;
+	scene.tall = 0.91f;
+}
+
+// They sit down and breathe for more than a minute, and then somebody walks through behind them.
+static void go_sits_long(float seconds, Pose *pose)
+{
+	move_pose(MOVE_BREATHE, seconds / 10.0f - floorf(seconds / 10.0f), LEFT, pose);
+	gone_over = ease((seconds - 1.0f) / 1.5f);
+	somebody_passes(seconds, 65.0f, 3.3f, 1.2f);
+}
+
+// A tree that was taken for somebody, and the sensor is tilted.
+static void go_nobody_tilted(float seconds, Pose *pose)
+{
+	(void)pose;
+	scene.nobody = true;
+	scene.down = 0.02f + 0.055f * ease((seconds - 5.0f) / 0.5f);
+}
+
+// They sit as it begins, on a stool that is hidden behind their legs, and get up.
+static void go_gets_up(float seconds, Pose *pose)
+{
+	if (seconds < 4.0f) {
+		sit(pose);
+		gone_over = 1.0f - ease(seconds - 3.0f);
+	}
+	exercise(MOVE_SQUAT, seconds, 7.0f, pose);
+}
+
+// They wave as it begins, a hand high above the head.
+static void go_waves(float seconds, Pose *pose)
+{
+	if (seconds < 3.0f)
+		pose->arm[RIGHT] = (Limb){ .a = vec(0.10f, 1.0f, 0.0f), .b = vec(0.1f * sinf(seconds * 9.0f), 1.0f, 0.0f) };
+	exercise(MOVE_SQUAT, seconds, 7.0f, pose);
+}
+
+static void begin_near_small(void)
+{
+	scene.away = 1.5f;
+	scene.tall = 0.90f;
+}
+
+static void go_small_steps_back(float seconds, Pose *pose)
+{
+	const float share = ease((seconds - 2.0f) / 1.5f);
+	scene.away = mix(1.5f, 2.7f, share);
+	if (share > 0.0f && share < 1.0f)
+		move_pose(MOVE_MARCH, seconds / 1.1f - floorf(seconds / 1.1f), LEFT, pose);
+}
+
+// They lie down while the sensor says nothing for so long that they are looked for anew.
+static void lies_long_unseen(float seconds, float from, Pose *pose)
+{
+	scene.reaches = seconds > from && seconds < from + 0.75f ? 0.1f : 0.0f;
+	if (seconds < from + 0.4f)
+		return;
+	scene.turned = PI / 2.0f;
+	move_pose(MOVE_SUPERMAN, 0.0f, LEFT, pose);
+}
+
+static void go_lies_long_unseen(float seconds, Pose *pose)
+{
+	lies_long_unseen(seconds, 2.0f, pose);
+}
+
+static void go_lies_long_unseen_later(float seconds, Pose *pose)
+{
+	lies_long_unseen(seconds, 2.15f, pose);
+}
+
 static const Story stories[] = {
 	{ "a bookcase, and somebody comes in", begin_bookcase, go_comes_in, { { 3.6f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
 		MOVE_SQUAT, 1, 0 },
@@ -540,6 +715,32 @@ static const Story stories[] = {
 		MOVE_PLANK, 0, 0 },
 	{ "a plank, head first towards a low sensor", begin_head_on_low, go_plank_head_on, { { 3.0f, 8.0f, 12, 2, 0.20f, 0.05f, 0.10f, 1 } },
 		PLAYER_WELL, MOVE_PLANK, 0, 0 },
+	{ "they fetch a drink, and a child plays there", begin_nothing, go_drink_and_child,
+		{ { 1.0f, 2.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 }, { 12.5f, 18.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0 },
+	{ "they fetch a drink, and somebody sits down", begin_before_sofa, go_drink_and_sofa,
+		{ { 1.0f, 2.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 }, { 13.0f, 20.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_HEAD_OUT, MOVE_SQUAT,
+		2, 0 },
+	{ "a chair they bring, and they fetch a drink", begin_brings_chair, go_brings_chair,
+		{ { 5.0f, 8.4f, 8, 6, 0.06f, 0.05f, 0.05f, 1 }, { 14.5f, 20.6f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0 },
+	{ "the sensor is nudged", begin_level, go_nudged, { { 4.5f, 11.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
+		MOVE_SQUAT, 2, 0 },
+	{ "a low sensor is nudged", begin_level_low, go_nudged, { { 4.5f, 11.1f, 8, 2, 0.07f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
+		MOVE_SQUAT, 2, 0 },
+	{ "they sit still for long, and somebody walks through", begin_mat, go_sits_long,
+		{ { 3.0f, 8.0f, 10, 2, 0.12f, 0.05f, 0.05f, 1 }, { 65.0f, 70.0f, 12, 4, 0.12f, 0.05f, 0.05f, 1 } }, PLAYER_FEET_OUT, MOVE_NONE,
+		0, 0 },
+	{ "a Christmas tree, and the sensor is tilted", begin_tree, go_nobody_tilted, { { 37.5f, 38.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } },
+		PLAYER_NOBODY, MOVE_NONE, 0, 0 },
+	{ "they sit as it begins, and get up", begin_nothing, go_gets_up, { { 7.0f, 13.1f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
+		MOVE_SQUAT, 2, 0 },
+	{ "they wave as it begins", begin_nothing, go_waves, { { 7.0f, 13.1f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
+		MOVE_SQUAT, 2, 0 },
+	{ "somebody small, first seen without their head", begin_near_small, go_small_steps_back,
+		{ { 5.5f, 7.0f, 6, 1, 0.05f, 0.05f, 0.04f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+	{ "they lie down unseen for longer", begin_mat, go_lies_long_unseen, { { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL,
+		MOVE_SUPERMAN, 0, 0 },
+	{ "they lie down unseen for longer, a little later", begin_mat, go_lies_long_unseen_later,
+		{ { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0 },
 };
 enum { STORIES = sizeof stories / sizeof stories[0] };
 
@@ -583,13 +784,14 @@ static void trace_picture(Trace *trace, uint32_t number, float seconds, uint32_t
 		uint32_t worst = 0;
 		for (uint32_t i = 1; i < JOINTS; i++)
 			worst = vec_length(vec_sub(view.body.joint[i], truth[i])) > vec_length(vec_sub(view.body.joint[worst], truth[worst])) ? i : worst;
+		const Vec by = vec_scale(vec_sub(view.body.joint[worst], truth[worst]), 100.0f);
 		(void)put(trace->line[trace->lines++], LINE,
-			"%5.2f s %-10s %5u places, %5u missed, %5u wrong; %5.1f cm off, fits %.2f, %-14s most; high %.2f by %d, top %.2f low %.2f, size %.2f, "
-			"still %u, count %u, at %.2f", (double)seconds, player_stand_name(view.stand), (unsigned)outline->count, (unsigned)missed,
-			(unsigned)wrong, (double)(view.body.found ? off * 100.0f : 999.0f), (double)view.body.off, follow_joint_name(worst),
-			(double)outline->high, (int)outline->floor,
-			(double)outline->top, (double)outline->low, (double)view.body.size, (unsigned)outline->still, (unsigned)view.count,
-			(double)player.reps.at);
+			"%5.2f s %-9s %5u places, %5u missed, %5u wrong; %5.1f cm off, fits %.2f, %-14s by %4.0f %4.0f %4.0f; high %.2f by %d, "
+			"top %.2f low %.2f, size %.2f, still %u, count %u, at %.2f", (double)seconds, player_stand_name(view.stand),
+			(unsigned)outline->count, (unsigned)missed, (unsigned)wrong, (double)(view.body.found ? off * 100.0f : 999.0f),
+			(double)view.body.off, follow_joint_name(worst), (double)by.x, (double)by.y, (double)by.z, (double)outline->high,
+			(int)outline->floor, (double)outline->top, (double)outline->low, (double)view.body.size, (unsigned)outline->still,
+			(unsigned)view.count, (double)player.reps.at);
 	}
 	uint32_t said = 0;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)

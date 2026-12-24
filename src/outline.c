@@ -20,10 +20,14 @@ enum {
 	WAIT_SILENCED = 60,
 	// Nobody for so many pictures, and whoever comes next is new.
 	UNSEEN_MOST = 30,
-	// Whoever has been the player for so many pictures and hasn't been seen to move at all, or not for so many, may be furniture,
-	// and gives way to somebody who comes in; and what hasn't for as many as WAIT_NEARER is.
+	// Whoever has been the player for so many pictures, hasn't been seen to move at all and didn't come in on their feet may be
+	// furniture, and gives way to somebody who comes in; and what hasn't for as many as WAIT_NEARER is.
 	SINCE_LEAST = 30,
+	// Whoever came in and hasn't moved since, or has shown no sign of life for so many pictures, gives way as well, but only to
+	// somebody who has been there for so many; and so does whoever is much less likely to be the player: a child on the carpet,
+	// while the player fetched a drink.
 	STILL_MOST = 1800,
+	RIVAL_MOST = 90,
 	// A floor that isn't found within so many pictures is looked for in every so manyth of them only; and the feet are under
 	// one for so many on end before it is none.
 	FLOOR_FIRST = 30,
@@ -60,6 +64,8 @@ static const float LEAN_MOST = 0.105f;
 static const float AREA_MOST = 1.7f;
 // And of somebody of middle size who stands facing it.
 static const float AREA_USUAL = 0.6f;
+// How much likelier somebody must be than whoever is taken for the player, to take their place.
+static const float LIKELIER = 1.5f;
 // The top of somebody of whom neither the feet nor the floor they stand on can be seen, metres.
 static const float TOP_SUPPOSED = 1.72f;
 // So far under the floor are the feet of whoever stands on another one, metres.
@@ -114,6 +120,14 @@ void outline_forget_room(Outline *outline)
 	outline->floor = FLOOR_SUPPOSED;
 	outline->under = 0;
 	outline->pictures = 0;
+	// A sensor that is turned makes a tree sway, too.
+	outline->came = false;
+	outline->alive = false;
+	outline->since = 0;
+	outline->still = 0;
+	outline->sways = 0.0f;
+	outline->swayed = 0.0f;
+	outline->rival = 0;
 }
 
 static void set_up(Outline *outline, Vec up)
@@ -436,12 +450,33 @@ static Group whole_of(const Group *groups, uint32_t count, uint32_t one)
 	return whole;
 }
 
-// How likely it is that a group that nobody has pointed out is the player: the larger, as far as anybody is as large, the nearer
-// and the more in the middle.
+// How likely it is that somebody nobody has pointed out is the player, by their skin and their middle: the larger, as far as
+// anybody is as large, the nearer and the more in the middle.
+static float likely_at(float area, Vec middle)
+{
+	return fminf(area, AREA_USUAL) / ((1.0f + fabsf(middle.x)) * fmaxf(middle.z * middle.z, 1.0f));
+}
+
 static float likely(const Group *group)
 {
-	const Vec middle = middle_of(group);
-	return fminf(group->area, AREA_USUAL) / ((1.0f + fabsf(middle.x)) * fmaxf(middle.z * middle.z, 1.0f));
+	return likely_at(group->area, middle_of(group));
+}
+
+// Whether somebody else is there who is much more likely to be the player than whoever was in the last picture, or there at
+// all while those only seem to stand there.
+static bool outdone(const Outline *outline, const Group *groups, uint32_t count, uint32_t player)
+{
+	// Of whoever is on the mat or bends down little shows, but they are as likely as on their feet. A child or a dog never was.
+	const float own = likely_at(outline->upright ? AREA_USUAL : outline->area, outline->middle);
+	for (uint32_t i = 1; i <= count; i++) {
+		if (i == player || groups[i].area <= 0.08f || groups[i].before * 4 >= groups[i].count)
+			continue;
+		const Group whole = whole_of(groups, count, i);
+		if (whole.ahead * 2 > whole.count && like_a_person(outline, &whole) &&
+			(!outline->alive || outline->still >= STILL_MOST || likely(&whole) > LIKELIER * own))
+			return true;
+	}
+	return false;
 }
 
 // The group that is the player, or 0.
@@ -450,7 +485,8 @@ static uint32_t find_player(const Outline *outline, const Group *groups, uint32_
 	uint32_t best = 0;
 	float most = 0.0f;
 	const bool known = outline->unseen < UNSEEN_MOST;
-	const bool doubted = known && outline->since >= SINCE_LEAST && (!outline->alive || outline->still >= STILL_MOST);
+	const bool doubted = known && outline->since >= SINCE_LEAST &&
+		((!outline->alive && !outline->came) || outline->rival >= RIVAL_MOST);
 	for (uint32_t i = 1; i <= count; i++) {
 		const Group *const group = &groups[i];
 		float worth = 0.0f;
@@ -462,6 +498,9 @@ static uint32_t find_player(const Outline *outline, const Group *groups, uint32_
 			const uint32_t either = group->count > outline->count ? group->count : outline->count;
 			if (group->before * 4 > group->count || (off < 0.7f && fabsf(from.z) < 0.5f))
 				worth = (float)group->before / (float)(either + 1) + 0.3f * fminf(group->area, outline->area) / (0.3f + off);
+			// Rather they than the table they have pushed aside.
+			if (group->before * 4 > group->count && like_a_person(outline, group))
+				worth += 0.5f;
 		}
 		if (group->area > 0.08f && (!known || (doubted && group->before * 4 < group->count))) {
 			const Group whole = whole_of(groups, count, i);
@@ -483,6 +522,21 @@ static uint32_t find_player(const Outline *outline, const Group *groups, uint32_
 		}
 	}
 	return best;
+}
+
+// Whether the sensor has been moved by so little that only this shows it: the floor has come before the room as it was, all of
+// it at once, and hangs together with the player's feet. Nobody grows so large from one picture to the next.
+static bool floor_came_nearer(const Outline *outline, const Group *groups, uint32_t count)
+{
+	if (outline->unseen >= UNSEEN_MOST || outline->area <= 0.5f * outline->usual)
+		return false;
+	for (uint32_t i = 1; i <= count; i++) {
+		const Group *const group = &groups[i];
+		if (group->before * 2 > outline->count && group->ahead * 2 > group->count &&
+			(group->area >= AREA_MOST || group->before * 4 <= group->count))
+			return true;
+	}
+	return false;
 }
 
 // How far a point is from the skin of the player's limbs as they were in the last picture, metres.
@@ -565,25 +619,26 @@ static float hidden_share(const Outline *outline)
 
 // Whether another group is a part of the player that what hangs between them doesn't show: a hand held out before the
 // chest, a foot beyond a shadow. What was the player's a picture ago stays so, however large: an arm held across the hips
-// parts the legs from the rest. But two who each look like a person are two. What stands on the floor before them, and wasn't
-// theirs, is a stool.
+// parts the legs from the rest. But whoever is whole from the head down has nothing else as large beside them: that is the
+// chair they have put down, or somebody else. What stands on the floor before them, and wasn't theirs, is a stool.
 static bool belongs(const Outline *outline, const Group *part, const Group *whole, bool new)
 {
 	if (halves(part, whole) || halves(whole, part))
 		return true;
-	const bool theirs = !new && part->before * 2 > part->count && !(like_a_person(outline, part) && like_a_person(outline, whole));
+	const bool beside = part->area > 0.08f && like_a_person(outline, whole);
+	const bool theirs = !new && part->before * 2 > part->count && !(beside && part->area > 0.18f);
 	if (!theirs && !new && outline->limbs && off_limbs(outline, middle_of(part)) > LIMB_MOVES)
 		return false;
 	const bool stands = part->least.y < 0.10f && !theirs;
 	const float near = theirs ? 0.35f : 0.10f;
+	const float usual = !new && outline->count > 0 ? outline->usual : 0.0f;
 	// Somebody who drops into a plank falls apart into pieces of like size, which needn't touch: where they were a picture ago
 	// tells as much as the largest piece does.
-	const bool known = !new && outline->count > 0;
-	const float usual = known ? outline->usual : 0.0f;
-	const Vec least = vec(known ? fminf(whole->least.x, outline->least.x) : whole->least.x,
-		known ? fminf(whole->least.y, outline->least.y) : whole->least.y, whole->least.z);
-	const Vec most = vec(known ? fmaxf(whole->most.x, outline->most.x) : whole->most.x,
-		known ? fmaxf(whole->most.y, outline->most.y) : whole->most.y, whole->most.z);
+	const bool joined = !new && outline->count > 0 && !beside;
+	const Vec least = vec(joined ? fminf(whole->least.x, outline->least.x) : whole->least.x,
+		joined ? fminf(whole->least.y, outline->least.y) : whole->least.y, whole->least.z);
+	const Vec most = vec(joined ? fmaxf(whole->most.x, outline->most.x) : whole->most.x,
+		joined ? fmaxf(whole->most.y, outline->most.y) : whole->most.y, whole->most.z);
 	return (theirs || part->area < 0.5f * fmaxf(whole->area, usual)) && part->most.x > least.x - near &&
 		part->least.x < most.x + near && part->most.y > least.y - near && part->least.y < most.y + near &&
 		part->least.z > least.z - (theirs ? 0.85f : 0.25f) && part->most.z < most.z + (stands ? 0.35f : 0.85f);
@@ -677,9 +732,11 @@ static bool was_here(const Outline *outline, uint32_t place)
 }
 
 // Whether the player has moved since that was last seen: a quarter of them is where something else was, or nothing. Even
-// whoever stands still sways, all of them together, and no armchair does.
+// whoever stands still sways, all of them together, now this way and now that, and no armchair does.
 static void watch_still(Outline *outline, bool new)
 {
+	// Once the room has been forgotten, so has where they were when they moved last.
+	const bool first = outline->pictures == 0;
 	uint32_t moved = 0;
 	int32_t nearer = 0;
 	uint32_t stayed = 0;
@@ -693,12 +750,14 @@ static void watch_still(Outline *outline, bool new)
 			moved += !was_here(outline, place);
 		}
 	}
-	const bool moves = moved * 4 > outline->count;
+	const bool moves = !first && moved * 4 > outline->count;
 	outline->since = new ? 0 : outline->since + 1;
-	outline->still = new || moves ? 0 : outline->still + 1;
 	outline->sways = new || moves ? 0.0f : outline->sways + 0.2f * ((float)nearer / (float)(stayed ? stayed : 1) - outline->sways);
 	outline->alive = !new && (outline->alive || moves || fabsf(outline->sways) > SWAYS_LEAST);
-	for (uint32_t place = 0; (new || moves) && place < OUTLINE_PLACES; place++) {
+	const bool sways = fabsf(outline->sways - outline->swayed) > SWAYS_LEAST;
+	outline->swayed = new || moves || sways ? outline->sways : outline->swayed;
+	outline->still = new || moves || sways ? 0 : outline->still + 1;
+	for (uint32_t place = 0; (new || moves || first) && place < OUTLINE_PLACES; place++) {
 		if (outline->player[place]) {
 			outline->next[place] = outline->mm[place];
 			outline->stood[place] = 0;
@@ -847,6 +906,7 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 	if (said < SAID_LEAST) {
 		outline->seen = false;
 		outline->unseen++;
+		outline->hidden = 0.0f;
 		return false;
 	}
 	memcpy(outline->mm, mm, sizeof outline->mm);
@@ -861,7 +921,16 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 	static Group groups[GROUPS_MAX];
 	uint32_t count = find_groups(outline, groups);
 	const uint32_t player = find_player(outline, groups, count);
+	if (!player && floor_came_nearer(outline, groups, count)) {
+		// The next picture finds the floor and the player again.
+		outline_forget_room(outline);
+		return outline->seen;
+	}
 	outline->seen = player != 0;
+	if (player && outdone(outline, groups, count, player))
+		outline->rival++;
+	else if (outline->rival)
+		outline->rival--;
 	if (player) {
 		const bool here = vec_length(vec_sub(middle_of(&groups[player]), outline->middle)) < 0.7f;
 		if (outline->unseen < UNSEEN_MOST && (here || groups[player].before * 4 > groups[player].count))
@@ -869,6 +938,11 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 		const bool new = outline->unseen >= UNSEEN_MOST || groups[player].before * 4 < groups[player].count;
 		mark_player(outline, groups, count, player, new);
 		outline->usual = new ? outline->area : outline->usual + 0.1f * (outline->area - outline->usual);
+		const Group whole = whole_of(groups, count, player);
+		const bool person = like_a_person(outline, &whole);
+		outline->came = new ? person && whole.ahead * 2 > whole.count : outline->came;
+		outline->upright = (!new && outline->upright) || person;
+		outline->rival = new ? 0 : outline->rival;
 		watch_still(outline, new);
 	} else {
 		memset(outline->player, 0, sizeof outline->player);

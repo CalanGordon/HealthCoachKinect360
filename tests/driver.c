@@ -663,6 +663,8 @@ static uint32_t xam_message(uint32_t app, uint32_t message, void *with, uint32_t
 	if (app != 0xFE || (!begins && message != 0x2B004) || bytes != 0 || (begins && memcmp(with, KNOWN, sizeof KNOWN) != 0) ||
 		begins == seen.told)
 		wrong("another message to xam", message);
+	while (habits.xam_hangs)
+		(void)wait_until(NEVER, false);
 	seen.told_times += begins;
 	seen.told = begins && NT_SUCCESS((NTSTATUS)habits.xam_answers);
 	return habits.xam_answers;

@@ -356,6 +356,15 @@ static NTSTATUS ask(Block *with, const char *what, const Outcome *later, uint32_
 
 // The steps ----------------------------------------------------------------------------------------------------------
 
+// Says so while it has the thread, as send() does.
+static uint32_t say(uint32_t what, void *with)
+{
+	__atomic_store_n(&asking, "xam", __ATOMIC_RELEASE);
+	const uint32_t answer = message(XAM_APP, what, with, 0);
+	__atomic_store_n(&asking, NULL, __ATOMIC_RELEASE);
+	return answer;
+}
+
 // Whether xam takes it isn't known to matter to the camera, so nothing hangs on it.
 static void tell_xam(void)
 {
@@ -364,7 +373,7 @@ static void tell_xam(void)
 	static _Alignas(CACHE_LINE) uint32_t with[8];
 	memcpy(with, KINECT_TITLE, sizeof KINECT_TITLE);
 	app_log("camera: telling xam that the app uses the Kinect");
-	const uint32_t answer = message(XAM_APP, XAM_KINECT_BEGIN, with, 0);
+	const uint32_t answer = say(XAM_KINECT_BEGIN, with);
 	told = NT_SUCCESS((NTSTATUS)answer);
 	app_log("camera: xam answered 0x%08X", (unsigned)answer);
 }
@@ -375,7 +384,7 @@ static void tell_xam_the_end(void)
 		return;
 	told = false;
 	app_log("camera: telling xam the end of it");
-	app_log("camera: xam answered 0x%08X to the end of it", (unsigned)message(XAM_APP, XAM_KINECT_END, NULL, 0));
+	app_log("camera: xam answered 0x%08X to the end of it", (unsigned)say(XAM_KINECT_END, NULL));
 }
 
 static bool ask_start(void)
@@ -1089,6 +1098,9 @@ bool camera_off(void)
 {
 	if (!running || __atomic_load_n(&ended, __ATOMIC_ACQUIRE))
 		return true;
+	// A question asked beside it that hasn't come back is as much in the way.
+	if (__atomic_load_n(&asking, __ATOMIC_ACQUIRE))
+		return false;
 	pthread_mutex_lock(&lock);
 	const bool off = __atomic_load_n(&goal, __ATOMIC_ACQUIRE) == CAMERA_OFF && shared.goal == CAMERA_OFF &&
 		shared.step == CAMERA_OFF && !shared.late;
