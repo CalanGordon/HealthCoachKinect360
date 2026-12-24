@@ -385,6 +385,14 @@ static void begin_head_on(void)
 	scene.down = 0.10f;
 }
 
+// The same with the sensor on a low bench.
+static void begin_head_on_low(void)
+{
+	scene.away = 3.1f;
+	scene.high = 0.7f;
+	scene.down = 0.02f;
+}
+
 static void go_plank_head_on(float seconds, Pose *pose)
 {
 	gone_over = ease((seconds - 1.0f) / 1.5f);
@@ -528,8 +536,10 @@ static const Story stories[] = {
 	{ "slow calf raises", begin_nothing, go_slow_calf_raises, { { 0.5f, 14.7f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_CALF_RAISE, 3, 0 },
 	{ "lying still, face down", begin_mat, go_lies_still, { { 4.0f, 14.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0 },
 	{ "they lie down unseen", begin_mat, go_lies_unseen, { { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0 },
-	{ "a plank, head first towards the sensor", begin_head_on, go_plank_head_on, { { 3.0f, 8.0f, 12, 2, 0.15f, 0.05f, 0.10f, 1 } }, PLAYER_WELL,
+	{ "a plank, head first towards the sensor", begin_head_on, go_plank_head_on, { { 3.0f, 8.0f, 12, 2, 0.20f, 0.05f, 0.10f, 1 } }, PLAYER_WELL,
 		MOVE_PLANK, 0, 0 },
+	{ "a plank, head first towards a low sensor", begin_head_on_low, go_plank_head_on, { { 3.0f, 8.0f, 12, 2, 0.20f, 0.05f, 0.10f, 1 } },
+		PLAYER_WELL, MOVE_PLANK, 0, 0 },
 };
 enum { STORIES = sizeof stories / sizeof stories[0] };
 

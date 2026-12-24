@@ -76,15 +76,24 @@ watch_test() {
 		tests/watch_test.c src/player_watch.c src/app_log.c $coach $eyes $drawn $font -lm &&
 		setarch "$(uname -m)" -R "$work/watch_test"
 }
-# The tracker at its full speed, through every exercise; and through some of them with the sanitizers.
-tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c $coach $font"
-body_test() {
+# The tracker at its full speed, through every exercise and through homes furnished at random; and through some of the exercises
+# with the sanitizers.
+fast_eyes() {
 	for file in outline follow depth; do
 		cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
-			-c -o "$work/fast_$file.o" "src/$file.c" || return 1
+			-c -o "$work/$1_$file.o" "src/$file.c" || return 1
 	done
-	cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
-		"$work/fast_outline.o" "$work/fast_follow.o" "$work/fast_depth.o" -lm && "$work/body_test" "$pictures"
+}
+tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c $coach $font"
+body_test() {
+	fast_eyes body &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
+			"$work/body_outline.o" "$work/body_follow.o" "$work/body_depth.o" -lm && "$work/body_test" "$pictures"
+}
+home_test() {
+	fast_eyes home &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/home_test" tests/home_test.c src/scene.c $coach $font \
+			"$work/home_outline.o" "$work/home_follow.o" "$work/home_depth.o" -lm && "$work/home_test" "${HOMES:-100}"
 }
 body_check() {
 	mkdir -p "$work/unseen" &&
@@ -99,7 +108,7 @@ preview() {
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test ears_test coach_test play_test reps_test room_test player_test watch_test body_test body_check synth_test preview"
+jobs="host_test link_test depth_test camera_test ears_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

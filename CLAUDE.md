@@ -148,6 +148,7 @@ What to keep in mind:
 - **What rooms and people do to it** is told as stories in `tests/room_test.c`: somebody walks past, a bookcase or an open door
   stands nearer, the floor is out of sight, black trousers say nothing. `sh tests/run.sh`'s `room_test` prints, for a story that
   fails, a line every third of a second and a picture of its worst moment. A room of the user's that goes wrong becomes a story.
+  `tests/home_test.c` puts the player into a hundred homes furnished at random (`HOMES=300 sh tests/run.sh ...` for more).
 - **Whatever changes in `reps.c`** goes through `tests/reps_test.c`: every exercise done ten ways (slower, half as far, the arms
   anyhow, one side only), and what mustn't count: standing, walking about, scratching, stretching, bending down.
 - **The guard** (`guard_watch.h`) starts the app again after a crash or a frame that stands for 10 s, up to three times in a

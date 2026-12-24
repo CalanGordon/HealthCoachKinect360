@@ -12,7 +12,7 @@
 #include "figure.h"
 #include "vec.h"
 
-enum { SCENE_BOXES = 4 };
+enum { SCENE_BOXES = 12 };
 
 // A piece of furniture from its one corner to the opposite one: metres, x to the player's right, y up from the floor and z
 // away from the sensor.
