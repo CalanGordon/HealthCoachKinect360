@@ -137,7 +137,8 @@ static void test_places(void)
 		{ "far to the right", 2.7f, 1.35f, 0.9f, 0.01f, PLAYER_ASIDE },
 		{ "far to the left", 2.7f, -1.35f, 0.9f, 0.01f, PLAYER_ASIDE },
 		{ "a sensor that looks too far down", 2.6f, 0.0f, 0.9f, 0.24f, PLAYER_HEAD_OUT },
-		{ "a sensor that looks too far up", 2.6f, 0.0f, 0.9f, -0.12f, PLAYER_FEET_OUT },
+		{ "a sensor that looks too far up", 2.6f, 0.0f, 0.9f, -0.12f, PLAYER_LOOKS_HIGH },
+		{ "1.9 m off, and the sensor high up", 1.9f, 0.0f, 1.2f, 0.0f, PLAYER_FEET_OUT },
 	};
 	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++) {
 		const Place *const place = &places[i];
@@ -244,7 +245,7 @@ static void test_moved(void)
 	(void)put(what, sizeof what, "a sensor that has been tilted finds its floor again: %.3f m high, not %.3f m; joints %.3f m off",
 		(double)player.outline.high, (double)film.scene.high, (double)joints_off());
 	// Where the lens is above it is far from what it sees of the floor now, so that is known less well than the player's feet.
-	check(player.outline.floor && fabsf(player.outline.high - film.scene.high) < 0.06f && view.body.found && joints_off() < 0.05f, what);
+	check(player.outline.floor == FLOOR_SEEN && fabsf(player.outline.high - film.scene.high) < 0.06f && view.body.found && joints_off() < 0.05f, what);
 	// A landing shakes it for a moment only.
 	const uint32_t learnt = player.outline.pictures;
 	for (uint32_t i = 0; i < 6; i++) {

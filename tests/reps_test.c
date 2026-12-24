@@ -1,0 +1,443 @@
+// Tests the counting of repetitions, src/reps.c, on GitHub's machine with joints that are known, for what a camera makes of
+// them is tests/body_test.c's business: every exercise that has repetitions, done as people do them. Few go as far down as
+// the coach, or hold their arms the same way; some take a rest at the bottom, begin there, or use the other leg.
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "../src/figure.h"
+#include "../src/follow.h"
+#include "../src/moves.h"
+#include "../src/put.h"
+#include "../src/reps.h"
+
+static const float PI = 3.14159265f;
+static const float PICTURE_SECONDS = 1.0f / 30.0f;
+
+static unsigned passed;
+static unsigned failed;
+static uint32_t seed = 1;
+
+static void check(bool good, const char *what)
+{
+	passed += good;
+	failed += !good;
+	if (!good)
+		printf("FAIL: %s\n", what);
+}
+
+// -1 to 1, evenly.
+static float even(void)
+{
+	seed = seed * 1664525u + 1013904223u;
+	return (float)(seed >> 8) / 8388608.0f - 1.0f;
+}
+
+typedef enum { ARMS_AS_COACH, ARMS_HANG, ARMS_OUT, ARMS_ON_HIPS } Arms;
+
+typedef struct {
+	const char *what;
+	// How far they go against the coach, and how many times as fast; and how long they stay where they are farthest, seconds.
+	float depth, tempo, stay;
+	Arms arms;
+	bool other_side;
+} Way;
+
+static void solve_at(MoveId move, float t, int side, Skeleton *skeleton)
+{
+	Pose pose;
+	move_pose(move, t, side, &pose);
+	figure_solve(&pose, skeleton);
+}
+
+// Whether an exercise goes from one side to the other, and not out and back.
+static bool swaps(MoveId move)
+{
+	return move_get(move)->reps == 2;
+}
+
+// Where in its round the coach is farthest from where it began.
+static float farthest(MoveId move)
+{
+	Skeleton from;
+	solve_at(move, 0.0f, LEFT, &from);
+	Vec first[JOINTS];
+	follow_joints(&from, first);
+	float most = -1.0f;
+	float at = 0.0f;
+	for (uint32_t i = 0; i < 48; i++) {
+		Skeleton now;
+		Vec joint[JOINTS];
+		solve_at(move, (float)i / 48.0f, LEFT, &now);
+		follow_joints(&now, joint);
+		float sum = 0.0f;
+		for (uint32_t k = 0; k < JOINTS; k++)
+			sum += vec_length(vec_sub(joint[k], first[k]));
+		if (sum > most) {
+			most = sum;
+			at = (float)i / 48.0f;
+		}
+	}
+	return at;
+}
+
+static void hold_arms(Arms arms, Vec joint[JOINTS])
+{
+	for (uint32_t side = LEFT; arms != ARMS_AS_COACH && side <= RIGHT; side++) {
+		const float out = side == RIGHT ? 1.0f : -1.0f;
+		const Vec shoulder = joint[JOINT_SHOULDER + side];
+		const Vec elbow = arms == ARMS_HANG ? vec(0.03f * out, -0.28f, 0.0f) : arms == ARMS_OUT ? vec(0.0f, -0.02f, 0.28f)
+			: vec(0.24f * out, -0.15f, -0.05f);
+		const Vec hand = arms == ARMS_HANG ? vec(0.05f * out, -0.60f, 0.04f) : arms == ARMS_OUT ? vec(0.0f, -0.04f, 0.60f)
+			: vec(0.02f * out, -0.40f, 0.05f);
+		joint[JOINT_ELBOW + side] = vec_add(shoulder, elbow);
+		joint[JOINT_HAND + side] = vec_add(shoulder, hand);
+	}
+}
+
+static Body body;
+// How far along the player was said to be, at the least and the most, and how unlike the coach.
+static float least;
+static float most;
+static float unlike;
+
+// The joints as the tracker has them, a centimetre or so off and swimming a little.
+static void take(Reps *reps, const Vec joint[JOINTS])
+{
+	static Vec off[JOINTS];
+	body.found = true;
+	body.size = 1.0f;
+	for (uint32_t i = 0; i < JOINTS; i++) {
+		off[i] = vec_scale(vec_add(off[i], vec(0.004f * even(), 0.004f * even(), 0.004f * even())), 0.94f);
+		body.joint[i] = vec_add(joint[i], off[i]);
+		body.seen[i] = 1.0f;
+	}
+	(void)reps_take(reps, &body, PICTURE_SECONDS);
+	least = fminf(least, reps->at);
+	most = fmaxf(most, reps->at);
+	unlike = fmaxf(unlike, reps->unlike);
+}
+
+// How many of `rounds` rounds are counted, as repetitions.
+static uint32_t play(MoveId move, const Way *way, uint32_t rounds, float *reach)
+{
+	static Reps reps;
+	const Move *const coach = move_get(move);
+	const int side = way->other_side ? RIGHT : LEFT;
+	reps_start(&reps, move, LEFT);
+	least = 9.0f;
+	most = -9.0f;
+	unlike = 0.0f;
+	const float far = farthest(move);
+	Skeleton rest;
+	solve_at(move, 0.0f, side, &rest);
+	float t = 0.0f;
+	float stayed = 0.0f;
+	// A second to get there, then the rounds, and a second after them.
+	for (float left = 1.0f; left > 0.0f; left -= PICTURE_SECONDS) {
+		Skeleton now;
+		Vec joint[JOINTS];
+		solve_at(move, t, side, &now);
+		follow_joints(&now, joint);
+		hold_arms(way->arms, joint);
+		take(&reps, joint);
+	}
+	while (t < (float)rounds + 0.001f) {
+		const float before = t - floorf(t);
+		const float step = PICTURE_SECONDS * way->tempo / coach->seconds;
+		if (before < far && before + step >= far && stayed < way->stay) {
+			stayed += PICTURE_SECONDS;
+		} else {
+			t += step;
+			stayed = before + step >= far ? stayed : 0.0f;
+		}
+		Skeleton now;
+		Skeleton other = rest;
+		solve_at(move, t, side, &now);
+		if (swaps(move))
+			solve_at(move, t + 0.5f, side, &other);
+		Vec from[JOINTS];
+		Vec joint[JOINTS];
+		follow_joints(&other, from);
+		follow_joints(&now, joint);
+		for (uint32_t i = 0; i < JOINTS; i++)
+			joint[i] = vec_mix(from[i], joint[i], swaps(move) ? 0.5f + way->depth / 2.0f : way->depth);
+		hold_arms(way->arms, joint);
+		take(&reps, joint);
+	}
+	if (reach)
+		*reach = reps.reach;
+	return reps.count;
+}
+
+static void test_ways(void)
+{
+	enum { ROUNDS = 10 };
+	static const Way ways[] = {
+		{ "as the coach", 1.0f, 1.0f, 0.0f, ARMS_AS_COACH, false },
+		{ "7 tenths as far", 0.7f, 1.0f, 0.0f, ARMS_AS_COACH, false },
+		{ "half as far", 0.5f, 1.0f, 0.0f, ARMS_AS_COACH, false },
+		{ "half as fast", 1.0f, 0.5f, 0.0f, ARMS_AS_COACH, false },
+		{ "twice as fast", 1.0f, 2.0f, 0.0f, ARMS_AS_COACH, false },
+		{ "staying there 2 s", 0.9f, 1.0f, 2.0f, ARMS_AS_COACH, false },
+		{ "arms hanging", 0.9f, 1.0f, 0.0f, ARMS_HANG, false },
+		{ "arms out in front", 0.9f, 1.0f, 0.0f, ARMS_OUT, false },
+		{ "hands on the hips", 0.8f, 1.0f, 0.0f, ARMS_ON_HIPS, false },
+		{ "with the other leg", 0.9f, 1.0f, 0.0f, ARMS_AS_COACH, true },
+	};
+	enum { WAYS = sizeof ways / sizeof ways[0] };
+	printf("counted of what was done:\n");
+	for (uint32_t i = 0; i < WAYS; i++)
+		printf("%c %s\n", (char)('a' + i), ways[i].what);
+	printf("%-14s", "");
+	for (uint32_t i = 0; i < WAYS; i++)
+		printf("%5c", (char)('a' + i));
+	printf("\n");
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		const MoveId move = (MoveId)id;
+		const Move *const coach = move_get(move);
+		if (!coach->reps)
+			continue;
+		printf("%-14s", move_key(move));
+		const uint32_t done = ROUNDS * coach->reps;
+		uint32_t counted[WAYS];
+		char how[WAYS][60];
+		for (uint32_t i = 0; i < WAYS; i++) {
+			const bool sensible = (ways[i].arms == ARMS_AS_COACH || (!coach->mat && move != MOVE_BOXING && move != MOVE_STEP_TOUCH)) &&
+				(!ways[i].other_side || coach->sided);
+			counted[i] = sensible ? play(move, &ways[i], ROUNDS, NULL) : done;
+			(void)put(how[i], sizeof how[i], "%.2f to %.2f of the way, unlike %.2f", (double)least, (double)most, (double)unlike);
+			printf(sensible ? "%5u" : "    -", (unsigned)counted[i]);
+		}
+		printf("  of %u\n", (unsigned)done);
+		for (uint32_t i = 0; i < WAYS; i++) {
+			char what[160];
+			(void)put(what, sizeof what, "%s, %s: %u counted of %u, %s", coach->name, ways[i].what, (unsigned)counted[i], (unsigned)done,
+				how[i]);
+			// The first or the last of an exercise that swaps sides may be cut short by how it begins and ends.
+			const uint32_t slack = swaps(move) ? 1 : 0;
+			check(counted[i] + slack >= done && counted[i] <= done + slack, what);
+		}
+	}
+}
+
+// Whoever begins at the bottom has done one when they are up again, not when they are down.
+static void test_beginning(void)
+{
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		const MoveId move = (MoveId)id;
+		const Move *const coach = move_get(move);
+		if (coach->reps != 1)
+			continue;
+		static Reps reps;
+		const float far = farthest(move);
+		reps_start(&reps, move, LEFT);
+		uint32_t before = 0;
+		uint32_t early = 0;
+		for (float t = far; t < 4.999f; t += PICTURE_SECONDS / coach->seconds) {
+			Skeleton now;
+			Vec joint[JOINTS];
+			solve_at(move, t, LEFT, &now);
+			follow_joints(&now, joint);
+			take(&reps, joint);
+			early += reps.count > before && t - floorf(t) < far;
+			before = reps.count;
+		}
+		char what[160];
+		(void)put(what, sizeof what, "%s, begun at the far end: %u counted of 4, %u of them on the way out", coach->name, (unsigned)reps.count,
+			(unsigned)early);
+		check(reps.count == 4 && early == 0, what);
+	}
+}
+
+typedef enum { STANDS, WALKS, SCRATCHES, STRETCHES, BENDS, IDLES } Idle;
+
+// Somebody who does none of it.
+static void idle_at(Idle idle, float seconds, Vec joint[JOINTS])
+{
+	Pose pose;
+	Skeleton skeleton;
+	pose_stand(&pose);
+	if (idle == WALKS) {
+		// A step of 0.6 m each half second, the arms swinging against the legs.
+		const float turn = seconds * 2.0f * PI;
+		pose.hips.y -= 0.025f + 0.02f * cosf(2.0f * turn);
+		for (int i = LEFT; i <= RIGHT; i++) {
+			const float s = i == LEFT ? sinf(turn) : -sinf(turn);
+			const float up = i == LEFT ? fmaxf(cosf(turn), 0.0f) : fmaxf(-cosf(turn), 0.0f);
+			const Vec hip = figure_hip(&pose, i);
+			pose.leg[i] = (Limb){ .planted = true, .a = vec(hip.x, 0.085f + 0.10f * up, hip.z + 0.30f * s), .b = vec(0.0f, 0.1f, 1.0f) };
+			pose.arm[i] = (Limb){ .a = vec(0.0f, -1.0f, -0.35f * s), .b = vec(0.0f, -1.0f, 0.25f - 0.35f * s) };
+		}
+		// To one side of the room and back, a metre a second.
+		const float path = fmodf(seconds, 5.0f);
+		pose.hips.x += path < 2.5f ? path - 1.25f : 3.75f - path;
+		for (int i = LEFT; i <= RIGHT; i++)
+			pose.leg[i].a.x += path < 2.5f ? path - 1.25f : 3.75f - path;
+	}
+	if (idle == SCRATCHES || idle == STRETCHES || idle == BENDS) {
+		// Up and down again every four seconds.
+		const float share = 0.5f - 0.5f * cosf(seconds * 0.5f * PI);
+		Pose up = pose;
+		up.arm[RIGHT] = (Limb){ .planted = true, .a = vec(0.15f, 1.66f, 0.06f), .b = vec(1.0f, -0.2f, 0.3f) };
+		if (idle == STRETCHES) {
+			up.arm[LEFT] = (Limb){ .a = vec(-0.15f, 1.0f, 0.0f), .b = vec(0.0f, 1.0f, 0.0f) };
+			up.arm[RIGHT] = (Limb){ .a = vec(0.15f, 1.0f, 0.0f), .b = vec(0.0f, 1.0f, 0.0f) };
+		}
+		if (idle == BENDS) {
+			// For a glass on the floor.
+			up = pose;
+			up.hips = vec(0.0f, 0.90f, -0.20f);
+			up.pitch = 0.7f;
+			up.bend = 0.7f;
+			up.arm[RIGHT] = (Limb){ .a = vec(0.0f, -1.0f, 0.2f), .b = vec(0.0f, -1.0f, 0.2f) };
+		}
+		Skeleton down;
+		Skeleton raised;
+		figure_solve(&pose, &down);
+		figure_solve(&up, &raised);
+		figure_between(&down, &raised, share, &skeleton);
+	} else {
+		figure_solve(&pose, &skeleton);
+	}
+	follow_joints(&skeleton, joint);
+}
+
+static void test_idling(void)
+{
+	static const char *const names[IDLES] = { "stands", "walks about", "scratches their head", "stretches their arms up",
+		"bends down" };
+	printf("\ncounted in 20 s of somebody who\n");
+	printf("%-14s%8s%8s%10s%10s%10s\n", "", "stands", "walks", "scratches", "stretches", "bends");
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		const MoveId move = (MoveId)id;
+		const Move *const coach = move_get(move);
+		if (!coach->reps || coach->mat)
+			continue;
+		uint32_t counted[IDLES];
+		char how[IDLES][60];
+		printf("%-14s", move_key(move));
+		for (int idle = 0; idle < IDLES; idle++) {
+			static Reps reps;
+			reps_start(&reps, move, LEFT);
+			least = 9.0f;
+			most = -9.0f;
+			unlike = 0.0f;
+			for (float seconds = 0.0f; seconds < 20.0f; seconds += PICTURE_SECONDS) {
+				Vec joint[JOINTS];
+				idle_at((Idle)idle, seconds, joint);
+				take(&reps, joint);
+			}
+			counted[idle] = reps.count;
+			printf(idle < SCRATCHES ? "%8u" : "%10u", (unsigned)reps.count);
+			(void)put(how[idle], sizeof how[idle], "%.2f to %.2f of the way, unlike %.2f", (double)least, (double)most, (double)unlike);
+		}
+		static Reps of_move;
+		reps_start(&of_move, move, LEFT);
+		printf("   %.2f m by the arms, %.2f m by the rest, %.2f m to either side%s\n", (double)of_move.arms_way, (double)of_move.rest_way,
+			(double)of_move.roams, of_move.heels ? ", by the heels" : "");
+		for (int idle = 0; idle < IDLES; idle++) {
+			char what[160];
+			(void)put(what, sizeof what, "%s: %u counted of somebody who %s, %s", coach->name, (unsigned)counted[idle], names[idle],
+				how[idle]);
+			// The arms are all there is to boxing, and a skater goes from side to side; and whoever sets off for the kitchen takes a
+			// step or two before it shows.
+			const bool alike = (idle >= SCRATCHES && move == MOVE_BOXING) || (idle == WALKS && move == MOVE_SKATERS);
+			check(alike || counted[idle] <= (idle == WALKS ? 3 : 1), what);
+		}
+	}
+}
+
+// Those who do one side of an exercise and then the same again, not the other.
+static void test_one_side_only(void)
+{
+	static const MoveId moves[] = { MOVE_LUNGE, MOVE_MARCH, MOVE_HIGH_KNEES, MOVE_BIRD_DOG, MOVE_DEAD_BUG };
+	for (uint32_t i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+		const Move *const coach = move_get(moves[i]);
+		static Reps reps;
+		reps_start(&reps, moves[i], LEFT);
+		Skeleton rest;
+		solve_at(moves[i], 0.0f, LEFT, &rest);
+		const float far = farthest(moves[i]);
+		for (float seconds = 0.0f; seconds < 5.0f * coach->seconds; seconds += PICTURE_SECONDS) {
+			Skeleton now;
+			Skeleton made;
+			Vec joint[JOINTS];
+			solve_at(moves[i], far, LEFT, &now);
+			figure_between(&rest, &now, 0.5f - 0.5f * cosf(seconds / coach->seconds * 2.0f * PI), &made);
+			follow_joints(&made, joint);
+			take(&reps, joint);
+		}
+		char what[160];
+		(void)put(what, sizeof what, "%s, the same side five times: %u counted", coach->name, (unsigned)reps.count);
+		printf("%s\n", what);
+		check(reps.count >= 4 && reps.count <= 6, what);
+	}
+}
+
+// What the tracker gets wrong for a moment is no repetition: the left leg taken for the right one, or a player who seems to be
+// somewhere else altogether.
+static void test_glitches(void)
+{
+	printf("\ncounted of what was done while the tracker goes wrong now and then\n");
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		const MoveId move = (MoveId)id;
+		const Move *const coach = move_get(move);
+		if (!coach->reps)
+			continue;
+		static Reps reps;
+		reps_start(&reps, move, LEFT);
+		enum { ROUNDS = 10 };
+		// Whoever punches twice a second is at one end for no longer than a tenth of one.
+		const uint32_t wrong_for = !swaps(move) ? 3 : coach->seconds > 2.0f ? 5 : 2;
+		uint32_t number = 0;
+		least = 9.0f;
+		most = -9.0f;
+		unlike = 0.0f;
+		for (float t = 0.0f; t < (float)ROUNDS + 0.001f; t += PICTURE_SECONDS / coach->seconds) {
+			const bool wrong = number++ % 47 < wrong_for;
+			Skeleton now;
+			Vec joint[JOINTS];
+			solve_at(move, wrong ? t + 0.5f : t, LEFT, &now);
+			follow_joints(&now, joint);
+			take(&reps, joint);
+		}
+		const uint32_t done = ROUNDS * coach->reps;
+		char what[160];
+		(void)put(what, sizeof what, "%s: %u counted of %u, %.2f to %.2f of the way, unlike %.2f", coach->name, (unsigned)reps.count,
+			(unsigned)done, (double)least, (double)most, (double)unlike);
+		printf("%-14s%u of %u\n", move_key(move), (unsigned)reps.count, (unsigned)done);
+		check(reps.count + 2 >= done && reps.count <= done + 1, what);
+	}
+}
+
+// How far somebody went is told, so that the coach can say so.
+static void test_reach(void)
+{
+	static const MoveId moves[] = { MOVE_SQUAT, MOVE_PUSH_UP, MOVE_SIDE_LEG, MOVE_JACKS };
+	for (uint32_t i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+		for (uint32_t k = 0; k < 2; k++) {
+			const Way way = { "", k ? 1.0f : 0.55f, 1.0f, 0.0f, ARMS_AS_COACH, false };
+			float reach = 0.0f;
+			(void)play(moves[i], &way, 4, &reach);
+			char what[160];
+			(void)put(what, sizeof what, "%s, %.2f as far: said to be %.2f", move_get(moves[i])->name, (double)way.depth, (double)reach);
+			printf("%s\n", what);
+			check(k ? reach > 0.85f && reach < 1.2f : reach > 0.35f && reach < 0.75f, what);
+		}
+	}
+}
+
+int main(void)
+{
+	test_ways();
+	test_beginning();
+	test_idling();
+	test_one_side_only();
+	test_glitches();
+	test_reach();
+	printf("%u passed, %u failed\n", passed, failed);
+	return failed != 0;
+}

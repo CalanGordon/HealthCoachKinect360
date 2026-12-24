@@ -142,6 +142,7 @@ static uint32_t ended;
 static uint32_t goal = CAMERA_OFF;
 static uint32_t aside = CAMERA_ASK_NOTHING;
 static uint32_t keep;
+static uint32_t turned;
 
 // Where on_finished was last called, all ones until it is.
 static volatile uint32_t called_on = UINT32_MAX;
@@ -417,7 +418,9 @@ static bool ask_table(void)
 	own_table = NT_SUCCESS(status) && depth_table_sound(&said);
 	app_log("camera: raw 500 to 1000 is %u, %u, %u, %u, %u, %u mm: %s", said.mm[500], said.mm[600], said.mm[700],
 		said.mm[800], said.mm[900], said.mm[1000], own_table ? "a table" : "not a table, so the usual one");
-	if (!own_table)
+	if (own_table)
+		depth_table_lengthen(&said);
+	else
 		depth_table_usual(&said);
 	pthread_mutex_lock(&lock);
 	table = said;
@@ -620,6 +623,30 @@ static void give_look(const Ring *ring, const Slot *slot, uint32_t bytes)
 	(void)move_look(LOOK_COPYING, LOOK_READY);
 }
 
+// Logs once which way round the pictures come, as far as they tell. The sensor finds each place by the eight to its left in its
+// own picture, so the last eight of a row say nothing; as a looking-glass shows it, those are the first.
+static void look_at_edges(const uint16_t made[DEPTH_ROWS * DEPTH_COLUMNS])
+{
+	static uint32_t pictures;
+	static uint32_t left;
+	static uint32_t right;
+	if (pictures >= LATER_PICTURE)
+		return;
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		const uint16_t *const at = &made[row * DEPTH_COLUMNS];
+		left += (at[0] != 0) + (at[1] != 0);
+		right += (at[DEPTH_COLUMNS - 1] != 0) + (at[DEPTH_COLUMNS - 2] != 0);
+	}
+	if (++pictures < LATER_PICTURE)
+		return;
+	const uint32_t few = LATER_PICTURE * DEPTH_ROWS * 2 / 50;
+	const uint32_t many = LATER_PICTURE * DEPTH_ROWS * 2 / 5;
+	app_log("camera: of %u places each, the left edge said something at %u and the right edge at %u: %s",
+		(unsigned)(LATER_PICTURE * DEPTH_ROWS * 2), (unsigned)left, (unsigned)right,
+		right < few && left > many ? "as the sensor sees the room" :
+		left < few && right > many ? "as a looking-glass shows it (camera-turn on turns it round)" : "which way round, they don't tell");
+}
+
 static void take_depth(const Slot *slot, uint32_t bytes)
 {
 	if (bytes != DEPTH_BYTES && bytes != DEPTH_SPREAD_BYTES)
@@ -627,6 +654,9 @@ static void take_depth(const Slot *slot, uint32_t bytes)
 	static uint16_t made[DEPTH_ROWS * DEPTH_COLUMNS];
 	const uint32_t before = clock_us();
 	const uint32_t said = depth_shrink(slot->memory, bytes, &table, LEAST, made);
+	look_at_edges(made);
+	if (__atomic_load_n(&turned, __ATOMIC_ACQUIRE))
+		depth_turn(made);
 	const uint32_t took = clock_us() - before;
 	pthread_mutex_lock(&lock);
 	memcpy(small, made, sizeof small);
@@ -910,6 +940,7 @@ static void publish(CameraStep wanted)
 	shared.depth = counts_of(&depth);
 	shared.colour = counts_of(&colour);
 	shared.own_table = own_table;
+	shared.turned = __atomic_load_n(&turned, __ATOMIC_ACQUIRE);
 	pthread_mutex_unlock(&lock);
 }
 
@@ -1078,6 +1109,11 @@ void camera_keep(bool on)
 	__atomic_store_n(&keep, on, __ATOMIC_RELEASE);
 }
 
+void camera_turn(bool on)
+{
+	__atomic_store_n(&turned, on, __ATOMIC_RELEASE);
+}
+
 // Where a name is in a list, or `count`.
 static uint32_t find_name(const char *const *names, uint32_t count, const char *name)
 {
@@ -1092,6 +1128,10 @@ bool camera_command(const char *name, const char *value)
 	const bool on = strcmp(value, "on") == 0;
 	if (strcmp(name, "camera-keep") == 0 && (on || strcmp(value, "off") == 0)) {
 		camera_keep(on);
+		return true;
+	}
+	if (strcmp(name, "camera-turn") == 0 && (on || strcmp(value, "off") == 0)) {
+		camera_turn(on);
 		return true;
 	}
 	const uint32_t to = find_name(step_names, CAMERA_STEPS, value);
@@ -1127,11 +1167,11 @@ size_t camera_describe(char *text, size_t bytes)
 	const char *const what = __atomic_load_n(&asking, __ATOMIC_ACQUIRE);
 	size_t used = put(text, bytes,
 		"\"known\":%s,\"step\":\"%s\",\"goal\":\"%s\",\"asking\":\"%s\",\"keep\":%s,\"told\":%s,\"stuck\":%s,\"late\":%s,"
-		"\"state\":%d,\"result\":\"%08X\",\"out\":%u,\"own_table\":%s,\"said\":%u,\"work_us\":%u",
+		"\"state\":%d,\"result\":\"%08X\",\"out\":%u,\"own_table\":%s,\"turned\":%s,\"said\":%u,\"work_us\":%u",
 		now.known ? "true" : "false", step_names[now.step], step_names[now.goal], what ? what : "",
 		now.keep ? "true" : "false", now.told ? "true" : "false", now.stuck ? "true" : "false", now.late ? "true" : "false",
-		(int)now.state, (unsigned)now.result, (unsigned)now.out, now.own_table ? "true" : "false", (unsigned)now.said,
-		(unsigned)now.work_us);
+		(int)now.state, (unsigned)now.result, (unsigned)now.out, now.own_table ? "true" : "false", now.turned ? "true" : "false",
+		(unsigned)now.said, (unsigned)now.work_us);
 	used = describe_stream(text, bytes, used, "depth", &now.depth);
 	return describe_stream(text, bytes, used, "colour", &now.colour);
 }

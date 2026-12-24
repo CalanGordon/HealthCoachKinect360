@@ -145,6 +145,11 @@ What to keep in mind:
   would see of somebody doing each exercise in their own way, and knows where every joint is. Its table is in the build's log,
   its pictures (`body-<exercise>.png` and the worst moment of each) among the previews: true joints white, found ones green
   or, more than 10 cm off, red. Drawn people are cleaner than real ones: only the console's pictures will tell.
+- **What rooms and people do to it** is told as stories in `tests/room_test.c`: somebody walks past, a bookcase or an open door
+  stands nearer, the floor is out of sight, black trousers say nothing. `sh tests/run.sh`'s `room_test` prints, for a story that
+  fails, a line every third of a second and a picture of its worst moment. A room of the user's that goes wrong becomes a story.
+- **Whatever changes in `reps.c`** goes through `tests/reps_test.c`: every exercise done ten ways (slower, half as far, the arms
+  anyhow, one side only), and what mustn't count: standing, walking about, scratching, stretching, bending down.
 - **The guard** (`guard_watch.h`) starts the app again after a crash or a frame that stands for 10 s, up to three times in a
   row, and goes back to `previous.xex` if a new build stops before it has run for 20 s. `guard_mark` before anything new
   that can take long tells it, and the log, where the drawing thread is.
@@ -170,6 +175,8 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
   October 2026; `src/pscam.h` names them. `src/camera.c` makes the call, and asks nothing until `mac/live.sh do camera
   <step>`. No unsigned app is known to have been answered by a real console, so the first runs take one new step at a time,
   each after telling the user, by `kinect-sources/first-run.md` in the shared notes.
+- **Which way round the pictures come isn't known yet.** After a hundred depth pictures the log says which edge of them is
+  silent, and what that means; `mac/live.sh do camera-turn on` turns them round.
 - **The driver's other codes aren't for trying.** `src/pscam.h` holds the ones that games send, or that only read; some of
   the rest write to the sensor's flash.
 - **Skeletons** come neither from the kernel nor from xam: a game's own library makes them of the depth pictures, and so must

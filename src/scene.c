@@ -5,11 +5,12 @@
 
 enum {
 	PLACES = DEPTH_ROWS * DEPTH_COLUMNS,
-	CONES_MAX = 64,
+	CONES_MAX = 96,
 	JOINTS = 23,
 };
 
-typedef enum { NOTHING, ROOM, BODY, HAIR } Thing;
+// From BODY on it is the player.
+typedef enum { NOTHING, ROOM, OTHER, BODY, HAIR, DARK } Thing;
 
 typedef struct {
 	Vec at;
@@ -19,7 +20,7 @@ typedef struct {
 // What a ball leaves behind that is rolled from one place to another while its size changes.
 typedef struct {
 	Ball from, to;
-	bool hair;
+	Thing thing;
 } Cone;
 
 typedef struct {
@@ -132,34 +133,34 @@ void scene_place(const Scene *scene, const Skeleton *figure, Skeleton *placed)
 	turn_basis(&placed->head, scene->turned);
 }
 
-static void join(Shape *shape, Ball from, Ball to, bool hair)
+static void join(Shape *shape, Ball from, Ball to, Thing thing)
 {
 	if (shape->count < CONES_MAX)
-		shape->cones[shape->count++] = (Cone){ from, to, hair };
+		shape->cones[shape->count++] = (Cone){ from, to, thing };
 }
 
 // Each ball with every other, which fills what lies between them well enough.
-static void join_all(Shape *shape, const Ball *balls, uint32_t count, bool hair)
+static void join_all(Shape *shape, const Ball *balls, uint32_t count, Thing thing)
 {
 	for (uint32_t i = 0; i < count; i++) {
 		for (uint32_t j = i + 1; j < count; j++)
-			join(shape, balls[i], balls[j], hair);
+			join(shape, balls[i], balls[j], thing);
 	}
 }
 
 // The balls of figure.c, `thick` times as big, and fingers.
-static void shape_limbs(Shape *shape, const Skeleton *skeleton, float thick, int side)
+static void shape_limbs(Shape *shape, const Skeleton *skeleton, float thick, int side, Thing arm, Thing thigh, Thing leg)
 {
 	const Vec shoulder = skeleton->shoulder[side];
 	const Vec elbow = skeleton->elbow[side];
 	const Vec wrist = skeleton->wrist[side];
 	const Vec hand = skeleton->hand[side];
-	join(shape, (Ball){ shoulder, 0.060f * thick }, (Ball){ elbow, 0.042f * thick }, false);
+	join(shape, (Ball){ shoulder, 0.060f * thick }, (Ball){ elbow, 0.042f * thick }, arm);
 	const Ball below = { vec_mix(elbow, wrist, 0.30f), 0.041f * thick };
-	join(shape, (Ball){ elbow, 0.041f * thick }, below, false);
-	join(shape, below, (Ball){ wrist, 0.028f * thick }, false);
-	join(shape, (Ball){ vec_mix(wrist, hand, 0.35f), 0.030f * thick }, (Ball){ hand, 0.036f * thick }, false);
-	join(shape, (Ball){ hand, 0.030f * thick }, (Ball){ vec_mix(wrist, hand, 1.8f), 0.016f * thick }, false);
+	join(shape, (Ball){ elbow, 0.041f * thick }, below, arm);
+	join(shape, below, (Ball){ wrist, 0.028f * thick }, arm);
+	join(shape, (Ball){ vec_mix(wrist, hand, 0.35f), 0.030f * thick }, (Ball){ hand, 0.036f * thick }, arm);
+	join(shape, (Ball){ hand, 0.030f * thick }, (Ball){ vec_mix(wrist, hand, 1.8f), 0.016f * thick }, arm);
 
 	const Vec hip = skeleton->hip[side];
 	const Vec knee = skeleton->knee[side];
@@ -168,41 +169,49 @@ static void shape_limbs(Shape *shape, const Skeleton *skeleton, float thick, int
 	const Vec bulge = vec_along(vec_sub(knee, vec_mix(hip, ankle, 0.5f)), skeleton->hips.forward, 0.05f);
 	const Vec front = vec_square(bulge, shin, skeleton->hips.forward);
 	const Ball calf = { vec_along(vec_mix(knee, ankle, 0.30f), front, -0.018f), 0.054f * thick };
-	join(shape, (Ball){ hip, 0.088f * thick }, (Ball){ knee, 0.056f * thick }, false);
-	join(shape, (Ball){ knee, 0.054f * thick }, calf, false);
-	join(shape, calf, (Ball){ ankle, 0.036f * thick }, false);
+	join(shape, (Ball){ hip, 0.088f * thick }, (Ball){ knee, 0.056f * thick }, thigh);
+	join(shape, (Ball){ knee, 0.054f * thick }, calf, leg);
+	join(shape, calf, (Ball){ ankle, 0.036f * thick }, leg);
 	const Ball foot[] = { { skeleton->heel[side], 0.040f * thick }, { skeleton->toe[side], 0.030f * thick },
 		{ ankle, 0.038f * thick } };
-	join_all(shape, foot, 3, false);
+	join_all(shape, foot, 3, leg);
 }
 
-static void shape_body(const Scene *scene, const Skeleton *skeleton, Shape *shape)
+// The player's body, or somebody else's.
+static void shape_body(const Scene *scene, const Skeleton *skeleton, bool other, Shape *shape)
 {
+	const Thing skin = other ? OTHER : BODY;
+	const Thing thigh = scene->dark_legs && !other ? DARK : skin;
+	const Thing leg = scene->dark_shins && !other ? DARK : thigh;
 	const float size = scene->tall;
 	const float thick = size * scene->stout;
 	const Basis *const chest = &skeleton->chest;
 	const Basis *const head = &skeleton->head;
-	shape->count = 0;
-	shape_limbs(shape, skeleton, thick, LEFT);
-	shape_limbs(shape, skeleton, thick, RIGHT);
+	shape_limbs(shape, skeleton, thick, LEFT, skin, thigh, leg);
+	shape_limbs(shape, skeleton, thick, RIGHT, skin, thigh, leg);
+	if (scene->holds && !other) {
+		const Vec one = skeleton->hand[LEFT];
+		const Vec far = skeleton->hand[RIGHT];
+		join(shape, (Ball){ vec_mix(one, far, 0.25f), 0.042f }, (Ball){ vec_mix(one, far, 0.75f), 0.042f }, BODY);
+	}
 	const Ball belly[] = { { skeleton->hip[LEFT], 0.090f * thick }, { skeleton->hip[RIGHT], 0.090f * thick },
 		{ vec_along(skeleton->waist, skeleton->hips.up, -0.06f * size), 0.115f * thick } };
-	join_all(shape, belly, 3, false);
+	join_all(shape, belly, 3, skin);
 	const Vec ribs = vec_along(skeleton->chest_at, chest->up, -0.115f * size);
 	const Ball breast[] = { { vec_along(skeleton->chest_at, chest->right, -0.130f * size), 0.078f * thick },
 		{ vec_along(skeleton->chest_at, chest->right, 0.130f * size), 0.078f * thick },
 		{ vec_along(ribs, chest->right, -0.055f * size), 0.100f * thick },
 		{ vec_along(ribs, chest->right, 0.055f * size), 0.100f * thick }, { skeleton->waist, 0.110f * thick } };
-	join_all(shape, breast, 5, false);
+	join_all(shape, breast, 5, skin);
 	join(shape, (Ball){ vec_along(skeleton->chest_at, chest->up, 0.02f * size), 0.054f * size },
-		(Ball){ vec_along(skeleton->neck, head->up, 0.085f * size), 0.048f * size }, false);
+		(Ball){ vec_along(skeleton->neck, head->up, 0.085f * size), 0.048f * size }, skin);
 	const Vec skull = skeleton->skull;
 	const Ball brow = { vec_along(vec_along(skull, head->up, 0.004f * size), head->forward, 0.018f * size), 0.086f * size };
 	const Ball chin = { vec_along(vec_along(skull, head->up, -0.062f * size), head->forward, 0.030f * size), 0.058f * size };
 	const Ball crown = { vec_along(vec_along(skull, head->up, 0.022f * size), head->forward, -0.016f * size), 0.098f * size };
 	const Ball nape = { vec_along(vec_along(skull, head->up, -0.020f * size), head->forward, -0.034f * size), 0.080f * size };
-	join(shape, brow, chin, false);
-	join(shape, crown, nape, true);
+	join(shape, brow, chin, skin);
+	join(shape, crown, nape, other ? OTHER : HAIR);
 }
 
 // From the room to the sensor's own directions (src/depth.h).
@@ -298,8 +307,8 @@ static uint32_t within(float at, uint32_t most)
 	return at <= 0.0f ? 0 : at >= (float)most ? most : (uint32_t)at;
 }
 
-// The body as an eye sees it that stands `aside` from the lens, along x.
-static void look_at_body(const Scene *scene, const Shape *shape, float aside, Sight *sight)
+// Everybody as an eye sees them that stands `aside` from the lens, along x.
+static void look_at_bodies(const Scene *scene, const Shape *shape, float aside, Sight *sight)
 {
 	memset(sight, 0, sizeof *sight);
 	for (uint32_t i = 0; i < shape->count; i++) {
@@ -326,7 +335,7 @@ static void look_at_body(const Scene *scene, const Shape *shape, float aside, Si
 					continue;
 				sight->far[place] = far;
 				sight->square[place] = -vec_dot(skin, way) / vec_length(way);
-				sight->thing[place] = cone.hair ? HAIR : BODY;
+				sight->thing[place] = (uint8_t)cone.thing;
 			}
 		}
 	}
@@ -355,7 +364,7 @@ static float meet_box(Vec from, Vec way, Vec low, Vec high)
 	return enters > 0.0f && enters < leaves ? enters : 0.0f;
 }
 
-// The floor, the wall and the sofa.
+// The floor, the wall and what stands there.
 static void add_room(const Scene *scene, Sight *sight)
 {
 	const Vec up = scene_up(scene);
@@ -379,6 +388,8 @@ static void add_room(const Scene *scene, Sight *sight)
 			nearer(&far, &unused, meet_box(eye, way, vec(-1.0f, 0.0f, scene->wall - 0.95f), vec(1.0f, 0.42f, scene->wall)), eye);
 			nearer(&far, &unused, meet_box(eye, way, vec(-1.0f, 0.0f, scene->wall - 0.30f), vec(1.0f, 0.85f, scene->wall)), eye);
 		}
+		for (uint32_t i = 0; i < scene->boxes; i++)
+			nearer(&far, &unused, meet_box(eye, way, scene->box[i].low, scene->box[i].high), eye);
 		if (far != before)
 			square = 1.0f;
 		if (far <= 0.0f || (sight->far[place] > 0.0f && sight->far[place] <= far))
@@ -389,7 +400,7 @@ static void add_room(const Scene *scene, Sight *sight)
 	}
 }
 
-// Whether the body stands between the sensor's light and what the lens sees there.
+// Whether somebody stands between the sensor's light and what the lens sees there.
 static bool in_shadow(const Sight *light, uint32_t place, float far)
 {
 	const Vec at = vec_scale(looking(place), far);
@@ -416,12 +427,14 @@ void scene_see(const Scene *scene, const Skeleton *placed, uint16_t mm[PLACES], 
 	static Sight light;
 	static DepthTable table;
 	depth_table_usual(&table);
-	shape_body(scene, placed, &shape);
-	if (scene->nobody)
-		shape.count = 0;
-	look_at_body(scene, &shape, 0.0f, &lens);
+	shape.count = 0;
+	if (!scene->nobody)
+		shape_body(scene, placed, false, &shape);
+	if (scene->other)
+		shape_body(scene, scene->other, true, &shape);
+	look_at_bodies(scene, &shape, 0.0f, &lens);
 	if (scene->troubles)
-		look_at_body(scene, &shape, LIGHT, &light);
+		look_at_bodies(scene, &shape, LIGHT, &light);
 	add_room(scene, &lens);
 	uint32_t seed = scene->seed * 2654435761u + 1;
 	for (uint32_t place = 0; place < PLACES; place++) {
@@ -445,6 +458,7 @@ void scene_see(const Scene *scene, const Skeleton *placed, uint16_t mm[PLACES], 
 				in_shadow(&light, from, lens.far[from]);
 			off = 0.45f * bell(&seed);
 		}
+		nothing = nothing || lens.thing[from] == DARK || (scene->reaches > 0.0f && lens.far[from] > scene->reaches);
 		mm[place] = nothing ? 0 : in_steps(&table, lens.far[from], off);
 		if (player)
 			player[place] = mm[place] != 0 && lens.thing[from] >= BODY;

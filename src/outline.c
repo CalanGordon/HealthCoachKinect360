@@ -12,12 +12,36 @@ enum {
 	WAIT_FIRST = 6,
 	WAIT_FARTHER = 12,
 	WAIT_NEARER = 900,
+	// Where nothing is said for so many pictures on end nothing is: where nothing was known; and where the room was, which may
+	// have been somebody who sat there for long.
+	WAIT_SILENT = 30,
+	WAIT_SILENCED = 60,
 	// Nobody for so many pictures, and whoever comes next is new.
 	UNSEEN_MOST = 30,
+	// Whoever has been the player for so many pictures and hasn't been seen to move at all, or not for so many, may be furniture,
+	// and gives way to somebody who comes in; and what hasn't for as many as WAIT_NEARER is.
+	SINCE_LEAST = 30,
+	STILL_MOST = 1800,
+	// A floor that isn't found within so many pictures is looked for in every so manyth of them only; and the feet are under
+	// one for so many on end before it is none.
+	FLOOR_FIRST = 30,
+	FLOOR_EVERY = 15,
+	UNDER_MOST = 10,
 	// Heights from the lens in steps of 2 cm, from this far below it.
 	HEIGHTS = 160,
-	// Heights above the floor in steps of 1 cm.
-	TALLS = 260,
+	// Heights in steps of 1 cm, from a metre below the floor on.
+	TALLS = 360,
+	TALLS_BELOW = 100,
+	// A picture that says less than this isn't one: the sensor is only beginning, or something is right before it.
+	SAID_LEAST = OUTLINE_PLACES / 10,
+	// Nobody comes nearer by so much from one picture to the next, millimetres, or goes back by so much: something else has
+	// come before them, or they have gone.
+	NEARER_MOST = 450,
+	FARTHER_MOST = 250,
+	// Whoever has been hidden for so many pictures has gone.
+	HIDDEN_MOST = 90,
+	// The group of places that are somebody else's.
+	OTHERS = UINT16_MAX - 1,
 };
 
 static const float BELOW = -2.7f;
@@ -26,17 +50,37 @@ static const float HEIGHT_STEP = 0.02f;
 static const float FARTHEST = 4.8f;
 // Where the room isn't known, what lies lower than this is the floor.
 static const float FLOOR_THICK = 0.06f;
+// Of somebody who lies flat on it, what is seen is higher than this in the mean; a mat or a blanket isn't.
+static const float LIES_LEAST = 0.09f;
 // How far the floor may tell the way up to be off: 6 degrees.
 static const float LEAN_MOST = 0.105f;
 // The skin of a player that the sensor can see, square metres, at most; what is larger is the room.
 static const float AREA_MOST = 1.7f;
+// The top of somebody of whom neither the feet nor the floor they stand on can be seen, metres.
+static const float TOP_SUPPOSED = 1.72f;
+// So far under the floor are the feet of whoever stands on another one, metres.
+static const float UNDER_LEAST = 0.12f;
+// Beyond this a room that was silent may begin to say something while nobody is there, metres.
+static const float SILENT_FROM = 3.5f;
+// Nobody moves a limb farther than this from one picture to the next, metres.
+static const float LIMB_MOVES = 0.32f;
+// So much of the player hidden, and the picture is no good look at them; and with so much of them hidden nothing is learnt of
+// it.
+static const float HIDDEN_MUCH = 0.35f;
+static const float HIDDEN_SOME = 0.10f;
+// How much of the box around it a person fills at the most: a door or a cupboard fills all of it.
+static const float FILLS_MOST = 0.86f;
+// Nobody stands so still that they don't sway by this, millimetres, all of them together; the sensor's noise is nothing over so
+// many places.
+static const float SWAYS_LEAST = 6.0f;
 
 typedef struct {
 	uint32_t count;
-	// Of its places, those that were the player's in the last picture.
-	uint32_t before;
-	// Neighbours of other groups that are farther off, and nearer.
-	uint32_t farther, nearer;
+	// Of its places, those that were the player's in the last picture; and those where what is behind is known.
+	uint32_t before, ahead;
+	// Its neighbours that are farther off, or say nothing, and those that are nearer; and those that it goes on in, though they are
+	// known to be the room.
+	uint32_t farther, nearer, level;
 	float area;
 	Vec sum, least, most;
 } Group;
@@ -51,12 +95,20 @@ void outline_start(Outline *outline)
 	outline->unseen = UNSEEN_MOST;
 }
 
+void outline_expect(Outline *outline, const OutlineLimb *limbs, uint32_t count)
+{
+	outline->limbs = count < OUTLINE_LIMBS ? count : OUTLINE_LIMBS;
+	memcpy(outline->limb, limbs, sizeof *limbs * outline->limbs);
+}
+
 void outline_forget_room(Outline *outline)
 {
 	memset(outline->room, 0, sizeof outline->room);
 	memset(outline->next, 0, sizeof outline->next);
 	memset(outline->stood, 0, sizeof outline->stood);
-	outline->floor = false;
+	memset(outline->silent, 0, sizeof outline->silent);
+	outline->floor = FLOOR_SUPPOSED;
+	outline->under = 0;
 	outline->pictures = 0;
 }
 
@@ -167,17 +219,20 @@ static bool find_floor(Outline *outline)
 	const Vec leant = vec_along(outline->up, outline->right, (float)-plane[1]);
 	const Vec up = vec_unit(vec_along(leant, outline->away, (float)plane[2]), outline->up);
 	const float high = (float)(-plane[0] / sqrt(1.0 + plane[1] * plane[1] + plane[2] * plane[2]));
-	if (high < 0.1f || high > 2.6f)
+	// A table, or a sofa's seat, is above where the player stands.
+	const float above = outline->floor == FLOOR_BY_FEET ? UNDER_LEAST : outline->floor == FLOOR_BY_HEAD ? 0.25f : 9.0f;
+	if (high < 0.1f || high > 2.6f || high < outline->high - above)
 		return false;
 	set_up(outline, up);
 	outline->high = high;
 	return true;
 }
 
-// How far apart two readings of one thing may be: some three of the sensor's own steps, which grow with the distance.
+// How far apart two readings of one thing may be: some three of the sensor's own steps, which grow with the distance: 9.2
+// millionths of its square, millimetres. In whole numbers, as the console's processor is slow to go from those to others.
 static uint32_t slack(uint32_t mm)
 {
-	return 12 + (uint32_t)((float)mm * (float)mm * 9.2e-6f);
+	return 12 + (uint32_t)((uint64_t)(mm * mm) * 39514 >> 32);
 }
 
 static bool same(uint32_t a, uint32_t b)
@@ -192,15 +247,17 @@ static uint32_t link(uint32_t mm)
 	return 70 + mm * 6 / 1000;
 }
 
-// Whether a place may be somebody: before the room, or, where that isn't known, above the floor.
+// Whether a place may be somebody: before the room, or, where that isn't known, above the floor. What is farther off than the
+// room was says that this was none, but somebody, or a door: while there is a player, it may be theirs.
 static bool may_be(const Outline *outline, uint32_t place)
 {
 	const uint32_t mm = outline->mm[place];
+	const uint32_t room = outline->room[place];
 	if (!mm || -outline->z[place] > FARTHEST || outline->y[place] > 2.6f)
 		return false;
-	if (outline->room[place])
-		return mm + slack(outline->room[place]) < outline->room[place];
-	return outline->y[place] > FLOOR_THICK;
+	if (room && room != OUTLINE_SILENT && (mm <= room + slack(mm) || outline->unseen >= UNSEEN_MOST))
+		return mm + slack(room) < room;
+	return outline->floor == FLOOR_SUPPOSED || outline->y[place] > FLOOR_THICK;
 }
 
 static void take_in(Group *group, const Outline *outline, uint32_t place, float across)
@@ -209,6 +266,7 @@ static void take_in(Group *group, const Outline *outline, uint32_t place, float 
 	const float side = (float)outline->mm[place] * across;
 	group->count++;
 	group->before += outline->player[place];
+	group->ahead += outline->room[place] != 0;
 	group->area += side * side;
 	group->sum = vec_add(group->sum, at);
 	group->least = vec(fminf(group->least.x, at.x), fminf(group->least.y, at.y), fminf(group->least.z, at.z));
@@ -248,15 +306,17 @@ static uint32_t find_groups(Outline *outline, Group groups[GROUPS_MAX])
 					continue;
 				const uint32_t other = (uint32_t)(y * DEPTH_COLUMNS + x);
 				const uint32_t there = outline->mm[other];
-				if (!there || outline->group[other] == count)
+				if (outline->group[other] == count)
 					continue;
-				if (there > mm + link(mm)) {
+				if (!there || there > mm + link(mm)) {
 					group->farther++;
 				} else if (there + link(mm) < mm) {
 					group->nearer++;
 				} else if (!outline->group[other] && may_be(outline, other)) {
 					outline->group[other] = (uint16_t)count;
 					outline->queue[tail++] = (uint16_t)other;
+				} else {
+					group->level++;
 				}
 			}
 		}
@@ -276,13 +336,86 @@ static Vec middle_of(const Group *group)
 	return vec_scale(group->sum, 1.0f / (float)group->count);
 }
 
-// Whether a group nobody has pointed out yet is a person on their feet: as tall, as wide and with as much skin to be
-// seen, and standing before what is around it, not behind.
-static bool like_a_person(const Group *group)
+// Whether the sensor says nothing of what is right below a group, which black trousers swallow.
+static bool dark_below(const Outline *outline, const Group *group)
 {
-	return group->most.y > 0.95f && group->most.y < 2.35f && group->least.y < 0.75f && group->area > 0.18f &&
-		group->area < AREA_MOST && group->most.x - group->least.x > 0.2f && group->most.x - group->least.x < 2.2f &&
-		group->most.z - group->least.z < 1.5f && -middle_of(group).z > 0.9f && group->farther > 2 * group->nearer;
+	const Vec middle = middle_of(group);
+	uint32_t places = 0;
+	uint32_t silent = 0;
+	for (float y = group->least.y - 0.05f; y > 0.15f; y -= 0.05f) {
+		for (int32_t i = -1; i <= 1; i++) {
+			float column;
+			float row;
+			float far;
+			if (!outline_seen_at(outline, vec(middle.x + 0.09f * (float)i, y, middle.z), &column, &row, &far))
+				continue;
+			places++;
+			silent += !outline->mm[(uint32_t)(row + 0.5f) * DEPTH_COLUMNS + (uint32_t)(column + 0.5f)];
+		}
+	}
+	return places >= 6 && silent * 2 > places;
+}
+
+// Whether a group stands before what is around it: neither behind that, nor as the piece of wall that somebody hid until now.
+static bool stands_out(const Group *group)
+{
+	return group->farther > 2 * group->nearer && group->farther * 3 > group->level;
+}
+
+// Whether a group nobody has pointed out yet is a person on their feet: as tall, as wide and with as much skin to be
+// seen, not as square as furniture, and standing before what is around it.
+static bool like_a_person(const Outline *outline, const Group *group)
+{
+	// Where the floor is only supposed, no height above it is known.
+	const bool known = outline->floor != FLOOR_SUPPOSED;
+	const float tall = known ? group->most.y : group->most.y - group->least.y;
+	const float wide = group->most.x - group->least.x;
+	return tall > 0.95f && tall < 2.35f && group->area > 0.18f && group->area < AREA_MOST && wide > 0.2f && wide < 2.2f &&
+		group->most.z - group->least.z < 1.5f && -middle_of(group).z > 0.9f && stands_out(group) &&
+		group->area < FILLS_MOST * wide * (group->most.y - group->least.y) &&
+		(!known || group->least.y < 0.75f || (group->least.y < 1.15f && dark_below(outline, group)));
+}
+
+// Whether two groups are what is seen of somebody above and below the arms that they hold before them, with a controller in
+// their hands, say: the one hangs in the air where the other ends.
+static bool halves(const Group *upper, const Group *lower)
+{
+	if (upper->area < 0.08f || lower->area < 0.08f || upper->area + lower->area > AREA_MOST)
+		return false;
+	const Vec over = middle_of(upper);
+	const Vec under = middle_of(lower);
+	return fabsf(over.x - under.x) < 0.20f && fabsf(over.z - under.z) < 0.45f && upper->least.y > lower->least.y + 0.35f &&
+		upper->least.y > lower->most.y - 0.35f && upper->least.y < lower->most.y + 0.25f && upper->most.y > lower->most.y + 0.15f;
+}
+
+// A group with its other half, if it has one.
+static Group whole_of(const Group *groups, uint32_t count, uint32_t one)
+{
+	Group whole = groups[one];
+	for (uint32_t i = 1; i <= count; i++) {
+		const Group *const other = &groups[i];
+		if (i == one || !(halves(other, &groups[one]) || halves(&groups[one], other)))
+			continue;
+		whole.count += other->count;
+		whole.before += other->before;
+		whole.ahead += other->ahead;
+		whole.farther += other->farther;
+		whole.nearer += other->nearer;
+		whole.level += other->level;
+		whole.area += other->area;
+		whole.sum = vec_add(whole.sum, other->sum);
+		whole.least = vec(fminf(whole.least.x, other->least.x), fminf(whole.least.y, other->least.y),
+			fminf(whole.least.z, other->least.z));
+		whole.most = vec(fmaxf(whole.most.x, other->most.x), fmaxf(whole.most.y, other->most.y), fmaxf(whole.most.z, other->most.z));
+	}
+	return whole;
+}
+
+// How likely it is that a group that nobody has pointed out is the player: the larger, the nearer and the more in the middle.
+static float likely(const Group *group)
+{
+	const Vec middle = middle_of(group);
+	return group->area / ((1.0f + fabsf(middle.x)) * fmaxf(middle.z * middle.z, 1.0f));
 }
 
 // The group that is the player, or 0.
@@ -291,21 +424,32 @@ static uint32_t find_player(const Outline *outline, const Group *groups, uint32_
 	uint32_t best = 0;
 	float most = 0.0f;
 	const bool known = outline->unseen < UNSEEN_MOST;
+	const bool doubted = known && outline->since >= SINCE_LEAST && (!outline->alive || outline->still >= STILL_MOST);
 	for (uint32_t i = 1; i <= count; i++) {
 		const Group *const group = &groups[i];
-		const Vec middle = middle_of(group);
 		float worth = 0.0f;
-		if (known) {
-			// Whoever was there before, by where they were: as much of them as can be, and little else.
-			const float off = vec_length(vec_sub(middle, outline->middle));
+		if (known && group->area > 0.03f && group->area < AREA_MOST) {
+			// Whoever was there before, by where they were: as much of them as can be, and little else. Somebody right before them
+			// is another.
+			const Vec from = vec_sub(middle_of(group), outline->middle);
+			const float off = vec_length(from);
 			const uint32_t either = group->count > outline->count ? group->count : outline->count;
-			if (group->area > 0.03f && group->area < AREA_MOST && (group->before > 0 || off < 0.7f))
+			if (group->before * 4 > group->count || (off < 0.7f && fabsf(from.z) < 0.5f))
 				worth = (float)group->before / (float)(either + 1) + 0.3f * fminf(group->area, outline->area) / (0.3f + off);
-		} else if (like_a_person(group)) {
-			worth = group->area / (1.0f + fabsf(middle.x));
-		} else if (outline->pictures > 45 && group->area > 0.2f && group->area < AREA_MOST && middle.y > 0.12f) {
-			// In a known room whatever has come into it is somebody, in any posture, though less surely.
-			worth = 0.3f * group->area / (1.0f + fabsf(middle.x));
+		}
+		if (group->area > 0.08f && (!known || (doubted && group->before * 4 < group->count))) {
+			const Group whole = whole_of(groups, count, i);
+			const bool person = like_a_person(outline, &whole);
+			if (known) {
+				// Somebody has come in, and what was taken for the player only stands there.
+				worth = person && whole.ahead * 2 > whole.count ? 3.0f + likely(&whole) : worth;
+			} else if (person) {
+				worth = 1.0f + likely(&whole);
+			} else if (outline->pictures > 45 && whole.area > 0.2f && whole.area < AREA_MOST && middle_of(&whole).y > LIES_LEAST &&
+				stands_out(&whole)) {
+				// In a known room whatever has come into it is somebody, in any posture, though less surely.
+				worth = likely(&whole);
+			}
 		}
 		if (worth > most) {
 			most = worth;
@@ -315,28 +459,128 @@ static uint32_t find_player(const Outline *outline, const Group *groups, uint32_
 	return best;
 }
 
+// How far a point is from the skin of the player's limbs as they were in the last picture, metres.
+static float off_limbs(const Outline *outline, Vec at)
+{
+	float least = 1e9f;
+	for (uint32_t i = 0; i < outline->limbs; i++) {
+		const OutlineLimb *const limb = &outline->limb[i];
+		const Vec along = vec_sub(limb->to, limb->from);
+		const Vec from = vec_sub(at, limb->from);
+		const float t = vec_dot(from, along) / (vec_dot(along, along) + 1e-6f);
+		const Vec out = vec_along(from, along, -(t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t));
+		least = fminf(least, vec_length(out) - limb->thick);
+	}
+	return least;
+}
+
+// Parts the player from whoever or whatever has come to touch them: what is farther from where their limbs were than a limb
+// moves from one picture to the next goes into a group of its own. Returns how many groups there are now.
+static uint32_t part_from_others(Outline *outline, Group *groups, uint32_t count, uint32_t player)
+{
+	const Group *const whole = &groups[player];
+	const bool larger = whole->area > 1.3f * outline->usual + 0.10f;
+	const bool newer = whole->before * 10 < whole->count * 7;
+	if (!outline->limbs || (!larger && !newer) || count + 1 >= GROUPS_MAX)
+		return count;
+	float left;
+	float right;
+	float unused;
+	depth_place(0.0f, 0.0f, 1.0f, &left, &unused, &unused);
+	depth_place(1.0f, 0.0f, 1.0f, &right, &unused, &unused);
+	Group theirs = { .least = { 1e9f, 1e9f, 1e9f }, .most = { -1e9f, -1e9f, -1e9f } };
+	Group other = theirs;
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
+		if (outline->group[place] != player)
+			continue;
+		const bool far = off_limbs(outline, vec(outline->x[place], outline->y[place], outline->z[place])) > LIMB_MOVES;
+		take_in(far ? &other : &theirs, outline, place, left - right);
+		outline->queue[place] = far;
+	}
+	// All of it is somewhere else: then it is they who have moved, or never were where they were thought to be.
+	if (!other.count || !theirs.count)
+		return count;
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
+		if (outline->group[place] == player && outline->queue[place])
+			outline->group[place] = (uint16_t)(count + 1);
+	}
+	other.farther = whole->farther;
+	theirs.farther = whole->farther;
+	theirs.nearer = whole->nearer;
+	other.level = whole->level;
+	theirs.level = whole->level;
+	groups[player] = theirs;
+	groups[count + 1] = other;
+	return count + 1;
+}
+
+// Which share of the player's limbs, as they were in the last picture, something hides that is much nearer than they are and
+// isn't theirs.
+static float hidden_share(const Outline *outline)
+{
+	uint32_t all = 0;
+	uint32_t hidden = 0;
+	for (uint32_t i = 0; i < outline->limbs; i++) {
+		const OutlineLimb *const limb = &outline->limb[i];
+		for (uint32_t k = 0; k < 4; k++) {
+			float column;
+			float row;
+			float far;
+			if (!outline_seen_at(outline, vec_mix(limb->from, limb->to, (float)k / 3.0f), &column, &row, &far))
+				continue;
+			const uint32_t place = (uint32_t)(row + 0.5f) * DEPTH_COLUMNS + (uint32_t)(column + 0.5f);
+			const float there = (float)outline->mm[place] / 1000.0f;
+			all++;
+			hidden += there > 0.0f && !outline->player[place] && there < far - limb->thick - 0.30f;
+		}
+	}
+	return all ? (float)hidden / (float)all : 0.0f;
+}
+
 // Whether another group is a part of the player that what hangs between them doesn't show: a hand held out before the
 // chest, a foot beyond a shadow. What was the player's a picture ago stays so, however large: an arm held across the hips
-// parts the legs from the rest. But two who each look like a person are two.
-static bool belongs(const Group *part, const Group *whole)
+// parts the legs from the rest. But two who each look like a person are two. What stands on the floor before them, and wasn't
+// theirs, is a stool.
+static bool belongs(const Outline *outline, const Group *part, const Group *whole)
 {
-	const bool theirs = part->before * 2 > part->count && !(like_a_person(part) && like_a_person(whole));
+	if (halves(part, whole) || halves(whole, part))
+		return true;
+	const bool theirs = part->before * 2 > part->count && !(like_a_person(outline, part) && like_a_person(outline, whole));
+	if (!theirs && outline->limbs && off_limbs(outline, middle_of(part)) > LIMB_MOVES)
+		return false;
+	const bool stands = part->least.y < 0.10f && !theirs;
 	const float near = theirs ? 0.35f : 0.10f;
-	return (theirs || part->area < whole->area * 0.5f) && part->most.x > whole->least.x - near &&
+	// Somebody who drops into a plank falls apart into pieces of like size.
+	const float usual = outline->unseen < UNSEEN_MOST ? outline->usual : 0.0f;
+	return (theirs || part->area < 0.5f * fmaxf(whole->area, usual)) && part->most.x > whole->least.x - near &&
 		part->least.x < whole->most.x + near && part->most.y > whole->least.y - near && part->least.y < whole->most.y + near &&
-		part->least.z > whole->least.z - (theirs ? 0.85f : 0.25f) && part->most.z < whole->most.z + 0.85f;
+		part->least.z > whole->least.z - (theirs ? 0.85f : 0.25f) && part->most.z < whole->most.z + (stands ? 0.35f : 0.85f);
+}
+
+// The height that no more than one in two hundred of the player's places are above, or below, metres.
+static float height_past(const uint32_t talls[TALLS], uint32_t count, bool above)
+{
+	uint32_t past = 0;
+	uint32_t i = 0;
+	while (i < TALLS && past * 200 <= count)
+		past += talls[above ? TALLS - 1 - i++ : i++];
+	return ((float)(above ? TALLS - i : i - 1) + 0.5f - TALLS_BELOW) / 100.0f;
 }
 
 static void mark_player(Outline *outline, const Group *groups, uint32_t count, uint32_t player)
 {
 	bool is[GROUPS_MAX] = { false };
 	for (uint32_t i = 1; i <= count; i++)
-		is[i] = i == player || belongs(&groups[i], &groups[player]);
+		is[i] = i == player || belongs(outline, &groups[i], &groups[player]);
 	uint32_t talls[TALLS] = { 0 };
 	Vec sum = vec(0.0f, 0.0f, 0.0f);
 	outline->least = vec(1e9f, 1e9f, 1e9f);
 	outline->most = vec(-1e9f, -1e9f, -1e9f);
 	outline->count = 0;
+	outline->top_cut = false;
+	outline->low_cut = false;
+	outline->first = DEPTH_COLUMNS;
+	outline->last = 0;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
 		const uint32_t group = outline->group[place];
 		outline->player[place] = group && group <= count && is[group];
@@ -347,25 +591,153 @@ static void mark_player(Outline *outline, const Group *groups, uint32_t count, u
 		sum = vec_add(sum, at);
 		outline->least = vec(fminf(outline->least.x, at.x), fminf(outline->least.y, at.y), fminf(outline->least.z, at.z));
 		outline->most = vec(fmaxf(outline->most.x, at.x), fmaxf(outline->most.y, at.y), fmaxf(outline->most.z, at.z));
-		const float tall = at.y * 100.0f;
+		const float tall = at.y * 100.0f + TALLS_BELOW;
 		talls[tall <= 0.0f ? 0 : tall >= TALLS - 1 ? TALLS - 1 : (uint32_t)tall]++;
+		outline->top_cut = outline->top_cut || place < 2 * DEPTH_COLUMNS;
+		outline->low_cut = outline->low_cut || place >= (DEPTH_ROWS - 2) * DEPTH_COLUMNS;
+		const uint32_t column = place % DEPTH_COLUMNS;
+		outline->first = column < outline->first ? column : outline->first;
+		outline->last = column > outline->last ? column : outline->last;
 	}
 	outline->area = 0.0f;
 	for (uint32_t i = 1; i <= count; i++)
 		outline->area += is[i] ? groups[i].area : 0.0f;
 	outline->middle = vec_scale(sum, 1.0f / (float)(outline->count ? outline->count : 1));
-	uint32_t above = 0;
-	uint32_t tall = TALLS;
-	while (tall > 1 && above * 200 <= outline->count)
-		above += talls[--tall];
-	outline->top = ((float)tall + 0.5f) / 100.0f;
+	outline->top = height_past(talls, outline->count, true);
+	outline->low = height_past(talls, outline->count, false);
+}
+
+// Marks the places of those who look like a person and aren't the player, and of whatever has come to stand before a room that
+// is known: none of it is the room, wherever that isn't known yet.
+static void mark_others(Outline *outline, const Group *groups, uint32_t count)
+{
+	bool is[GROUPS_MAX] = { false };
+	bool any = false;
+	for (uint32_t i = 1; i <= count; i++) {
+		if (groups[i].area <= 0.08f)
+			continue;
+		const Group whole = whole_of(groups, count, i);
+		is[i] = groups[i].ahead * 2 > groups[i].count || like_a_person(outline, &whole);
+		any = any || is[i];
+	}
+	for (uint32_t place = 0; any && place < OUTLINE_PLACES; place++) {
+		const uint32_t group = outline->group[place];
+		if (group && group <= count && is[group] && !outline->player[place])
+			outline->group[place] = OTHERS;
+	}
+}
+
+// Whether the player has moved since that was last seen: a quarter of them is where something else was, or nothing. Even
+// whoever stands still sways, all of them together, and no armchair does.
+static void watch_still(Outline *outline, bool new)
+{
+	uint32_t moved = 0;
+	int32_t nearer = 0;
+	uint32_t stayed = 0;
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
+		if (!outline->player[place])
+			continue;
+		if (same(outline->mm[place], outline->next[place])) {
+			nearer += (int32_t)outline->next[place] - (int32_t)outline->mm[place];
+			stayed++;
+		} else {
+			moved++;
+		}
+	}
+	const bool moves = moved * 4 > outline->count;
+	outline->since = new ? 0 : outline->since + 1;
+	outline->still = new || moves ? 0 : outline->still + 1;
+	outline->sways = new || moves ? 0.0f : outline->sways + 0.2f * ((float)nearer / (float)(stayed ? stayed : 1) - outline->sways);
+	outline->alive = !new && (outline->alive || moves || fabsf(outline->sways) > SWAYS_LEAST);
+	for (uint32_t place = 0; (new || moves) && place < OUTLINE_PLACES; place++) {
+		if (outline->player[place]) {
+			outline->next[place] = outline->mm[place];
+			outline->stood[place] = 0;
+		}
+	}
+}
+
+// What was taken for the player and never moved is the room's.
+static void give_back(Outline *outline)
+{
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
+		if (outline->player[place]) {
+			outline->room[place] = outline->mm[place];
+			outline->stood[place] = 0;
+		}
+	}
+	memset(outline->player, 0, sizeof outline->player);
+	outline->count = 0;
+	outline->seen = false;
+	outline->unseen = UNSEEN_MOST;
+}
+
+static void raise(Outline *outline, float by)
+{
+	outline->high += by;
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)
+		outline->y[place] += by;
+	outline->middle.y += by;
+	outline->least.y += by;
+	outline->most.y += by;
+	outline->top += by;
+	outline->low += by;
+}
+
+// Where the floor can't be seen it is where the player's feet are; and what was taken for it was a table if they are below it.
+// Of somebody whose feet can't be seen either, the head says about where it is.
+static void stand_on_floor(Outline *outline)
+{
+	outline->under = outline->low < -UNDER_LEAST ? outline->under + 1 : 0;
+	if (outline->floor == FLOOR_SEEN) {
+		if (outline->under < UNDER_MOST)
+			return;
+		outline->floor = FLOOR_SUPPOSED;
+	}
+	const float seen = outline->top - outline->low;
+	const bool known = outline->floor == FLOOR_BY_FEET;
+	if (!outline->low_cut && (known || seen > 1.1f)) {
+		// Down to them at once, and up only slowly, as whoever jumps isn't standing on it.
+		raise(outline, !known || outline->low < 0.0f ? -outline->low : -0.02f * outline->low);
+		outline->floor = FLOOR_BY_FEET;
+	} else if (known) {
+		raise(outline, outline->low < 0.0f ? -outline->low : 0.0f);
+	} else if (!outline->top_cut && seen > 0.8f) {
+		// Whoever bends down for a while isn't any shorter.
+		const float by = TOP_SUPPOSED - outline->top;
+		const bool new = outline->floor != FLOOR_BY_HEAD;
+		raise(outline, new || by < 0.0f ? by : 0.003f * by);
+		outline->floor = FLOOR_BY_HEAD;
+	}
+}
+
+// Whether a room of which nothing was known shows itself at a place, and not somebody who passes before it: it is the floor,
+// or farther off than the player.
+static bool shows_room(const Outline *outline, uint32_t place)
+{
+	const float far = -outline->z[place];
+	return far > (outline->seen ? 0.2f - outline->least.z : SILENT_FROM) ||
+		(outline->floor != FLOOR_SUPPOSED && outline->y[place] < FLOOR_THICK);
 }
 
 static void learn_place(Outline *outline, uint32_t place)
 {
 	const uint32_t mm = outline->mm[place];
 	const uint32_t room = outline->room[place];
-	if (room && same(mm, room)) {
+	if (!mm) {
+		// Above or below the player it may be they who say nothing, by what they wear.
+		const uint32_t column = place % DEPTH_COLUMNS;
+		const bool theirs = outline->seen && column + 2 >= outline->first && column <= outline->last + 2;
+		if (room != OUTLINE_SILENT && !theirs && ++outline->silent[place] >= (room ? WAIT_SILENCED : WAIT_SILENT)) {
+			outline->room[place] = OUTLINE_SILENT;
+			outline->next[place] = 0;
+			outline->stood[place] = 0;
+			outline->silent[place] = 0;
+		}
+		return;
+	}
+	outline->silent[place] = 0;
+	if (room && room != OUTLINE_SILENT && same(mm, room)) {
 		outline->room[place] = (uint16_t)((room * 15 + mm + 8) / 16);
 		outline->stood[place] = 0;
 		return;
@@ -375,7 +747,8 @@ static void learn_place(Outline *outline, uint32_t place)
 		outline->stood[place] = 0;
 		return;
 	}
-	const uint32_t wait = !room ? WAIT_FIRST : mm > room ? WAIT_FARTHER : WAIT_NEARER;
+	const bool farther = room == OUTLINE_SILENT ? shows_room(outline, place) : mm > room;
+	const uint32_t wait = !room && outline->group[place] != OTHERS ? WAIT_FIRST : room && farther ? WAIT_FARTHER : WAIT_NEARER;
 	if (++outline->stood[place] >= wait) {
 		outline->room[place] = (uint16_t)mm;
 		outline->stood[place] = 0;
@@ -387,53 +760,84 @@ static void learn_room(Outline *outline)
 {
 	enum { BESIDE = 3 };
 	uint8_t *const beside = (uint8_t *)outline->queue;
+	// The last place's steps are kept in hand: the console's processor is slow to read what it has only just written.
+	uint32_t last = BESIDE;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
 		uint32_t steps = outline->player[place] ? 0 : BESIDE;
-		if (steps && place % DEPTH_COLUMNS && beside[place - 1] + 1u < steps)
-			steps = beside[place - 1] + 1u;
+		if (steps && place % DEPTH_COLUMNS && last + 1u < steps)
+			steps = last + 1u;
 		if (steps && place >= DEPTH_COLUMNS && beside[place - DEPTH_COLUMNS] + 1u < steps)
 			steps = beside[place - DEPTH_COLUMNS] + 1u;
 		beside[place] = (uint8_t)steps;
+		last = steps;
 	}
+	last = BESIDE;
 	for (uint32_t place = OUTLINE_PLACES; place-- > 0;) {
 		uint32_t steps = beside[place];
-		if (steps && place % DEPTH_COLUMNS != DEPTH_COLUMNS - 1 && beside[place + 1] + 1u < steps)
-			steps = beside[place + 1] + 1u;
+		if (steps && place % DEPTH_COLUMNS != DEPTH_COLUMNS - 1 && last + 1u < steps)
+			steps = last + 1u;
 		if (steps && place + DEPTH_COLUMNS < OUTLINE_PLACES && beside[place + DEPTH_COLUMNS] + 1u < steps)
 			steps = beside[place + DEPTH_COLUMNS] + 1u;
 		beside[place] = (uint8_t)steps;
-		if (steps == BESIDE && outline->mm[place])
+		last = steps;
+		if (steps == BESIDE)
 			learn_place(outline, place);
 	}
 }
 
 bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 {
-	// Where the player was and something much farther off is now, they have gone from.
+	uint32_t said = 0;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (mm[place] > outline->mm[place] + 250)
+		const uint32_t before = outline->mm[place];
+		const uint32_t now = mm[place];
+		said += now != 0;
+		if (now > before + FARTHER_MOST || (now && now + NEARER_MOST < before))
 			outline->player[place] = 0;
 	}
-	memcpy(outline->mm, mm, sizeof outline->mm);
-	if (!outline->floor) {
-		set_up(outline, up);
-		place_all(outline);
-		outline->floor = find_floor(outline);
+	if (said < SAID_LEAST) {
+		outline->seen = false;
+		outline->unseen++;
+		return false;
 	}
+	memcpy(outline->mm, mm, sizeof outline->mm);
+	if (outline->floor != FLOOR_SEEN)
+		set_up(outline, up);
 	place_all(outline);
+	if (outline->floor != FLOOR_SEEN && (outline->pictures < FLOOR_FIRST || outline->pictures % FLOOR_EVERY == 0) &&
+		find_floor(outline)) {
+		outline->floor = FLOOR_SEEN;
+		place_all(outline);
+	}
 	static Group groups[GROUPS_MAX];
-	const uint32_t count = find_groups(outline, groups);
+	uint32_t count = find_groups(outline, groups);
 	const uint32_t player = find_player(outline, groups, count);
 	outline->seen = player != 0;
 	if (player) {
+		const bool here = vec_length(vec_sub(middle_of(&groups[player]), outline->middle)) < 0.7f;
+		if (outline->unseen < UNSEEN_MOST && (here || groups[player].before * 4 > groups[player].count))
+			count = part_from_others(outline, groups, count, player);
+		const bool new = outline->unseen >= UNSEEN_MOST || groups[player].before * 4 < groups[player].count;
 		mark_player(outline, groups, count, player);
-		outline->unseen = 0;
+		outline->usual = new ? outline->area : outline->usual + 0.1f * (outline->area - outline->usual);
+		watch_still(outline, new);
 	} else {
 		memset(outline->player, 0, sizeof outline->player);
 		outline->count = 0;
-		outline->unseen++;
 	}
-	learn_room(outline);
+	mark_others(outline, groups, count);
+	outline->hidden = hidden_share(outline);
+	outline->hidden_for = outline->hidden > HIDDEN_MUCH ? outline->hidden_for + 1 : 0;
+	if (outline->hidden_for > HIDDEN_MOST)
+		outline->hidden = 0.0f;
+	outline->unseen = player ? 0 : outline->unseen + (outline->hidden <= HIDDEN_MUCH);
+	if (player && !outline->alive && outline->since >= WAIT_NEARER)
+		give_back(outline);
+	if (outline->hidden <= HIDDEN_SOME) {
+		if (outline->seen)
+			stand_on_floor(outline);
+		learn_room(outline);
+	}
 	outline->pictures++;
 	return outline->seen;
 }

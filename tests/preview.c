@@ -327,6 +327,10 @@ static void seen(void)
 	shoot("seen-14-side-plank");
 	order("step", "11", 6.0);
 	shoot("seen-15-side-plank-right");
+	order("screen", "kinect", 0.5);
+	film.scene.down = -0.11f;
+	pass(4.0);
+	shoot("seen-16-kinect-looks-up");
 }
 
 int main(int argc, char **argv)

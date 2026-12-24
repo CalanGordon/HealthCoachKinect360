@@ -12,6 +12,14 @@
 #include "figure.h"
 #include "vec.h"
 
+enum { SCENE_BOXES = 4 };
+
+// A piece of furniture from its one corner to the opposite one: metres, x to the player's right, y up from the floor and z
+// away from the sensor.
+typedef struct {
+	Vec low, high;
+} SceneBox;
+
 typedef struct {
 	// The lens: metres above the floor, and radians it looks down.
 	float high, down;
@@ -25,6 +33,15 @@ typedef struct {
 	bool sofa;
 	// The room alone.
 	bool nobody;
+	// What else stands in it; and somebody else, where they are in the room already (scene_place).
+	SceneBox box[SCENE_BOXES];
+	uint32_t boxes;
+	const Skeleton *other;
+	// The player holds something between their hands, as big as a controller; and wears trousers that send nothing back, or
+	// boots.
+	bool holds, dark_legs, dark_shins;
+	// The farthest that the sensor says anything of, metres, if it isn't as far as it can.
+	float reaches;
 	// The sensor's troubles: noise, ragged edges, the shadow beside what stands before something else, places that send
 	// nothing back, hair above all.
 	bool troubles;

@@ -96,6 +96,10 @@ typedef struct {
 	uint32_t counted;
 	float did;
 	float unlike, most_unlike;
+	// For each of the exercise's pictures, how far along they were said to be, in hundredths, and whether one was counted.
+	uint32_t steps;
+	int16_t at[SECONDS_MOST * RATE + 1];
+	bool one[SECONDS_MOST * RATE + 1];
 	// How far off the floor was, metres.
 	float floor;
 	// The processor's time for outline_take and follow_take, and the most that both took for one picture, microseconds.
@@ -256,7 +260,7 @@ static float floor_off(void)
 	const Vec under = to_lens(vec(scene.aside, 0.0f, -scene.away));
 	const float lens = fabsf(outline.high - scene.high);
 	const float feet = fabsf(vec_dot(under, outline.up) + outline.high);
-	return outline.floor && lens < 1.0f && feet < 1.0f ? fmaxf(lens, feet) : 1.0f;
+	return outline.floor == FLOOR_SEEN && lens < 1.0f && feet < 1.0f ? fmaxf(lens, feet) : 1.0f;
 }
 
 // Where a place that the sensor sees is in the picture that is left, pixels.
@@ -465,7 +469,11 @@ static void play(uint32_t number, Film *film)
 
 		film->lost += !found;
 		if (i >= begins) {
-			(void)reps_take(&reps, &follower.body);
+			const bool one = reps_take(&reps, &follower.body, 1.0f / RATE);
+			if (film->steps < sizeof film->one / sizeof film->one[0]) {
+				film->one[film->steps] = one;
+				film->at[film->steps++] = (int16_t)lroundf(fminf(fmaxf(reps.at, -9.0f), 9.0f) * 100.0f);
+			}
 			film->unlike += reps.unlike;
 			film->most_unlike = fmaxf(film->most_unlike, reps.unlike);
 		}
@@ -609,6 +617,19 @@ static void print_joints(void)
 	}
 }
 
+// How far along the player was said to be, a line a second and ten times in it; a star after it says that one was counted.
+static void print_steps(const Film *film)
+{
+	char line[160];
+	for (uint32_t from = 0; from < film->steps; from += RATE) {
+		size_t used = put(line, sizeof line, "  | %2u s", (unsigned)(from / RATE));
+		for (uint32_t i = from; i + 2 < film->steps && i < from + RATE; i += 3)
+			used = put_more(line, sizeof line, used, " %5.2f%s", (double)film->at[i] / 100.0,
+				film->one[i] || film->one[i + 1] || film->one[i + 2] ? "*" : " ");
+		app_log("%s", line);
+	}
+}
+
 // How the repetitions came out. One more or less is how a round ends that the film cuts off.
 static void print_reps(void)
 {
@@ -629,6 +650,8 @@ static void print_reps(void)
 		all++;
 		app_log("%-14s %2u of %4.1f | %.2f %.2f%s", move_key(id), (unsigned)film->counted, (double)film->did, (double)film->unlike,
 			(double)film->most_unlike, good ? "" : "  <- wrong");
+		if (!good)
+			print_steps(film);
 	}
 	char what[120];
 	(void)put(what, sizeof what, "body: the repetitions of %u of %u exercises are counted right", (unsigned)right, (unsigned)all);

@@ -79,8 +79,9 @@ typedef struct {
 	uint32_t out;
 	CameraStream depth;
 	CameraStream colour;
-	// Whether the sensor's own table of distances is in use.
+	// Whether the sensor's own table of distances is in use, and whether the pictures are turned round.
 	bool own_table;
+	bool turned;
 	// The places of the last small picture that say something, and how long it took to make, us.
 	uint32_t said;
 	uint32_t work_us;
@@ -101,8 +102,11 @@ bool camera_ask(CameraAsk what);
 // Whether to begin again by itself after a step that didn't work, or when the pictures end: off at first, so that a
 // request nobody has seen answered yet is made once and no more. How the sensor is may always be asked again.
 void camera_keep(bool on);
-// The same by name, for the live link: camera <step>, camera-ask <question>, camera-keep on or off. False for anything
-// else.
+// Whether the depth pictures come as a looking-glass would show them, and are turned round: nobody has said for certain which
+// way this driver gives them.
+void camera_turn(bool on);
+// The same by name, for the live link: camera <step>, camera-ask <question>, camera-keep on or off, camera-turn on or off.
+// False for anything else.
 bool camera_command(const char *name, const char *value);
 
 void camera_read(CameraState *state);

@@ -38,7 +38,8 @@ typedef struct {
 	uint32_t gap_us, take_us, slowest_us, draw_us;
 	PlayerStand stand;
 	float away, size, off, at, reach;
-	bool found, floor;
+	bool found;
+	FloorKnown floor;
 	uint32_t count;
 	// The lens above the floor, metres, and how far it looks down and leans to its left, degrees, by the floor; and by the
 	// accelerometer.
@@ -203,12 +204,28 @@ static void check_drawn(const Told *now)
 		(unsigned)now->slowest_us, (unsigned)now->draw_us);
 }
 
+static const char *floor_known(FloorKnown floor)
+{
+	return floor == FLOOR_SEEN ? "what is seen of it" : floor == FLOOR_BY_FEET ? "the player's feet"
+		: floor == FLOOR_BY_HEAD ? "the player's head" : "a guess";
+}
+
 // What a picture has changed goes into the log.
 static void tell(const Told *before, const Told *now)
 {
-	if (now->floor && !before->floor)
-		app_log("player: the lens is %.2f m above the floor, looks %.1f degrees down and leans by %.1f; the accelerometer says %.1f down",
-			(double)now->high, (double)now->down, (double)now->lean, (double)now->meter_down);
+	// Should it go to and fro between two ways to know it, a line every two seconds or so is enough.
+	static FloorKnown said;
+	static uint32_t said_at;
+	if (now->pictures == 1) {
+		said = FLOOR_SUPPOSED;
+		said_at = 0;
+	}
+	if (now->floor != said && (said_at == 0 || now->pictures - said_at >= 60)) {
+		app_log("player: the lens is %.2f m above the floor, by %s; it looks %.1f degrees down and leans by %.1f; the accelerometer says "
+			"%.1f down", (double)now->high, floor_known(now->floor), (double)now->down, (double)now->lean, (double)now->meter_down);
+		said = now->floor;
+		said_at = now->pictures;
+	}
 	if (now->stand != before->stand)
 		app_log("player: %s, %.2f m away, joints %s", player_stand_name(now->stand), (double)now->away,
 			now->found ? "found" : "not found");
@@ -362,6 +379,6 @@ size_t player_watch_describe(char *text, size_t bytes)
 		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
 		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), (double)now.away,
 		now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (double)now.at, (double)now.reach,
-		now.floor ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,
+		now.floor == FLOOR_SEEN ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,
 		(double)now.joints_off * 1000.0);
 }

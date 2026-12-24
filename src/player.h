@@ -28,6 +28,8 @@ typedef enum {
 	PLAYER_ASIDE,
 	PLAYER_HEAD_OUT,
 	PLAYER_FEET_OUT,
+	// Beyond its lower edge as the sensor looks up, which no step back puts right.
+	PLAYER_LOOKS_HIGH,
 	PLAYER_WELL,
 	PLAYER_STANDS,
 } PlayerStand;
@@ -81,7 +83,7 @@ void player_set(Player *player, const PlayerTask *task);
 // The next picture (src/depth.h), `passed` seconds after the last one, with the way up in the sensor's own directions as its
 // accelerometer has it.
 void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, float passed, PlayerView *view);
-// The room and the floor are to be learnt again, as something else has changed them than the player.
+// The room and the floor are to be learnt again, as something else has changed them than the player; and who the player is.
 void player_forget_room(Player *player);
 
 const char *player_stand_name(PlayerStand stand);

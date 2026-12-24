@@ -43,6 +43,9 @@ typedef struct {
 	uint32_t fails_every;
 	// No picture ever comes to its end, though the sensor sends.
 	bool silent;
+	// Which eight places of every row of a depth picture say nothing: none, the last, as in a sensor's own, or the first, as in
+	// one turned round.
+	enum { DRIVER_NO_EDGE, DRIVER_LAST_EDGE, DRIVER_FIRST_EDGE } edge;
 	bool one_number;
 	uint32_t first_number;
 	bool empty_table;

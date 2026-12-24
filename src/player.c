@@ -19,10 +19,13 @@ static const float NEAR_MOST = 1.6f;
 static const float FAR_LEAST = 3.9f;
 // How far the way up may turn before the sensor has been moved: 2 degrees.
 static const float MOVED = 0.035f;
+// A sensor that looks up by more than this sees little of the floor: 2 degrees.
+static const float HIGH_MOST = 0.035f;
 
 const char *player_stand_name(PlayerStand stand)
 {
-	static const char *const names[PLAYER_STANDS] = { "nobody", "near", "far", "aside", "head-out", "feet-out", "well" };
+	static const char *const names[PLAYER_STANDS] = { "nobody", "near", "far", "aside", "head-out", "feet-out", "looks-high",
+		"well" };
 	return stand < PLAYER_STANDS ? names[stand] : "none";
 }
 
@@ -55,7 +58,7 @@ void player_set(Player *player, const PlayerTask *task)
 
 void player_forget_room(Player *player)
 {
-	outline_forget_room(&player->outline);
+	outline_start(&player->outline);
 	player->learnt_up = player->up;
 }
 
@@ -70,8 +73,10 @@ static void watch_sensor(Player *player, Vec up)
 	}
 	// Somebody who lands beside the sensor shakes it for a moment only.
 	player->up = vec_unit(vec_mix(player->up, up, 0.10f), up);
-	if (vec_length(vec_sub(player->up, player->learnt_up)) > MOVED && vec_length(vec_sub(player->up, up)) < MOVED / 4.0f)
-		player_forget_room(player);
+	if (vec_length(vec_sub(player->up, player->learnt_up)) > MOVED && vec_length(vec_sub(player->up, up)) < MOVED / 4.0f) {
+		outline_forget_room(&player->outline);
+		player->learnt_up = player->up;
+	}
 }
 
 static PlayerStand look_where(const Outline *outline, const Follower *follower)
@@ -100,7 +105,7 @@ static PlayerStand look_where(const Outline *outline, const Follower *follower)
 	if (head_out)
 		return PLAYER_HEAD_OUT;
 	if (feet_out)
-		return PLAYER_FEET_OUT;
+		return outline->up.z > HIGH_MOST ? PLAYER_LOOKS_HIGH : PLAYER_FEET_OUT;
 	return away > FAR_LEAST ? PLAYER_FAR : PLAYER_WELL;
 }
 
@@ -116,10 +121,12 @@ static void settle_stand(Player *player)
 void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, float passed, PlayerView *view)
 {
 	watch_sensor(player, up);
+	OutlineLimb limbs[OUTLINE_LIMBS];
+	outline_expect(&player->outline, limbs, follow_limbs(&player->follower, limbs));
 	(void)outline_take(&player->outline, mm, player->up);
-	const bool found = follow_take(&player->follower, &player->outline, player->tries, player->try_count, passed);
-	if (found && player->task.counting)
-		(void)reps_take(&player->reps, &player->follower.body);
+	(void)follow_take(&player->follower, &player->outline, player->tries, player->try_count, passed);
+	if (player->task.counting)
+		(void)reps_take(&player->reps, &player->follower.body, passed);
 	mirror_make(&player->maker, &player->outline, &view->mirror);
 	settle_stand(player);
 	player->number++;

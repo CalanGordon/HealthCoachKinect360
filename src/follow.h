@@ -85,6 +85,11 @@ typedef struct {
 	float held[JOINTS];
 	uint32_t pictures;
 	uint32_t lost;
+	// For how many pictures this player's size has been read off while they stood upright.
+	uint32_t sized;
+	// Where their ankles were last, or must have been if they can't be seen, and which way the feet point.
+	Vec foot[2];
+	Vec ahead;
 	// The poses the coach shows, the one of them that the player's is like, if any, and how far aside a shin may stand.
 	Posture shown[SHOWN_MAX];
 	uint32_t shown_count;
@@ -108,6 +113,8 @@ void follow_start(Follower *follower);
 bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed);
 // Whether a place of the player's in that picture belongs to their head or trunk, and not to an arm or a leg.
 bool follow_is_trunk(const Follower *follower, uint32_t place);
+// Where the player's limbs were in that picture; how many, or 0 of somebody who isn't found or whom the figure fits badly.
+uint32_t follow_limbs(const Follower *follower, OutlineLimb limbs[OUTLINE_LIMBS]);
 // The body as src/figure.h's skeleton, where it stands in the room.
 void follow_skeleton(const Body *body, Skeleton *skeleton);
 // The joints of a skeleton, in the order above.

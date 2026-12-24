@@ -340,6 +340,8 @@ static const char *stand_hint(PlayerStand stand)
 	case PLAYER_HEAD_OUT:
 	case PLAYER_FEET_OUT:
 		return "Step back a little";
+	case PLAYER_LOOKS_HIGH:
+		return "Tilt the Kinect down";
 	case PLAYER_FAR:
 		return "Come a little closer";
 	case PLAYER_ASIDE:
@@ -776,6 +778,7 @@ static void draw_seen(const Coach *coach, DrawList *list)
 		[PLAYER_ASIDE] = "You're half out of its sight. Come to the middle.",
 		[PLAYER_HEAD_OUT] = "It can't see your head. Take a step back.",
 		[PLAYER_FEET_OUT] = "It can't see your feet. Take a step back.",
+		[PLAYER_LOOKS_HIGH] = "It looks up, over your feet. Tilt the Kinect down a little.",
 		[PLAYER_WELL] = "It sees all of you. Do a few squats: it counts them.",
 	};
 	enum { TRIANGLES_MOST = 9000 };

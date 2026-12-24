@@ -401,6 +401,8 @@ static void fill_depth(uint8_t *room, uint32_t raw)
 	}
 	for (uint32_t i = 0; i < ROW_BYTES; i += 11)
 		memcpy(room + i, eight, 11);
+	if (habits.edge != DRIVER_NO_EDGE)
+		memset(room + (habits.edge == DRIVER_LAST_EDGE ? ROW_BYTES - 11 : 0), 0xFF, 11);
 	for (uint32_t i = ROW_BYTES; i < PSCAM_DEPTH_PACKED_BYTES; i += ROW_BYTES)
 		memcpy(room + i, room, ROW_BYTES);
 }

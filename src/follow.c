@@ -19,6 +19,10 @@ enum {
 	// The least of a player that is worth looking at, and for how many pictures one that is gone is waited for.
 	COUNT_LEAST = 40,
 	LOST_MOST = 15,
+	// Gone for more than so many, and where their limbs are isn't known any more.
+	LOST_SOME = 3,
+	// A size read off in so many pictures is known.
+	SIZED_LEAST = 15,
 	REST_LEAST = 8,
 	REST_MAX = 96,
 	NOWHERE = UINT16_MAX,
@@ -36,6 +40,22 @@ static const float RELAX = 0.10f;
 static const float HIPS_RELAX = 0.05f;
 // How far the joints that are seen may be from a pose of the coach's, as a rule, for the player to be doing the same.
 static const float LIKE_MOST = 0.20f;
+// In a posture a way of 1 counts as so many metres, about as far as it moves what is at its end.
+static const float LEAN = 0.25f;
+// A figure that fits as badly as this isn't where the player is; and for so long, it is lost.
+static const float NOWHERE_FROM = 0.5f;
+static const float LOST_FROM = 0.6f;
+// And as badly as this it doesn't say where the player's limbs are.
+static const float FITS_MOST = 0.35f;
+// Whoever is seen no lower than this, metres, above a floor that is known, stands on legs that the sensor can't see. Their
+// feet stay where they were until the hips are so far from there, metres on a person of 1.75 m: less where they stand
+// upright, with their hips at least so high.
+static const float LEGS_UNSEEN = 0.30f;
+static const float FEET_STAY = 0.35f;
+static const float FEET_STAY_UPRIGHT = 0.12f;
+static const float HIPS_UPRIGHT = 0.88f;
+// So much of the player hidden, and the picture is no good look at them.
+static const float HIDDEN_MUCH = 0.35f;
 
 // A part of the figure: from `a`, or a share of the way from it to `a_to`, to `b`, likewise, and how thick at each end. The
 // feet begin behind the ankle, at the heel.
@@ -335,21 +355,22 @@ uint32_t posture_joint(uint32_t part)
 
 void posture_of(const Vec joint[JOINTS], float size, Posture *posture)
 {
-	// A way of 1 counts as so many metres, about as far as it moves what is at its end.
-	const float lean = 0.25f;
 	const float per = 1.0f / size;
 	const Basis chest = chest_of(joint);
 	const Basis hips = hips_of(joint);
+	// Which way is up for the hips is told by the whole trunk here: the waist is so near them that a centimetre there would
+	// move the feet by six.
+	const Basis trunk = basis_of(joint[JOINT_HIP], joint[JOINT_HIP + 1], joint[JOINT_HIPS], joint[JOINT_CHEST]);
 	Vec *const part = posture->part;
 	part[POSTURE_HIGH] = vec_scale(vec(joint[JOINT_HIPS].y, joint[JOINT_CHEST].y, joint[JOINT_HEAD].y), per);
-	part[POSTURE_CHEST] = vec_scale(vec(chest.right.y, chest.up.y, chest.forward.y), lean);
-	part[POSTURE_HIPS] = vec_scale(vec(hips.right.y, hips.up.y, hips.forward.y), lean);
+	part[POSTURE_CHEST] = vec_scale(vec(chest.right.y, chest.up.y, chest.forward.y), LEAN);
+	part[POSTURE_HIPS] = vec_scale(vec(trunk.right.y, trunk.up.y, trunk.forward.y), LEAN);
 	part[POSTURE_TWIST] = vec_scale(as_seen_by(&chest, vec_sub(joint[JOINT_HIP + 1], joint[JOINT_HIP])), per);
 	part[POSTURE_HEAD] = vec_scale(as_seen_by(&chest, vec_sub(joint[JOINT_HEAD], joint[JOINT_CHEST])), per);
 	for (uint32_t i = POSTURE_ARMS; i < POSTURE_PARTS; i++) {
 		const bool arm = i < POSTURE_LEGS;
 		const Vec way = vec_sub(joint[posture_joint(i)], joint[arm ? JOINT_CHEST : JOINT_HIPS]);
-		part[i] = vec_scale(as_seen_by(arm ? &chest : &hips, way), per);
+		part[i] = vec_scale(as_seen_by(arm ? &chest : &trunk, way), per);
 	}
 	for (uint32_t i = JOINT_ELBOW; i < JOINTS; i++) {
 		if (hangs(i))
@@ -599,11 +620,53 @@ static float lies_in_other(const Laid laid[CONES], uint32_t first, uint32_t cone
 	return fminf(most, 1.0f);
 }
 
+static bool legs_unseen(const Outline *outline)
+{
+	return outline->low > LEGS_UNSEEN && !outline->low_cut && outline->floor != FLOOR_SUPPOSED;
+}
+
+// Puts the feet of somebody whose legs can't be seen under their hips, unless they were near enough already.
+static void place_feet(Follower *follower, const Vec joint[JOINTS])
+{
+	const float size = follower->body.size;
+	const Vec line = vec_sub(joint[JOINT_SHOULDER + RIGHT], joint[JOINT_SHOULDER + LEFT]);
+	const Vec right = vec_unit(vec(line.x, 0.0f, line.z), vec(1.0f, 0.0f, 0.0f));
+	const Vec hips = joint[JOINT_HIPS];
+	const Vec between = vec_mix(follower->foot[LEFT], follower->foot[RIGHT], 0.5f);
+	const float apart = hypotf(follower->foot[RIGHT].x - follower->foot[LEFT].x, follower->foot[RIGHT].z - follower->foot[LEFT].z);
+	const float stay = (hips.y > HIPS_UPRIGHT * size ? FEET_STAY_UPRIGHT : FEET_STAY) * size;
+	const bool there = hypotf(between.x - hips.x, between.z - hips.z) < stay && apart > 0.10f * size && apart < 0.9f * size;
+	if (there)
+		return;
+	for (int side = LEFT; side <= RIGHT; side++) {
+		follower->foot[side] = vec_along(hips, right, (side == LEFT ? -0.11f : 0.11f) * size);
+		follower->foot[side].y = 0.085f * size;
+	}
+	follower->ahead = vec(-right.z, 0.0f, right.x);
+}
+
+// Draws ankles and toes that nothing is seen of to where the player's feet must be.
+static void stand_on_feet(const Follower *follower, const Vec joint[JOINTS], Pull pulls[JOINTS])
+{
+	const float size = follower->body.size;
+	for (uint32_t side = LEFT; side <= RIGHT; side++) {
+		if (pulls[JOINT_ANKLE + side].weight + pulls[JOINT_TOE + side].weight > 2.0f)
+			continue;
+		Vec toe = vec_along(follower->foot[side], follower->ahead, 0.14f * size);
+		toe.y = 0.04f * size;
+		pulls[JOINT_ANKLE + side] = (Pull){ vec_scale(vec_sub(follower->foot[side], joint[JOINT_ANKLE + side]), 4.0f), 4.0f };
+		pulls[JOINT_TOE + side] = (Pull){ vec_scale(vec_sub(toe, joint[JOINT_TOE + side]), 4.0f), 4.0f };
+	}
+}
+
 // Pulls the figure onto the points.
 static void fit(Follower *follower, const Outline *outline, Vec joint[JOINTS], uint32_t rounds, float loose)
 {
 	const float size = follower->body.size;
 	Points *const points = &follower->points;
+	const bool unseen = legs_unseen(outline);
+	if (unseen)
+		place_feet(follower, joint);
 	Vec last[JOINTS];
 	memset(last, 0, sizeof last);
 	for (uint32_t round = 0; round < rounds; round++) {
@@ -612,10 +675,13 @@ static void fit(Follower *follower, const Outline *outline, Vec joint[JOINTS], u
 		lay(joint, size, laid);
 		Pull pulls[JOINTS] = { { .weight = 0.0f } };
 		gather(points, laid, round % SEARCH_EVERY == 0, 0.030f + loose * left, 0.09f + 3.0f * loose * left, pulls);
+		for (uint32_t i = 0; i < JOINTS; i++)
+			follower->held[i] = pulls[i].weight;
+		if (unseen)
+			stand_on_feet(follower, joint, pulls);
 		for (uint32_t i = 0; i < JOINTS; i++) {
 			last[i] = vec_along(vec_scale(pulls[i].sum, 1.0f / (pulls[i].weight + 0.7f)), last[i], 0.5f);
 			joint[i] = vec_add(joint[i], last[i]);
-			follower->held[i] = pulls[i].weight;
 		}
 		relax(follower, pulls, joint);
 		if (round % 2 == 0) {
@@ -660,13 +726,35 @@ static float judge(const Follower *follower, const Outline *outline, const Vec j
 		0.8f * keep_out(follower, outline, laid, 0, CONES - 1, NULL);
 }
 
-// For each place of the picture the nearest of the player's, by handing it on from neighbour to neighbour.
+// Whether the sensor says nothing of a place where it has seen the room before; or, of somebody who would hang in the air
+// otherwise, of one where it is only not known to be silent.
+static bool silent(const Outline *outline, uint32_t place)
+{
+	return !outline->mm[place] && outline->room[place] != OUTLINE_SILENT && (outline->room[place] || legs_unseen(outline));
+}
+
+// Whether something may stand there that swallows the sensor's light, black trousers say: nothing is said of it, nor of what is
+// around it.
+static bool may_be_dark(const Outline *outline, uint32_t place)
+{
+	const uint32_t column = place % DEPTH_COLUMNS;
+	const uint32_t row = place / DEPTH_COLUMNS;
+	if (!silent(outline, place) || column == 0 || column == DEPTH_COLUMNS - 1 || row == 0 || row == DEPTH_ROWS - 1)
+		return false;
+	const uint32_t beside[4] = { place - 1, place + 1, place - DEPTH_COLUMNS, place + DEPTH_COLUMNS };
+	uint32_t dark = 0;
+	for (uint32_t i = 0; i < 4; i++)
+		dark += outline->player[beside[i]] || silent(outline, beside[i]);
+	return dark >= 3;
+}
+
+// For each place of the picture the nearest that is the player's, or may be, by handing it on from neighbour to neighbour.
 static void find_nearest(Follower *follower, const Outline *outline)
 {
 	static const int32_t before[4][2] = { { -1, 0 }, { 0, -1 }, { -1, -1 }, { 1, -1 } };
 	uint16_t *const nearest = follower->nearest;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)
-		nearest[place] = outline->player[place] ? (uint16_t)place : NOWHERE;
+		nearest[place] = outline->player[place] || may_be_dark(outline, place) ? (uint16_t)place : NOWHERE;
 	for (int32_t pass = 1; pass >= -1; pass -= 2) {
 		for (int32_t i = 0; i < OUTLINE_PLACES; i++) {
 			const int32_t place = pass > 0 ? i : OUTLINE_PLACES - 1 - i;
@@ -744,12 +832,16 @@ static void choose_points(Follower *follower, const Outline *outline, const Vec 
 	}
 }
 
-// The person of a height who stands upright where the player is.
-static void stand(const Follower *follower, const Outline *outline, Vec joint[JOINTS])
+// The person of a height who stands upright where the player is, their arms hanging or a controller held before them.
+static void stand(const Follower *follower, const Outline *outline, bool holds, Vec joint[JOINTS])
 {
 	Pose pose;
 	Skeleton skeleton;
 	pose_stand(&pose);
+	for (int side = LEFT; holds && side <= RIGHT; side++) {
+		const float out = side == LEFT ? -1.0f : 1.0f;
+		pose.arm[side] = (Limb){ .planted = true, .a = vec(0.08f * out, 1.0f, 0.30f), .b = vec(1.0f * out, -0.5f, -0.5f) };
+	}
 	figure_solve(&pose, &skeleton);
 	follow_joints(&skeleton, joint);
 	for (uint32_t i = 0; i < JOINTS; i++) {
@@ -791,8 +883,14 @@ static float spread_way(const Spread *spread, float *longer)
 	return 0.5f * atan2f(2.0f * xz, xx - zz);
 }
 
+// Whether a pose is one on the feet, or sitting up.
+static bool is_upright(const Vec joint[JOINTS])
+{
+	return chest_of(joint).up.y > 0.5f;
+}
+
 // A pose of the coach's figure, as big as the player and where they are; a lying one along the player's own length,
-// or, `about`, the other way round.
+// or, `about`, the other way round. On their feet everybody looks at the coach, and from behind they would look much the same.
 static void put_try(const Follower *follower, const Outline *outline, const Skeleton *pose, bool about, Vec joint[JOINTS])
 {
 	follow_joints(pose, joint);
@@ -806,20 +904,26 @@ static void put_try(const Follower *follower, const Outline *outline, const Skel
 	float our_length;
 	const float their_way = spread_way(&theirs, &their_length);
 	const float our_way = spread_way(&ours, &our_length);
+	const bool upright = is_upright(joint);
 	float turn = 0.0f;
-	if (their_length > 2.0f && our_length > 2.0f)
+	if (!upright && their_length > 2.0f && our_length > 2.0f)
 		turn = our_way - their_way;
-	if (about)
+	if (!upright && about)
 		turn += 3.14159265f;
 	const float x = theirs.x / theirs.n;
 	const float z = theirs.z / theirs.n;
+	float nearest = -1e9f;
 	for (uint32_t i = 0; i < JOINTS; i++) {
 		const float across = (joint[i].x - x) * follower->body.size;
 		const float along = (joint[i].z - z) * follower->body.size;
 		joint[i].x = outline->middle.x + across * cosf(turn) - along * sinf(turn);
 		joint[i].y *= follower->body.size;
 		joint[i].z = outline->middle.z - 0.05f + across * sinf(turn) + along * cosf(turn);
+		nearest = fmaxf(nearest, joint[i].z);
 	}
+	// Of somebody who lies head first towards the sensor it sees the one end only, and that is the nearer one.
+	for (uint32_t i = 0; !upright && i < JOINTS; i++)
+		joint[i].z += outline->most.z - 0.04f - nearest;
 }
 
 // Ways to hold an arm or a leg, as the chest or the hips have them: outward, up and forward, for the upper half and the
@@ -1023,21 +1127,63 @@ static void take_if_better(Follower *follower, const Outline *outline, Vec start
 	}
 }
 
+// The size of somebody upright, by the top of their head; false where the picture ends below it, or the floor is a guess.
+static bool measure(const Outline *outline, float *size)
+{
+	if (outline->top_cut || outline->floor < FLOOR_BY_FEET)
+		return false;
+	*size = within((outline->top + 0.01f) / 1.757f, 0.70f, 1.20f);
+	return true;
+}
+
+// Whether somebody has their back to the sensor who isn't lying down.
+static bool turned_away(const Vec joint[JOINTS])
+{
+	return is_upright(joint) && chest_of(joint).forward.z < -0.3f;
+}
+
+// Which of the other ways to begin comes next, of `all`. Only whoever lies may do so one way round or the other.
+static uint32_t next_turn(Follower *follower, uint32_t count, uint32_t all)
+{
+	const uint32_t turn = follower->turn++ % all;
+	const bool upright = turn / 2 < count && turn / 2 < follower->shown_count &&
+		follower->shown[turn / 2].part[POSTURE_CHEST].y > 0.5f * LEAN;
+	return turn % 2 && upright ? follower->turn++ % all : turn;
+}
+
+// One of the other ways to begin: a pose of the coach's, one way round or the other, or, last of all, upright. What isn't seen
+// of it is where that pose has it.
+static void begin(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, uint32_t turn,
+	Vec start[JOINTS])
+{
+	const uint32_t which = turn / 2;
+	if (which < count)
+		put_try(follower, outline, &tries[which], turn % 2, start);
+	else
+		stand(follower, outline, turn % 2, start);
+	follower->like = which < follower->shown_count ? &follower->shown[which] : NULL;
+}
+
 // A player who hasn't been followed so far: upright, or in one of the poses given.
 static void find(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count)
 {
+	enum { EACH = 2 };
 	Vec best[JOINTS];
 	Vec start[JOINTS];
 	float off = 10.0f;
-	if (outline->top > 1.1f)
-		follower->body.size = fminf(fmaxf((outline->top + 0.01f) / 1.757f, 0.70f), 1.20f);
-	stand(follower, outline, start);
+	float size;
+	// Whoever is only lost for a moment may be sitting or bending down in this picture.
+	if (follower->sized < SIZED_LEAST && outline->top > 1.1f && measure(outline, &size))
+		follower->body.size = size;
+	begin(follower, outline, tries, count, count * 2, start);
 	choose_points(follower, outline, start);
 	take_if_better(follower, outline, start, ROUNDS_FIRST, 0.06f, 0.0f, best, &off);
-	for (uint32_t i = 0; i < count * 2 && off > 0.25f; i++) {
-		put_try(follower, outline, &tries[i / 2], i % 2, start);
+	// Each takes as long as a whole picture does as a rule, so the others have their turn in the next ones.
+	for (uint32_t i = 0; i < EACH && count > 0 && off > 0.25f; i++) {
+		begin(follower, outline, tries, count, next_turn(follower, count, count * 2), start);
 		take_if_better(follower, outline, start, ROUNDS_FIRST, 0.06f, 0.0f, best, &off);
 	}
+	follower->like = NULL;
 	if (better_limbs(follower, outline, best)) {
 		memcpy(start, best, sizeof start);
 		off = 10.0f;
@@ -1048,8 +1194,8 @@ static void find(Follower *follower, const Outline *outline, const Skeleton *tri
 	memset(follower->smooth_speed, 0, sizeof follower->smooth_speed);
 	memcpy(follower->body.joint, best, sizeof best);
 	follower->body.off = off;
-	follower->body.found = off < 0.6f;
-	follower->pictures = 1;
+	follower->body.found = off < LOST_FROM;
+	follower->pictures++;
 }
 
 // Standing upright with the hands down, a player's height can be read off.
@@ -1057,15 +1203,22 @@ static void learn_size(Follower *follower, const Outline *outline)
 {
 	const Vec *const joint = follower->joint;
 	const float size = follower->body.size;
+	float measured;
+	if (!measure(outline, &measured))
+		return;
+	// Feet flat on the floor; but a figure that is too short hangs from the head and doesn't reach it.
+	const float toes = 0.08f + fmaxf(measured - size, 0.0f);
 	const bool upright = joint[JOINT_HEAD].y - joint[JOINT_HIPS].y > 0.62f * size &&
 		joint[JOINT_HIP].y - joint[JOINT_ANKLE].y > 0.79f * size &&
 		joint[JOINT_HIP + 1].y - joint[JOINT_ANKLE + 1].y > 0.79f * size &&
-		fminf(joint[JOINT_TOE].y, joint[JOINT_TOE + 1].y) < 0.08f;
+		fminf(joint[JOINT_TOE].y, joint[JOINT_TOE + 1].y) < toes;
 	const bool hands_down = joint[JOINT_HAND].y < joint[JOINT_CHEST].y && joint[JOINT_HAND + 1].y < joint[JOINT_CHEST].y;
-	if (!upright || !hands_down || !outline->floor)
+	const bool on_toes = fminf(joint[JOINT_ANKLE].y - joint[JOINT_TOE].y, joint[JOINT_ANKLE + 1].y - joint[JOINT_TOE + 1].y) >
+		0.09f * size;
+	if (!upright || !hands_down || on_toes)
 		return;
-	const float measured = fminf(fmaxf((outline->top + 0.01f) / 1.757f, 0.70f), 1.20f);
 	follower->body.size += 0.04f * (measured - size);
+	follower->sized++;
 }
 
 // The One Euro filter of Casiez, Roussel and Vogel, CHI 2012: what moves slowly is smoothed much, what moves fast
@@ -1092,6 +1245,36 @@ static bool other_way_up(const Vec one[JOINTS], const Vec other[JOINTS])
 	return mine.forward.y * theirs.forward.y < -0.1f;
 }
 
+// Whether one lies with the head where the other has the feet, more or less.
+static bool other_way_round(const Vec one[JOINTS], const Vec other[JOINTS])
+{
+	const Vec mine = vec_sub(one[JOINT_CHEST], one[JOINT_HIPS]);
+	const Vec theirs = vec_sub(other[JOINT_CHEST], other[JOINT_HIPS]);
+	return !is_upright(one) && !is_upright(other) && mine.x * theirs.x + mine.z * theirs.z < 0.0f;
+}
+
+// Holds one of the other ways to begin against the figure that was followed, and takes it if it is better. Returns whether it
+// was. What isn't seen of it is drawn to the coach's pose that the figure was like, not to its own: that speaks against a start
+// that has left and right the wrong way round.
+static bool try_other(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, uint32_t turn,
+	Vec best[JOINTS], float *off)
+{
+	Vec start[JOINTS];
+	float held[JOINTS];
+	memcpy(held, follower->held, sizeof held);
+	const Posture *const like = follower->like;
+	begin(follower, outline, tries, count, turn, start);
+	follower->like = like;
+	const float before = *off;
+	const bool wrong = other_way_up(best, start) || (turned_away(best) && !turned_away(start));
+	// Nobody turns round on the mat from one picture to the next.
+	const float margin = wrong ? -0.02f : 0.02f + 0.2f * before + (other_way_round(best, start) ? 0.06f : 0.0f);
+	take_if_better(follower, outline, start, ROUNDS, 0.05f, margin, best, off);
+	if (*off == before)
+		memcpy(follower->held, held, sizeof held);
+	return *off != before;
+}
+
 static void go_on(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed)
 {
 	Vec best[JOINTS];
@@ -1106,36 +1289,35 @@ static void go_on(Follower *follower, const Outline *outline, const Skeleton *tr
 	if (better_limbs(follower, outline, best))
 		fit(follower, outline, best, ROUNDS_AGAIN, 0.03f);
 	float off = judge(follower, outline, best);
-	// Another start a picture while it fits worse than this player's does as a rule, and now and then anyway.
+	// Another start a picture while it fits worse than this player's does as a rule, and now and then anyway; and whoever isn't
+	// where they were at all most likely stands elsewhere.
 	const bool badly = off > 1.5f * follower->usual + 0.03f;
+	const bool nowhere = off > NOWHERE_FROM;
 	follower->usual += (off < follower->usual ? 0.20f : 0.01f) * (off - follower->usual);
-	if (count > 0 && (badly || follower->pictures % 4 == 0)) {
-		Vec start[JOINTS];
-		const uint32_t turn = follower->turn++ % (count * 2);
-		put_try(follower, outline, &tries[turn / 2], turn % 2, start);
-		float held[JOINTS];
-		memcpy(held, follower->held, sizeof held);
-		const float before = off;
-		const float margin = other_way_up(best, start) ? -0.02f : 0.02f + 0.2f * off;
-		take_if_better(follower, outline, start, ROUNDS, 0.05f, margin, best, &off);
-		if (off == before)
-			memcpy(follower->held, held, sizeof held);
-	}
+	const bool jumped = nowhere && try_other(follower, outline, tries, count, count * 2, best, &off);
+	if (badly || follower->pictures % 4 == 0)
+		(void)try_other(follower, outline, tries, count, next_turn(follower, count, count > 0 ? count * 2 + 1 : 2), best, &off);
 	for (uint32_t i = 0; i < JOINTS; i++) {
-		const Vec speed = vec_scale(vec_sub(best[i], follower->joint[i]), 1.0f / passed);
+		const Vec speed = vec_scale(vec_sub(best[i], follower->joint[i]), jumped ? 0.0f : 1.0f / passed);
 		follower->speed[i] = vec_mix(follower->speed[i], speed, 0.6f);
 	}
 	memcpy(follower->joint, best, sizeof best);
 	follower->body.off += 0.3f * (off - follower->body.off);
+	follower->body.found = follower->body.off < LOST_FROM;
 	follower->pictures++;
 }
 
 bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed)
 {
 	passed = fminf(fmaxf(passed, 0.010f), 0.200f);
+	// Whoever somebody walks past is still there, and does what can't be told.
+	if (outline->hidden > HIDDEN_MUCH)
+		return follower->body.found;
 	if (!outline->seen || outline->count < COUNT_LEAST) {
-		if (++follower->lost > LOST_MOST)
+		if (++follower->lost > LOST_MOST) {
 			follower->body.found = false;
+			follower->sized = 0;
+		}
 		return follower->body.found;
 	}
 	follower->lost = 0;
@@ -1146,12 +1328,31 @@ bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tri
 		return follower->body.found;
 	}
 	go_on(follower, outline, tries, count, passed);
-	learn_size(follower, outline);
+	if (outline->hidden <= 0.0f)
+		learn_size(follower, outline);
 	smooth(follower, passed);
-	return true;
+	if (!legs_unseen(outline)) {
+		follower->foot[LEFT] = follower->joint[JOINT_ANKLE + LEFT];
+		follower->foot[RIGHT] = follower->joint[JOINT_ANKLE + RIGHT];
+		const Vec line = vec_sub(follower->joint[JOINT_SHOULDER + RIGHT], follower->joint[JOINT_SHOULDER + LEFT]);
+		follower->ahead = vec_unit(vec(-line.z, 0.0f, line.x), vec(0.0f, 0.0f, 1.0f));
+	}
+	return follower->body.found;
 }
 
 bool follow_is_trunk(const Follower *follower, uint32_t place)
 {
 	return follower->label[place] < ARM_CONES;
+}
+
+uint32_t follow_limbs(const Follower *follower, OutlineLimb limbs[OUTLINE_LIMBS])
+{
+	_Static_assert((int)CONES == (int)OUTLINE_LIMBS, "a limb for each cone");
+	if (!follower->body.found || follower->lost > LOST_SOME || follower->body.off > FITS_MOST)
+		return 0;
+	Laid laid[CONES];
+	lay(follower->joint, follower->body.size, laid);
+	for (uint32_t i = 0; i < CONES; i++)
+		limbs[i] = (OutlineLimb){ laid[i].from, vec_add(laid[i].from, laid[i].along), fmaxf(laid[i].r, laid[i].r + laid[i].more) };
+	return CONES;
 }

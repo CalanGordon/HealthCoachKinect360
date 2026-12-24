@@ -323,6 +323,44 @@ static void table_refused(void)
 	EXPECT(small_is(usual.mm[seen.last_raw]) && usual.mm[seen.last_raw] != driver_mm(seen.last_raw));
 }
 
+// The driver's own says nothing beyond 4 m, where many a room's wall is.
+static void table_goes_on(void)
+{
+	camera_open();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	const uint8_t *picture;
+	uint32_t bytes;
+	static DepthTable table;
+	const bool looked = camera_look(CAMERA_LOOK_DEPTH, 1500, &picture, &bytes, &table);
+	EXPECT(looked && look().own_table && driver_mm(1003) > 3900 && driver_mm(1020) == 0);
+	EXPECT(table.mm[1003] == driver_mm(1003) && abs((int)table.mm[1020] - 5051) < 20 && table.mm[1045] == 0 && table.mm[2047] == 0);
+	camera_look_done();
+}
+
+static bool ends_are(bool first, bool last)
+{
+	static uint16_t small[SMALL];
+	return camera_depth(small, 0) && (small[0] != 0) == first && (small[1] != 0) == first && small[2] && small[DEPTH_COLUMNS - 3] &&
+		(small[DEPTH_COLUMNS - 2] != 0) == last && (small[DEPTH_COLUMNS - 1] != 0) == last;
+}
+
+static void turned_round(void)
+{
+	habits.edge = DRIVER_FIRST_EDGE;
+	camera_open();
+	EXPECT(!camera_command("camera-turn", "") && !camera_command("camera-turn", "1"));
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(!look().turned && ends_are(false, true));
+	EXPECT(camera_command("camera-turn", "on"));
+	driver_wait(200);
+	EXPECT(look().turned && ends_are(true, false));
+	EXPECT(camera_command("camera-turn", "off"));
+	driver_wait(200);
+	EXPECT(!look().turned && ends_are(false, true));
+}
+
 static void table_empty(void)
 {
 	habits.empty_table = true;
@@ -1107,6 +1145,8 @@ static Story stories[] = {
 	{ .name = "a question beside the way is put off", .run = question_put_off },
 	{ .name = "the table is refused", .run = table_refused },
 	{ .name = "the table is empty", .run = table_empty },
+	{ .name = "distances beyond the table's", .run = table_goes_on },
+	{ .name = "a picture as in a looking-glass", .run = turned_round },
 	{ .name = "packed pictures are refused", .run = packed_refused },
 	{ .name = "xam refuses", .run = xam_refuses },
 	{ .name = "the start is refused", .run = start_refused },

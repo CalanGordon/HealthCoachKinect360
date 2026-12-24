@@ -63,6 +63,12 @@ player_test() {
 	cc $flags -o "$work/player_test" tests/player_test.c tests/picture.c $coach $eyes $drawn $font -lm &&
 		"$work/player_test"
 }
+room_test() {
+	cc $flags -o "$work/room_test" tests/room_test.c src/scene.c $coach $eyes $font -lm && "$work/room_test"
+}
+reps_test() {
+	cc $flags -o "$work/reps_test" tests/reps_test.c $coach $eyes $font -lm && "$work/reps_test"
+}
 watch_test() {
 	# In real time and with real threads, whose dealings with each other the thread sanitizer watches. It can't have the
 	# machine lay out its memory at random.
@@ -93,7 +99,7 @@ preview() {
 		"$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test ears_test coach_test play_test player_test watch_test body_test body_check synth_test preview"
+jobs="host_test link_test depth_test camera_test ears_test coach_test play_test reps_test room_test player_test watch_test body_test body_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

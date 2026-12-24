@@ -55,6 +55,25 @@ static void test_table(void)
 	// Tables of others' measurements: raw 700 is a little under 90 cm, 800 about 1.2 m, 1000 about 3.7 m.
 	app_check("depth: it says what is known of the sensor", abs(table.mm[700] - 890) < 40 && abs(table.mm[800] - 1195) < 40 &&
 		table.mm[1000] > 3000 && table.mm[1000] < 4300);
+	// The driver's has only the distances between 0.8 and 4 m.
+	DepthTable own = table;
+	for (uint32_t i = 0; i < DEPTH_RAWS; i++)
+		own.mm[i] = own.mm[i] > 800 && own.mm[i] < 4000 ? own.mm[i] : 0;
+	DepthTable longer = own;
+	depth_table_lengthen(&longer);
+	bool goes_on = depth_table_sound(&longer);
+	bool keeps = true;
+	uint32_t more = 0;
+	for (uint32_t i = 0; i < DEPTH_RAWS; i++) {
+		keeps = keeps && (!own.mm[i] || longer.mm[i] == own.mm[i]);
+		goes_on = goes_on && (!table.mm[i] || !longer.mm[i] || abs(longer.mm[i] - table.mm[i]) * 60 < table.mm[i]);
+		more += longer.mm[i] && !own.mm[i];
+	}
+	app_check("depth: a table goes on beyond its ends", goes_on && keeps && more > 150 && longer.mm[1025] > 5000 && longer.mm[450] > 500 &&
+		longer.mm[450] < 560 && longer.mm[DEPTH_RAW_NONE] == 0);
+	memset(&own, 0, sizeof own);
+	depth_table_lengthen(&own);
+	app_check("depth: an empty one stays empty", memcmp(&own, &(DepthTable){ .mm = { 0 } }, sizeof own) == 0);
 	DepthTable wrong = table;
 	wrong.mm[750] = 5000;
 	app_check("depth: one that goes back and forth isn't", !depth_table_sound(&wrong));

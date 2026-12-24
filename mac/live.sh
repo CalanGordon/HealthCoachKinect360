@@ -22,6 +22,8 @@
 #                                       asks it one thing beside that; the log has the answer
 #                         camera-keep on|off
 #                                       whether it begins again by itself when the pictures end
+#                         camera-turn on|off
+#                                       turns the depth picture round, should it come as in a looking-glass
 #                         drawn on|off  somebody drawn does the exercises before the coach, as the Kinect would
 #                                       see them; the camera isn't asked for anything
 #                         tilt -27..27  the Kinect's motor turns its head to so many degrees above level
@@ -38,7 +40,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,37s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,39s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift

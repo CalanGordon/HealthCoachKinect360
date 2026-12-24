@@ -36,6 +36,9 @@ typedef struct {
 void depth_table_usual(DepthTable *table);
 // Whether a table is a sensor's: it says something for most raw numbers, and never nearer for a higher one.
 bool depth_table_sound(const DepthTable *table);
+// Goes on where a sound table ends, down to DEPTH_NEAREST and up to DEPTH_FARTHEST: the driver's own says nothing nearer than
+// 0.8 m or farther than 4 m, and a room's wall is often farther.
+void depth_table_lengthen(DepthTable *table);
 
 // The raw numbers of one row of a picture of DEPTH_BYTES, packed, or of DEPTH_SPREAD_BYTES.
 void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t raw[DEPTH_WIDTH]);
@@ -43,6 +46,8 @@ void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t ra
 // say anything, or 0 where fewer than `least` of them do. Returns how many places say something.
 uint32_t depth_shrink(const uint8_t *picture, uint32_t bytes, const DepthTable *table, uint32_t least,
 	uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS]);
+// Turns the small picture round, left to right, for a sensor that sends it as a looking-glass would show it.
+void depth_turn(uint16_t picture[DEPTH_ROWS * DEPTH_COLUMNS]);
 
 // A distance as a colour to look at, 0xRRGGBB: warm where it is near, blue where it is far, black where nothing is said.
 uint32_t depth_rgb(uint32_t mm);

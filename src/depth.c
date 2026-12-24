@@ -39,6 +39,28 @@ bool depth_table_sound(const DepthTable *table)
 	return said >= 200 && before >= 3000 && table->mm[DEPTH_RAW_NONE] == 0;
 }
 
+void depth_table_lengthen(DepthTable *table)
+{
+	uint32_t first = 0;
+	while (first < DEPTH_RAW_NONE && !table->mm[first])
+		first++;
+	uint32_t last = DEPTH_RAW_NONE;
+	while (last > first && !table->mm[last])
+		last--;
+	if (last <= first)
+		return;
+	// One over the distance goes down by as much with each raw number: it is a shift between two pictures.
+	const float nearest = 1.0f / (float)table->mm[first];
+	const float each = (nearest - 1.0f / (float)table->mm[last]) / (float)(last - first);
+	for (uint32_t raw = 0; raw < DEPTH_RAW_NONE; raw++) {
+		if (raw >= first && raw <= last)
+			continue;
+		const float over = nearest - each * ((float)raw - (float)first);
+		if (over >= 1.0f / DEPTH_FARTHEST && over <= 1.0f / DEPTH_NEAREST)
+			table->mm[raw] = (uint16_t)(1.0f / over + 0.5f);
+	}
+}
+
 void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t raw[DEPTH_WIDTH])
 {
 	if (bytes == DEPTH_SPREAD_BYTES) {
@@ -60,14 +82,16 @@ void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t ra
 	}
 }
 
-// Of each two the lesser to the one side and the greater to the other.
+// Of each two the lesser to the one side and the greater to the other; without a branch, as nobody can tell beforehand which
+// way one would go, and there are over a million of these a picture.
 static void part(uint16_t *restrict low, uint16_t *restrict high)
 {
 	for (uint32_t i = 0; i < DEPTH_COLUMNS; i++) {
-		const uint16_t a = low[i];
-		const uint16_t b = high[i];
-		low[i] = a < b ? a : b;
-		high[i] = a < b ? b : a;
+		const uint32_t a = low[i];
+		const uint32_t b = high[i];
+		const uint32_t swap = (a ^ b) & (0u - ((b - a) >> 31));
+		low[i] = (uint16_t)(a ^ swap);
+		high[i] = (uint16_t)(b ^ swap);
 	}
 }
 
@@ -116,6 +140,18 @@ uint32_t depth_shrink(const uint8_t *picture, uint32_t bytes, const DepthTable *
 		}
 	}
 	return said;
+}
+
+void depth_turn(uint16_t picture[DEPTH_ROWS * DEPTH_COLUMNS])
+{
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		uint16_t *const at = &picture[row * DEPTH_COLUMNS];
+		for (uint32_t column = 0; column < DEPTH_COLUMNS / 2; column++) {
+			const uint16_t left = at[column];
+			at[column] = at[DEPTH_COLUMNS - 1 - column];
+			at[DEPTH_COLUMNS - 1 - column] = left;
+		}
+	}
 }
 
 void depth_place(float column, float row, float mm, float *x, float *y, float *z)

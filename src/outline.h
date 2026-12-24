@@ -13,14 +13,35 @@
 #include "depth.h"
 #include "vec.h"
 
-enum { OUTLINE_PLACES = DEPTH_ROWS * DEPTH_COLUMNS };
+enum {
+	OUTLINE_PLACES = DEPTH_ROWS * DEPTH_COLUMNS,
+	OUTLINE_SILENT = UINT16_MAX,
+	OUTLINE_LIMBS = 15,
+};
+
+// A limb, or a part of the trunk: the line through it, and how far the skin is from that.
+typedef struct {
+	Vec from, to;
+	float thick;
+} OutlineLimb;
+
+// How it is known where the floor is: it is only supposed; it is as far under the player's head as somebody of middling
+// height is tall; it is under their feet; or it is seen.
+typedef enum {
+	FLOOR_SUPPOSED,
+	FLOOR_BY_HEAD,
+	FLOOR_BY_FEET,
+	FLOOR_SEEN,
+} FloorKnown;
 
 typedef struct {
 	// The room's directions as the sensor has them (src/depth.h), each 1 long: the player's right, up, and away from the
-	// sensor. The lens above the floor, metres, and whether that floor was seen or is only supposed.
+	// sensor. The lens above the floor, metres, and how that is known; and for how many pictures on end the player has been
+	// seen to reach below it.
 	Vec right, up, away;
 	float high;
-	bool floor;
+	FloorKnown floor;
+	uint32_t under;
 
 	// The last picture, millimetres; where each of its places is, for those that say something; and 1 for the player's.
 	uint16_t mm[OUTLINE_PLACES];
@@ -28,21 +49,40 @@ typedef struct {
 	uint8_t player[OUTLINE_PLACES];
 	uint32_t count;
 
-	// Whether somebody is there, and since how many pictures nobody has been.
+	// Whether somebody is there, and since how many pictures nobody has been; since how many whoever it is has been the player,
+	// and hasn't been seen to move; by how much they have swayed since then, millimetres nearer; and whether they ever moved or
+	// swayed, which a piece of furniture never does.
 	bool seen;
 	uint32_t unseen;
-	// Of the player: the skin that shows, square metres; its middle; the box around it; and the top of the head, or of
-	// whatever is highest, but for a stray place or two.
+	uint32_t since, still;
+	float sways;
+	bool alive;
+	// Of the player: the skin that shows, square metres; its middle; the box around it; the highest and the lowest of it, but
+	// for a stray place or two; and whether that is where the picture's upper edge or its lower one cuts them off.
 	float area;
 	Vec middle;
 	Vec least, most;
-	float top;
+	float top, low;
+	bool top_cut, low_cut;
+	// The picture's columns they are in, from the first to the last.
+	uint32_t first, last;
+	// The skin that shows of them as a rule, square metres.
+	float usual;
 
-	// The room without anyone, millimetres, 0 where it isn't known yet; what may take its place, and since how many
-	// pictures it has stood there.
+	// Where their limbs were in the last picture, if that is known; and which share of those is hidden by somebody or
+	// something before them, 0 to 1, and for how many pictures on end much of them has been.
+	OutlineLimb limb[OUTLINE_LIMBS];
+	uint32_t limbs;
+	float hidden;
+	uint32_t hidden_for;
+
+	// The room without anyone, millimetres, 0 where it isn't known yet and OUTLINE_SILENT where the sensor says nothing of
+	// it; what may take its place, and since how many pictures it has stood there; and for how many on end nothing has been
+	// said. Of the player's places `next` is what they were when the player was last seen to move.
 	uint16_t room[OUTLINE_PLACES];
 	uint16_t next[OUTLINE_PLACES];
 	uint16_t stood[OUTLINE_PLACES];
+	uint8_t silent[OUTLINE_PLACES];
 	uint32_t pictures;
 
 	// Which group of neighbouring places each belongs to, 0 for none, and room to find them.
@@ -51,10 +91,12 @@ typedef struct {
 } Outline;
 
 void outline_start(Outline *outline);
+// Where the player's limbs were in the last picture, before the next is taken: `count` of them, 0 if nobody knows.
+void outline_expect(Outline *outline, const OutlineLimb *limbs, uint32_t count);
 // Takes the next picture (src/depth.h), with the way up in the sensor's own directions, as its accelerometer has it.
 // Returns whether a player is seen.
 bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up);
-// The sensor has been moved: the room and the floor are to be learnt again.
+// The sensor has been moved: the room and the floor are to be learnt again, but the player is who they were.
 void outline_forget_room(Outline *outline);
 
 // Where a place of the picture would be in the room if it were so far off, millimetres.
