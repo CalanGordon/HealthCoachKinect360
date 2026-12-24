@@ -320,6 +320,13 @@ static void seen(void)
 	order("start", "cardio", 0.5);
 	order("step", "3", 6.0);
 	shoot("seen-12-cardio");
+	order("start", "core", 0.5);
+	order("step", "5", 6.0);
+	shoot("seen-13-plank");
+	order("step", "9", 6.0);
+	shoot("seen-14-side-plank");
+	order("step", "11", 6.0);
+	shoot("seen-15-side-plank-right");
 }
 
 int main(int argc, char **argv)

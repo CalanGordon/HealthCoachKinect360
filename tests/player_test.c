@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../src/film.h"
@@ -11,8 +12,12 @@
 #include "../src/player.h"
 #include "../src/put.h"
 #include "../src/scene.h"
+#include "picture.h"
 
 static const double PICTURE_SECONDS = 1.0 / 30.0;
+// The view of src/mirror.c, from 0.17 radians above.
+static const float VIEW_COS = 0.98558f;
+static const float VIEW_SIN = 0.16918f;
 
 static unsigned passed;
 static unsigned failed;
@@ -22,6 +27,7 @@ static PlayerView view;
 static uint16_t mm[OUTLINE_PLACES];
 static Skeleton placed;
 static uint32_t turns;
+static DrawList list;
 
 static void check(bool good, const char *what)
 {
@@ -106,10 +112,12 @@ static void test_standing(void)
 		light += view.mirror.points[i].solid == 255 ? (float)view.mirror.points[i].light / (float)count : 0.0f;
 	(void)put(what, sizeof what, "whoever faces the sensor is lit: %.0f of 255", (double)light);
 	check(light > 150.0f && light < 235.0f, what);
-	// Gone again: they fade within a few pictures.
+	// Gone again: it takes a few pictures to be sure, and they fade meanwhile.
 	film.scene.nobody = true;
-	run(12);
-	check(view.mirror.columns == 0 && view.stand == PLAYER_NOBODY, "whoever has gone leaves nothing behind");
+	run(3);
+	check(view.stand == PLAYER_WELL && fabsf(view.away - 2.7f) < 0.15f, "whoever isn't in a picture or two hasn't jumped onto the sensor");
+	run(9);
+	check(view.mirror.columns == 0 && view.stand == PLAYER_NOBODY && view.away == 0.0f, "whoever has gone leaves nothing behind");
 	run(60);
 	check(!view.body.found, "nor their joints");
 }
@@ -146,6 +154,32 @@ static void test_places(void)
 		char what[120];
 		(void)put(what, sizeof what, "%s: %s, not %s", place->name, player_stand_name(place->stand), player_stand_name(view.stand));
 		check(view.stand == place->stand, what);
+	}
+}
+
+// Whoever raises an arm out of the picture still has their head in it.
+static void test_arms_up(void)
+{
+	static const MoveId moves[] = { MOVE_SIDE_REACH, MOVE_JACKS };
+	for (uint32_t i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+		start();
+		run(40);
+		ask(moves[i], LEFT, true, true);
+		film_show(&film, moves[i], LEFT);
+		uint32_t beyond = 0;
+		uint32_t wrong = 0;
+		for (uint32_t n = 0; n < 300; n++) {
+			run(1);
+			uint32_t at_edge = 0;
+			for (uint32_t column = 0; column < DEPTH_COLUMNS; column++)
+				at_edge += player.outline.player[DEPTH_COLUMNS + column];
+			beyond += at_edge >= 4;
+			wrong += view.stand != PLAYER_WELL;
+		}
+		char what[160];
+		(void)put(what, sizeof what, "%s: an arm is beyond the picture's upper edge in %u pictures of 300, the head is said to be in %u",
+			move_get(moves[i])->name, (unsigned)beyond, (unsigned)wrong);
+		check(beyond > 30 && wrong == 0, what);
 	}
 }
 
@@ -225,7 +259,6 @@ static void test_moved(void)
 // Raising the right hand raises the one on the right, as in a mirror; and what is drawn fits the list.
 static void test_drawn(void)
 {
-	static DrawList list;
 	start();
 	film_show(&film, MOVE_SIDE_REACH, RIGHT);
 	run(150);
@@ -268,13 +301,120 @@ static void test_drawn(void)
 	check(list.dropped == 0 && list.corner_count < 33000, what);
 }
 
+// The skin as the coach's screens draw it, on black.
+static void paint(float scale, Picture *picture)
+{
+	const MirrorView at = { .x = 640.0f, .y = 600.0f, .scale = scale, .centre = { film.scene.aside, 0.0f, -film.scene.away } };
+	draw_start(&list);
+	mirror_draw(&list, &view.mirror, &at, 0xFFD0D0D0, 7000);
+	picture_clear(picture, 0xFF000000);
+	picture_draw(picture, &list);
+}
+
+// Somebody who stands still is drawn still, however much the sensor's noise nibbles at them.
+static void test_still(void)
+{
+	enum { PICTURES = 60 };
+	static const struct { float away, scale; } cases[] = { { 2.1f, 190.0f }, { 2.4f, 164.0f }, { 2.7f, 164.0f } };
+	static Picture pictures[2];
+	for (uint32_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+		start();
+		film.scene.away = cases[i].away;
+		run(60);
+		double changed = 0.0;
+		for (uint32_t n = 0; n <= PICTURES; n++) {
+			run(1);
+			// In one light, so that only their outline can change.
+			for (uint32_t place = 0; place < view.mirror.columns * view.mirror.rows; place++)
+				view.mirror.points[place].light = 200;
+			paint(cases[i].scale, &pictures[n % 2]);
+			for (uint32_t y = 0; n > 0 && y < DRAW_HEIGHT; y++) {
+				for (uint32_t x = 0; x < DRAW_WIDTH; x++)
+					changed += abs((int)pictures[0].pixels[y][x][0] - (int)pictures[1].pixels[y][x][0]) / 208.0 / PICTURES;
+			}
+		}
+		char what[160];
+		(void)put(what, sizeof what, "somebody still, %.1f m off: %.0f pixels change from one picture to the next", (double)cases[i].away, changed);
+		printf("%s\n", what);
+		// Two pictures drawn on grids of different widths, one with the other, came to 880 at 2.1 m and 500 at 2.4.
+		check(changed < 470.0, what);
+	}
+}
+
+// Triangles by how bright they are, which is how near.
+static int nearer_last(const void *one, const void *other)
+{
+	const DrawCorner *const a = one;
+	const DrawCorner *const b = other;
+	int sum = 0;
+	for (uint32_t i = 0; i < 3; i++)
+		sum += (int)(a[i].argb & 0xFF) - (int)(b[i].argb & 0xFF);
+	return sum;
+}
+
+// Whatever is nearer to whoever looks is drawn over what is behind it: a hand over the chest.
+static void test_in_front(void)
+{
+	static const MoveId moves[] = { MOVE_SQUAT, MOVE_BOXING, MOVE_PUSH_UP };
+	static Picture drawn;
+	static Picture sorted;
+	for (uint32_t i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+		start();
+		run(40);
+		film_show(&film, moves[i], LEFT);
+		run(30);
+		float worst = 0.0f;
+		for (uint32_t n = 0; n < 30; n++) {
+			run(4);
+			float least = 1e9f;
+			float most = -1e9f;
+			const uint32_t places = view.mirror.columns * view.mirror.rows;
+			for (uint32_t place = 0; place < places; place++) {
+				const MirrorPoint *const point = &view.mirror.points[place];
+				const float near = point->at.z * VIEW_COS + point->at.y * VIEW_SIN;
+				least = point->solid ? fminf(least, near) : least;
+				most = point->solid ? fmaxf(most, near) : most;
+			}
+			// The nearer, the brighter.
+			for (uint32_t place = 0; place < places; place++) {
+				MirrorPoint *const point = &view.mirror.points[place];
+				const float near = point->at.z * VIEW_COS + point->at.y * VIEW_SIN;
+				point->light = (uint8_t)(fminf(fmaxf((near - least) / (most - least), 0.0f), 1.0f) * 255.0f);
+			}
+			paint(164.0f, &drawn);
+			qsort(list.corners, list.corner_count / 3, 3 * sizeof list.corners[0], nearer_last);
+			picture_clear(&sorted, 0xFF000000);
+			picture_draw(&sorted, &list);
+			// 5 cm nearer is brighter by so much.
+			const int step = (int)(0.92f * 208.0f * 0.05f / (most - least)) + 1;
+			uint32_t shown = 0;
+			uint32_t hidden = 0;
+			for (uint32_t y = 0; y < DRAW_HEIGHT; y++) {
+				for (uint32_t x = 0; x < DRAW_WIDTH; x++) {
+					shown += sorted.pixels[y][x][0] > 0;
+					hidden += (int)drawn.pixels[y][x][0] + step < (int)sorted.pixels[y][x][0];
+				}
+			}
+			worst = fmaxf(worst, shown ? (float)hidden / (float)shown : 1.0f);
+		}
+		char what[160];
+		(void)put(what, sizeof what, "%s: at worst %.2f%% of the skin has something farther off painted over it", move_get(moves[i])->name,
+			(double)worst * 100.0);
+		printf("%s\n", what);
+		check(worst < 0.005f, what);
+	}
+}
+
 int main(void)
 {
 	test_standing();
 	test_places();
+	test_arms_up();
 	test_counting();
 	test_moved();
 	test_drawn();
+	test_still();
+	test_in_front();
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;
 }

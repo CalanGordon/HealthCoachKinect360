@@ -2,9 +2,20 @@
 
 #include <stddef.h>
 
+_Static_assert(PLAN_STEPS_MAX <= 64, "a bit of Session.finished for each step");
+
 void session_start(Session *session, const Plan *plan)
 {
 	*session = (Session){ .plan = *plan, .done = plan->count == 0 };
+}
+
+static void finish_step(Session *session, uint32_t step)
+{
+	const uint64_t bit = 1ull << step;
+	if (session->plan.steps[step].kind != STEP_WORK || session->finished & bit)
+		return;
+	session->finished |= bit;
+	session->moves_done++;
 }
 
 void session_start_at(Session *session, const Plan *plan, uint32_t step, double worked)
@@ -13,7 +24,7 @@ void session_start_at(Session *session, const Plan *plan, uint32_t step, double 
 	session->step = step < plan->count ? step : 0;
 	session->worked = worked;
 	for (uint32_t i = 0; i < session->step; i++)
-		session->moves_done += plan->steps[i].kind == STEP_WORK;
+		finish_step(session, i);
 }
 
 const Step *session_step(const Session *session)
@@ -64,7 +75,7 @@ uint32_t session_pass(Session *session, double seconds)
 		session->elapsed += spent;
 		seconds -= spent;
 		if (after <= 0.0) {
-			session->moves_done += step->kind == STEP_WORK;
+			finish_step(session, session->step);
 			events |= next_step(session);
 		}
 	}
@@ -78,19 +89,21 @@ uint32_t session_skip(Session *session)
 
 uint32_t session_back(Session *session)
 {
-	if (session->done)
-		return 0;
 	// A little way into a step, back is its start.
-	if (session->elapsed < 2.0) {
+	if (!session->done && session->elapsed < 2.0) {
 		while (session->step > 0) {
 			session->step--;
-			if (session_step(session)->kind == STEP_WORK) {
-				if (session->moves_done > 0)
-					session->moves_done--;
+			if (session_step(session)->kind == STEP_WORK)
 				break;
-			}
 		}
 	}
+	return session_again(session);
+}
+
+uint32_t session_again(Session *session)
+{
+	if (session->done)
+		return 0;
 	session->elapsed = 0.0;
 	return session_step(session)->kind == STEP_WORK ? EVENT_WORK : EVENT_REST;
 }

@@ -1150,3 +1150,8 @@ bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tri
 	smooth(follower, passed);
 	return true;
 }
+
+bool follow_is_trunk(const Follower *follower, uint32_t place)
+{
+	return follower->label[place] < ARM_CONES;
+}

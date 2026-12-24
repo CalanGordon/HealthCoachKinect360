@@ -24,6 +24,11 @@ typedef struct {
 typedef struct {
 	// The part of the depth picture that has the player in it, places across and down, and a point for each, row by row.
 	uint32_t columns, rows;
+	// Which of its places looks the way the view does. Drawn from there outwards, nothing is painted over by what is behind it.
+	uint32_t column, row;
+	// How far apart neighbours are, metres, and how many places show. Both stay as they were until they have changed by more
+	// than a little, so that the skin isn't drawn now finer and now coarser.
+	float apart, shown;
 	MirrorPoint points[OUTLINE_PLACES];
 } Mirror;
 
@@ -34,6 +39,8 @@ typedef struct {
 	float far[OUTLINE_PLACES];
 	// What of it the last picture had in use: columns and rows from the first up to the last, and not beyond.
 	uint32_t first_column, last_column, first_row, last_row;
+	// Mirror's, as the last one had them.
+	float apart, shown;
 	// Room to work in.
 	float share[OUTLINE_PLACES];
 	float sum[OUTLINE_PLACES];

@@ -60,7 +60,8 @@ play_test() {
 	cc $flags -o "$work/play_test" tests/play_test.c $coach $eyes $drawn $font -lm && "$work/play_test"
 }
 player_test() {
-	cc $flags -o "$work/player_test" tests/player_test.c $coach $eyes $drawn $font -lm && "$work/player_test"
+	cc $flags -o "$work/player_test" tests/player_test.c tests/picture.c $coach $eyes $drawn $font -lm &&
+		"$work/player_test"
 }
 watch_test() {
 	# In real time and with real threads, whose dealings with each other the thread sanitizer watches. It can't have the

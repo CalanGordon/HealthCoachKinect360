@@ -241,6 +241,19 @@ static void test_session(void)
 	check(session_back(&session) == EVENT_WORK && session.step == 1, "back from a pause's start is the move before");
 	check(session_back(&session) != 0 && session.step == 0, "back before the first move is the start");
 	check(session_next_work(&session) == &session.plan.steps[1], "the next move is known");
+	session_start_at(&session, &plan, 1, 0.0);
+	(void)session_pass(&session, session_left(&session) + 0.5);
+	check(session.step == 2 && session.moves_done == 1, "a move that was finished counts");
+	(void)session_skip(&session);
+	(void)session_skip(&session);
+	check(session.step == 4 && session_back(&session) == EVENT_WORK && session.step == 3 && session.moves_done == 1,
+		"going back to one skipped by mistake takes none away");
+	(void)session_back(&session);
+	(void)session_pass(&session, session_left(&session) + 0.5);
+	check(session.step == 2 && session.moves_done == 1, "one that is done twice counts once");
+	(void)session_skip(&session);
+	(void)session_pass(&session, 1.0);
+	check(session_again(&session) == EVENT_WORK && session.step == 3 && session.elapsed == 0.0, "one that has only just begun can begin again");
 	session_start_at(&session, &plan, 6, 100.0);
 	check(session.step == 6 && session.moves_done == 3 && session.worked == 100.0, "a workout goes on where it stopped");
 	session_start_at(&session, &plan, 1000, 0.0);

@@ -116,6 +116,7 @@ static void begin_turn(Coach *coach)
 {
 	coach->reps_before += coach->reps;
 	coach->reps = 0;
+	coach->counted = 0;
 	coach->rep_age = -100.0;
 	coach->turn++;
 }
@@ -153,13 +154,20 @@ static bool lies(MoveId move)
 	return move_get(move)->mat && move != MOVE_BREATHE;
 }
 
+// A share on its way up to 1 or down to 0, all of which takes it so many seconds.
+static float towards(float share, bool up, float passed, float seconds)
+{
+	return up ? fminf(share + passed / seconds, 1.0f) : fmaxf(share - passed / seconds, 0.0f);
+}
+
 static void watch_player(Coach *coach, CoachOutput *output)
 {
 	const PlayerView *const view = coach->input.player;
 	const float passed = (float)coach->input.passed;
-	coach->seen_share = view ? fminf(coach->seen_share + passed / 0.4f, 1.0f) : fmaxf(coach->seen_share - passed / 0.4f, 0.0f);
-	const bool lying = coach->screen == SCREEN_PLAYER && lies(session_step(&coach->session)->move);
-	coach->lying_share = lying ? fminf(coach->lying_share + passed / 0.6f, 1.0f) : fmaxf(coach->lying_share - passed / 0.6f, 0.0f);
+	const MoveId move = coach->screen == SCREEN_PLAYER ? session_step(&coach->session)->move : MOVE_NONE;
+	coach->seen_share = towards(coach->seen_share, view != NULL, passed, 0.4f);
+	coach->lying_share = towards(coach->lying_share, move != MOVE_NONE && lies(move), passed, 0.6f);
+	coach->raised_share = towards(coach->raised_share, move == MOVE_SIDE_PLANK, passed, 0.6f);
 	watch_turns(coach);
 	if (!view)
 		return;
@@ -169,12 +177,18 @@ static void watch_player(Coach *coach, CoachOutput *output)
 		const float share = coach->seen_share <= passed / 0.4f ? 1.0f : 1.0f - expf(-4.0f * passed);
 		coach->seen_at = vec_mix(coach->seen_at, vec(at.x, 0.0f, at.z), share);
 	}
-	if (!counting(coach) || view->turn != coach->turn || view->count <= coach->reps)
+	// The last one of a move may be told only once its rest has begun, so whose it is goes by the turn alone.
+	if (view->turn != coach->turn)
 		return;
-	coach->reps = view->count;
+	// Fewer than before: the watch had to begin anew, and counts from nothing.
+	const uint32_t more = view->count >= coach->counted ? view->count - coach->counted : view->count;
+	coach->counted = view->count;
+	if (!more)
+		return;
+	coach->reps += more;
 	coach->rep_age = coach->age;
 	// Steps and punches are too many to be heard one by one.
-	if (coach->screen == SCREEN_KINECT || move_get(session_step(&coach->session)->move)->kind != KIND_CARDIO)
+	if (counting(coach) && (coach->screen == SCREEN_KINECT || move_get(move)->kind != KIND_CARDIO))
 		play(output, SOUND_TAP);
 }
 
@@ -279,7 +293,7 @@ static void pick_menu(Coach *coach, CoachOutput *output)
 	if (item == MENU_SKIP)
 		take_events(coach, session_skip(&coach->session), output);
 	else if (item == MENU_AGAIN)
-		take_events(coach, session_back(&coach->session), output);
+		take_events(coach, session_again(&coach->session), output);
 	else if (item == MENU_END)
 		finish(coach, false, output);
 	else
@@ -694,6 +708,7 @@ void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const
 		} else if (coach->screen == SCREEN_PLAYER) {
 			// It waits for the user to be ready again.
 			begin(coach, resume->step, resume->worked);
+			coach->reps_before = resume->reps;
 			open_menu(coach);
 			say(coach, "Picked up where you left off");
 		} else if (coach->screen == SCREEN_DONE) {
@@ -716,7 +731,8 @@ void coach_resume(const Coach *coach, CoachResume *resume)
 		.step = playing ? coach->session.step : 0,
 		.worked = playing ? (uint32_t)coach->session.worked : 0,
 		.choice = coach->choice,
-		.practice = coach->practice };
+		.practice = coach->practice,
+		.reps = playing ? coach->reps_before + coach->reps : 0 };
 }
 
 // From the live link --------------------------------------------------------------------------------------------------

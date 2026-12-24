@@ -74,7 +74,7 @@ static void watch_sensor(Player *player, Vec up)
 		player_forget_room(player);
 }
 
-static PlayerStand look_where(const Outline *outline)
+static PlayerStand look_where(const Outline *outline, const Follower *follower)
 {
 	if (!outline->seen)
 		return PLAYER_NOBODY;
@@ -82,7 +82,9 @@ static PlayerStand look_where(const Outline *outline)
 	uint32_t below = 0;
 	uint32_t beside = 0;
 	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
-		above += outline->player[EDGE_END * DEPTH_COLUMNS + column];
+		// An arm that is raised out of the picture is no head that is.
+		const uint32_t upper = EDGE_END * DEPTH_COLUMNS + column;
+		above += outline->player[upper] && (!follower->body.found || follow_is_trunk(follower, upper));
 		below += outline->player[(DEPTH_ROWS - 1 - EDGE_END) * DEPTH_COLUMNS + column];
 	}
 	for (uint32_t row = 0; row < DEPTH_ROWS; row++)
@@ -104,7 +106,7 @@ static PlayerStand look_where(const Outline *outline)
 
 static void settle_stand(Player *player)
 {
-	const PlayerStand seems = look_where(&player->outline);
+	const PlayerStand seems = look_where(&player->outline, &player->follower);
 	player->seemed = seems == player->seems ? player->seemed + 1 : 1;
 	player->seems = seems;
 	if (player->seemed >= SEEMS_LEAST)
@@ -123,7 +125,8 @@ void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, floa
 	player->number++;
 	view->number = player->number;
 	view->stand = player->stand;
-	view->away = player->outline.seen ? -player->outline.middle.z : 0.0f;
+	// Whoever isn't in this one picture, or has only just gone, is where they last were.
+	view->away = player->stand == PLAYER_NOBODY ? 0.0f : -player->outline.middle.z;
 	view->body = player->follower.body;
 	view->turn = player->task.turn;
 	view->counts = player->reps.counts;

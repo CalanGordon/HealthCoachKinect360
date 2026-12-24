@@ -106,6 +106,8 @@ void follow_start(Follower *follower);
 // The next picture's player, `passed` seconds after the last one's; `tries` are poses, on their own floor and facing the
 // sensor, that the player may be in. Returns whether the player is found.
 bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed);
+// Whether a place of the player's in that picture belongs to their head or trunk, and not to an arm or a leg.
+bool follow_is_trunk(const Follower *follower, uint32_t place);
 // The body as src/figure.h's skeleton, where it stands in the room.
 void follow_skeleton(const Body *body, Skeleton *skeleton);
 // The joints of a skeleton, in the order above.

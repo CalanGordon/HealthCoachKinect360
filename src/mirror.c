@@ -6,8 +6,9 @@
 enum {
 	// How far the smoothing reaches, places each way.
 	REACH = 2,
-	// Pieces of the skin smaller than this are put together, pixels.
+	// Pieces of the skin smaller than this are put together, pixels; at most so many places of it each way.
 	PIECE_LEAST = 3,
+	COARSEST = 4,
 };
 
 // What one picture says of a place counts by so much against those before it.
@@ -185,6 +186,29 @@ static uint8_t light_at(const Mirror *mirror, uint32_t column, uint32_t row)
 	return to_byte(0.20f + 0.62f * fmaxf(lit, 0.0f) + 0.18f * fmaxf(out.z, 0.0f));
 }
 
+// A measure as it was, unless it has changed by more than a twentieth.
+static float held(float before, float now)
+{
+	return fabsf(now - before) > 0.05f * before ? now : before;
+}
+
+// The place that is nearest to `at` in what goes from `first` to `last`, counted from the first.
+static uint32_t place_in(float at, uint32_t first, uint32_t last)
+{
+	return at <= (float)first ? 0 : at >= (float)last ? last - first : (uint32_t)(at - (float)first + 0.5f);
+}
+
+// Finds the place that looks the way the view does.
+static void find_ahead(const Outline *outline, const uint32_t whole[4], Mirror *mirror)
+{
+	const Vec ahead = outline_to_lens(outline, vec(0.0f, outline->high - VIEW_SIN, -VIEW_COS));
+	float column = DEPTH_COLUMNS / 2.0f;
+	float row = DEPTH_ROWS / 2.0f;
+	(void)depth_seen(ahead.x, ahead.y, ahead.z, &column, &row);
+	mirror->column = place_in(column, whole[0], whole[1]);
+	mirror->row = place_in(row, whole[2], whole[3]);
+}
+
 void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 {
 	uint32_t part[4];
@@ -202,10 +226,19 @@ void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 		whole[2] = there ? least_of(part[2], maker->first_row) : maker->first_row;
 		whole[3] = there ? most_of(part[3], maker->last_row) : maker->last_row;
 	}
+	// Drawn coarsely, the skin has only every so many places of this part. They must be the same ones of the picture each
+	// time, or it shimmers as the part grows and shrinks with the player's edge.
+	whole[0] -= whole[0] % COARSEST;
+	whole[1] = least_of((whole[1] + COARSEST - 1) / COARSEST * COARSEST, DEPTH_COLUMNS - 1);
+	whole[2] -= whole[2] % COARSEST;
+	whole[3] = least_of((whole[3] + COARSEST - 1) / COARSEST * COARSEST, DEPTH_ROWS - 1);
 	take_part(maker, outline, whole);
 	fill_beside(maker, whole);
 	mirror->columns = whole[1] - whole[0] + 1;
 	mirror->rows = whole[3] - whole[2] + 1;
+	find_ahead(outline, whole, mirror);
+	uint32_t shown = 0;
+	float far = 0.0f;
 	maker->first_column = DEPTH_COLUMNS;
 	maker->last_column = 0;
 	maker->first_row = DEPTH_ROWS;
@@ -217,6 +250,8 @@ void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 			const float t = (maker->solid[place] - EDGE_FROM) / (EDGE_TO - EDGE_FROM);
 			point->solid = to_byte(t <= 0.0f ? 0.0f : t >= 1.0f ? 1.0f : t * t * (3.0f - 2.0f * t));
 			point->at = outline_place(outline, column, row, maker->far[place]);
+			shown += point->solid != 0;
+			far += point->solid ? maker->far[place] : 0.0f;
 			if (maker->solid[place] <= 0.0f)
 				continue;
 			maker->first_column = least_of(maker->first_column, column);
@@ -231,6 +266,11 @@ void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 			point->light = point->solid ? light_at(mirror, column, row) : 0;
 		}
 	}
+	far = shown ? far / (float)shown : 0.0f;
+	maker->shown = held(maker->shown, (float)shown);
+	maker->apart = held(maker->apart, vec_length(vec_sub(outline_place(outline, 1, 0, far), outline_place(outline, 0, 0, far))));
+	mirror->shown = maker->shown;
+	mirror->apart = maker->apart;
 }
 
 void mirror_place(const MirrorView *view, Vec at, float *x, float *y)
@@ -240,41 +280,54 @@ void mirror_place(const MirrorView *view, Vec at, float *x, float *y)
 	*y = view->y - ((at.y - view->centre.y) * VIEW_COS - ahead * VIEW_SIN) * view->scale;
 }
 
+typedef struct {
+	const Mirror *mirror;
+	const MirrorView *view;
+	// The colour at each brightness, worked out once; and how solid all of it is, 0 to 255.
+	uint32_t shades[256];
+	uint32_t whole;
+	// It has every so many places of the mirror's, which makes so many across.
+	uint32_t step, columns;
+} Skin;
+
+static void put_line(const Skin *skin, uint32_t row, DrawCorner *line)
+{
+	const MirrorPoint *const points = &skin->mirror->points[row * skin->step * skin->mirror->columns];
+	for (uint32_t i = 0; i < skin->columns; i++) {
+		const MirrorPoint *const point = &points[i * skin->step];
+		mirror_place(skin->view, point->at, &line[i].x, &line[i].y);
+		line[i].argb = skin->shades[point->light] | (point->solid * skin->whole + 127) / 255 << 24;
+	}
+}
+
 void mirror_draw(DrawList *list, const Mirror *mirror, const MirrorView *view, uint32_t argb, uint32_t triangles_most)
 {
-	uint32_t solid = 0;
-	uint32_t widest = 0;
-	for (uint32_t i = 0; i < mirror->columns * mirror->rows; i++)
-		solid += mirror->points[i].solid != 0;
-	if (!solid)
+	if (mirror->columns < 2 || mirror->rows < 2 || mirror->shown < 1.0f)
 		return;
-	// How wide a piece is, by a row's two neighbours in the middle of it.
-	float wide = 0.0f;
-	for (uint32_t i = 0; i + 1 < mirror->columns * mirror->rows; i++) {
-		if (!mirror->points[i].solid || !mirror->points[i + 1].solid || (i + 1) % mirror->columns == 0)
-			continue;
-		wide += fabsf(mirror->points[i + 1].at.x - mirror->points[i].at.x) * view->scale;
-		widest++;
-	}
-	uint32_t step = widest && wide / (float)widest < PIECE_LEAST ? 2 : 1;
-	while (solid * 2 / (step * step) > triangles_most && step < 4)
-		step++;
-	// The colour at each brightness, worked out once.
-	uint32_t shades[256];
+	Skin skin = { .mirror = mirror, .view = view, .whole = argb >> 24, .step = mirror->apart * view->scale < PIECE_LEAST ? 2 : 1 };
+	while (mirror->shown * 2.0f / (float)(skin.step * skin.step) > (float)triangles_most && skin.step < COARSEST)
+		skin.step *= 2;
 	for (uint32_t i = 0; i < 256; i++)
-		shades[i] = argb_light(argb, 0.30f + 0.92f * (float)i / 255.0f) & 0x00FFFFFF;
-	const uint32_t whole = argb >> 24;
-	const uint32_t columns = (mirror->columns + step - 1) / step;
+		skin.shades[i] = argb_light(argb, 0.30f + 0.92f * (float)i / 255.0f) & 0x00FFFFFF;
+	skin.columns = (mirror->columns + skin.step - 1) / skin.step;
+	const uint32_t rows = (mirror->rows + skin.step - 1) / skin.step;
+	const uint32_t column = least_of((mirror->column + skin.step / 2) / skin.step, skin.columns - 1);
+	const uint32_t from = least_of((mirror->row + skin.step / 2) / skin.step, rows - 1);
 	DrawCorner lines[2][DEPTH_COLUMNS];
-	for (uint32_t row = 0; row < mirror->rows; row += step) {
-		DrawCorner *const line = lines[row / step % 2];
-		for (uint32_t i = 0; i < columns; i++) {
-			const MirrorPoint *const point = &mirror->points[row * mirror->columns + i * step];
-			mirror_place(view, point->at, &line[i].x, &line[i].y);
-			line[i].argb = shades[point->light] | (point->solid * whole + 127) / 255 << 24;
+	// Upwards from the row that looks the way the view does, then downwards; and in each strip to the one side of the place
+	// that does, then to the other.
+	for (uint32_t down = 0; down < 2; down++) {
+		uint32_t now = 0;
+		put_line(&skin, from, lines[now]);
+		for (uint32_t i = 1; i <= (down ? rows - 1 - from : from); i++) {
+			now ^= 1;
+			put_line(&skin, down ? from + i : from - i, lines[now]);
+			const DrawCorner *const above = lines[down ? now ^ 1 : now];
+			const DrawCorner *const below = lines[down ? now : now ^ 1];
+			draw_strip(list, &above[column], &below[column], skin.columns - column);
+			for (uint32_t at = column; at-- > 0;)
+				draw_strip(list, &above[at], &below[at], 2);
 		}
-		if (row > 0)
-			draw_strip(list, lines[(row / step + 1) % 2], line, columns);
 	}
 }
 

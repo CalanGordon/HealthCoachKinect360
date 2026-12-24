@@ -47,8 +47,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/fetched"
           cd "$RUNNER_TEMP/fetched"
-          curl -fsSL --retry 3 --parallel --remote-name-all "$STB/stb_truetype.h" "$STB/stb_rect_pack.h" \
-            "$STB/stb_image_write.h" "$POPPINS/Poppins-Regular.ttf" "$POPPINS/Poppins-SemiBold.ttf" "$POPPINS/OFL.txt"
+          # With a limit: a download that stands still has held up a build until the job's own.
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 5 --retry-all-errors --parallel --remote-name-all \
+            "$STB/stb_truetype.h" "$STB/stb_rect_pack.h" "$STB/stb_image_write.h" "$POPPINS/Poppins-Regular.ttf" \
+            "$POPPINS/Poppins-SemiBold.ttf" "$POPPINS/OFL.txt"
           ls -l
 
       - name: Test the parts that need no console, and draw the screens

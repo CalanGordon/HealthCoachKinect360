@@ -24,13 +24,16 @@ enum {
 };
 
 static const double PICTURE_SECONDS = 1.0 / 30.0;
-// Without a picture for so long, nobody is seen any more.
+// Without a picture for so long, nobody is seen any more; and for so long, whoever comes then is somebody new in a room that
+// may be another.
 static const double PATIENCE_SECONDS = 1.0;
+static const double AWAY_SECONDS = 60.0;
 // How far the joints of somebody drawn may be off on average, metres.
 static const float JOINTS_OFF_MOST = 0.08f;
 
-// What the link is told, and the log.
+// What the link is told, and the log: of pictures that were drawn, or the camera's.
 typedef struct {
+	bool drawn;
 	uint32_t pictures;
 	uint32_t gap_us, take_us, slowest_us, draw_us;
 	PlayerStand stand;
@@ -134,6 +137,8 @@ static void *draw(void *context)
 typedef struct {
 	bool drawn;
 	uint32_t number;
+	// How often the sensor had been plugged in or out by then.
+	uint32_t plugs;
 	uint16_t mm[OUTLINE_PLACES];
 	Vec up;
 	// Where the joints of somebody drawn are.
@@ -163,6 +168,7 @@ static bool next_picture(Picture *picture)
 		sensor_read(&sensor);
 		// Its x is left out until it is known which way it counts: the floor tells how far the sensor leans.
 		picture->up = vec(0.0f, (float)sensor.gravity[1], (float)sensor.gravity[2]);
+		picture->plugs = sensor.plug_changes;
 	}
 	return picture->number != before;
 }
@@ -218,7 +224,7 @@ static void *watch(void *context)
 		app_log("player: xsdk_thread_set_priority failed: 0x%08X", (unsigned)status);
 	static Player player;
 	static Picture picture;
-	bool drawn = false;
+	uint32_t plugs = 0;
 	double last = 0.0;
 	Told now = { .pictures = 0 };
 	player_start(&player);
@@ -228,12 +234,13 @@ static void *watch(void *context)
 			continue;
 		}
 		const double came = clock_seconds();
-		// Another source, or one that comes back after a while, begins from nothing.
-		if (picture.drawn != drawn || came - last > PATIENCE_SECONDS) {
+		// Another source, or one that comes back after long, begins from nothing. After a short gap the player goes on where
+		// they were: on the mat they couldn't be told from the room, had that to be learnt again.
+		if (now.pictures == 0 || picture.drawn != now.drawn || came - last > AWAY_SECONDS) {
 			app_log("player: watching %s", picture.drawn ? "somebody drawn" : "the Kinect's pictures");
 			player_start(&player);
-			drawn = picture.drawn;
-			now = (Told){ .pictures = 0 };
+			now = (Told){ .drawn = picture.drawn };
+			plugs = picture.plugs;
 		}
 		pthread_mutex_lock(&lock);
 		const PlayerTask wanted = task;
@@ -245,8 +252,10 @@ static void *watch(void *context)
 		PlayerView *const view = &views[making];
 		const uint32_t draw_us = drawn_us;
 		pthread_mutex_unlock(&lock);
-		if (anew)
+		// Whoever plugged it in again may have put it elsewhere.
+		if (anew || picture.plugs != plugs)
 			player_forget_room(&player);
+		plugs = picture.plugs;
 		const uint32_t began = clock_us();
 		const double passed = now.pictures ? came - last : PICTURE_SECONDS;
 		player_set(&player, &wanted);
@@ -260,7 +269,7 @@ static void *watch(void *context)
 		now.gap_us = smoothed(now.gap_us, (uint32_t)(passed * 1e6));
 		now.take_us = smoothed(now.take_us, took);
 		now.slowest_us = took > now.slowest_us ? took : now.slowest_us;
-		now.draw_us = drawn ? draw_us : 0;
+		now.draw_us = now.drawn ? draw_us : 0;
 		now.stand = view->stand;
 		now.away = view->away;
 		now.found = view->body.found;
@@ -274,14 +283,14 @@ static void *watch(void *context)
 		now.down = degrees(atan2f(-outline->up.z, outline->up.y));
 		now.lean = degrees(atan2f(outline->up.x, outline->up.y));
 		now.meter_down = degrees(atan2f(-player.up.z, player.up.y));
-		now.joints_off = drawn ? joints_off(&view->body, picture.joint) : 0.0f;
+		now.joints_off = now.drawn ? joints_off(&view->body, picture.joint) : 0.0f;
 		pthread_mutex_lock(&lock);
 		ready = making;
 		ready_at = clock_seconds();
 		told = now;
 		pthread_mutex_unlock(&lock);
 		tell(&before, &now);
-		if (drawn)
+		if (now.drawn)
 			check_drawn(&now);
 	}
 	return NULL;
@@ -345,13 +354,12 @@ size_t player_watch_describe(char *text, size_t bytes)
 	pthread_mutex_lock(&lock);
 	const Told now = told;
 	const bool any = ready_at > 0.0 && clock_seconds() - ready_at < PATIENCE_SECONDS;
-	const bool drawn = drawn_wanted;
 	pthread_mutex_unlock(&lock);
 	return put(text, bytes,
 		"\"from\":\"%s\",\"pictures\":%u,\"gap_us\":%u,\"take_us\":%u,\"slowest_us\":%u,\"draw_us\":%u,\"stand\":\"%s\","
 		"\"away\":%.2f,\"found\":%s,\"size\":%.2f,\"off\":%.2f,\"count\":%u,\"at\":%.2f,\"reach\":%.2f,\"floor\":%s,\"high\":%.2f,"
 		"\"down\":%.1f,\"lean\":%.1f,\"meter_down\":%.1f,\"joints_off_mm\":%.0f",
-		!any ? "nothing" : drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
+		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
 		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), (double)now.away,
 		now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (double)now.at, (double)now.reach,
 		now.floor ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,

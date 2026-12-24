@@ -94,6 +94,7 @@ typedef struct {
 	uint32_t worked;
 	uint32_t choice;
 	uint32_t practice;
+	uint32_t reps;
 } CoachResume;
 
 typedef enum { MENU_CARRY_ON, MENU_SKIP, MENU_AGAIN, MENU_END, MENU_ITEMS } MenuItem;
@@ -142,18 +143,20 @@ typedef struct {
 	uint32_t thuds_before;
 	bool breathing_in;
 	// Which go at a move the Kinect counts, and the step it is of and how far that had come, to tell when another begins;
-	// the repetitions seen in it, and when the last one was; and those of the goes before it.
+	// the repetitions seen in it, when the last one was, and how many the Kinect last spoke of; and those of the goes before.
 	uint32_t turn;
 	uint32_t turn_step;
 	double turn_elapsed;
 	uint32_t reps;
 	double rep_age;
+	uint32_t counted;
 	uint32_t reps_before;
-	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; and how far it has
-	// gone over to where it is for a move that both lie down for.
+	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; how far it has
+	// gone over to where it is for a move that both lie down for, and farther up for one that the coach reaches up in.
 	float seen_share;
 	Vec seen_at;
 	float lying_share;
+	float raised_share;
 	// How it went, and how it felt.
 	Done result;
 	Feel feel;

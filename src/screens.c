@@ -365,21 +365,23 @@ static void draw_mirror(const Coach *coach, DrawList *list, const MirrorView *vi
 }
 
 // Beside the coach, what the Kinect sees: the player, and above them how often they have done it, or what is amiss. Lying
-// down both are too long to be side by side, so the player is above the coach then.
+// down both are too long to be side by side, so the player is above the coach then, and farther up where the coach's arm
+// would be behind them.
 static void draw_beside(const Coach *coach, DrawList *list)
 {
-	enum { MIDDLE = 598, TRIANGLES_MOST = 5000 };
+	enum { MIDDLE = 598, TRIANGLES_MOST = 7000 };
 	const PlayerView *const seen = coach->input.player;
 	const Step *const step = session_step(&coach->session);
 	const Move *const move = move_get(step->move);
 	const float alpha = list->alpha;
 	list->alpha *= ui_ease(coach->seen_share);
 	const float lying = ui_ease(coach->lying_share);
-	const MirrorView view = { .x = MIDDLE - 292.0f * lying, .y = 566.0f - 196.0f * lying, .scale = 164.0f - 14.0f * lying,
-		.centre = coach->seen_at };
+	const MirrorView view = { .x = MIDDLE - 292.0f * lying, .y = 566.0f - 196.0f * lying - 85.0f * ui_ease(coach->raised_share),
+		.scale = 164.0f - 14.0f * lying, .centre = coach->seen_at };
 	draw_mirror(coach, list, &view, argb_mix(0xFF8593AE, coach->accent, 0.22f), 3.5f, TRIANGLES_MOST);
 	const char *const hint = stand_hint(seen->stand);
-	const bool counted = seen->counts || coach->reps > 0;
+	// What is seen may still be of the move before, for a picture or two.
+	const bool counted = (seen->counts && move->reps > 0) || coach->reps > 0;
 	if (hint) {
 		(void)draw_text(list, FONT_SMALL, MIDDLE, 150.0f, DRAW_CENTRE, UI_WARN, hint);
 	} else if (counted && (step->kind == STEP_WORK || coach->reps > 0)) {
@@ -389,7 +391,7 @@ static void draw_beside(const Coach *coach, DrawList *list)
 		draw_text_scaled(list, FONT_TITLE, MIDDLE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
 		(void)draw_text(list, FONT_SMALL, MIDDLE, 176.0f, DRAW_CENTRE, UI_SOFT, "counted");
 	} else if (move->reps == 0 && step->kind == STEP_WORK) {
-		(void)draw_text(list, FONT_SMALL, MIDDLE, 150.0f, DRAW_CENTRE, UI_SOFT, "You");
+		(void)draw_text(list, FONT_SMALL, view.x, 150.0f, DRAW_CENTRE, UI_SOFT, "You");
 	}
 	list->alpha = alpha;
 }
@@ -715,12 +717,16 @@ static void draw_settings(const Coach *coach, DrawList *list)
 	}
 	const float x = 690.0f;
 	(void)draw_text(list, FONT_HEAD, x, 208.0f, DRAW_LEFT, UI_TEXT, "Good to know");
-	float y = draw_text_box(list, FONT_SMALL, x, 250.0f, 520.0f, DRAW_LEFT, UI_SOFT,
-		"Your workouts and pulses stay in a small file on this console, coach.txt. Nothing is sent anywhere.");
-	y = draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, coach->input.player
-		? "The coach sees you through the Kinect and counts along. What it sees is looked at and forgotten: no picture is kept or sent."
-		: "The coach can't see you yet: the Kinect's cameras are being worked on. It can feel you land, though, if your floor passes it on.");
-	(void)draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, coach->input.link_on
+	// The live link can fetch both, so nothing else is promised while it is on.
+	const bool linked = coach->input.link_on;
+	float y = draw_text_box(list, FONT_SMALL, x, 250.0f, 520.0f, DRAW_LEFT, UI_SOFT, linked
+		? "Your workouts and pulses stay in a small file on this console, coach.txt. Only your Mac can fetch it, over the live link."
+		: "Your workouts and pulses stay in a small file on this console, coach.txt. Nothing is sent anywhere.");
+	y = draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, !coach->input.player
+		? "The coach can't see you yet: the Kinect's cameras are being worked on. It can feel you land, though, if your floor passes it on."
+		: linked ? "The coach sees you through the Kinect and counts along. What it sees is forgotten at once, unless your Mac asks for a picture over the live link."
+		: "The coach sees you through the Kinect and counts along. What it sees is looked at and forgotten: no picture is kept or sent.");
+	(void)draw_text_box(list, FONT_SMALL, x, y + 48.0f, 520.0f, DRAW_LEFT, UI_SOFT, linked
 		? coach->input.link_used ? "The live link to your Mac is on, and in use." : "The live link to your Mac is on."
 		: "The live link is off.");
 	static const UiHint hints[] = { { UI_ACROSS, "Change" }, { UI_UPRIGHT, "Choose" }, { UI_B, "Back" } };
@@ -797,8 +803,9 @@ static void draw_seen(const Coach *coach, DrawList *list)
 		(void)put(text, sizeof text, "%.1f m away", (double)seen->away);
 		(void)draw_text(list, FONT_HEAD, 700.0f, 508.0f, DRAW_LEFT, UI_TEXT, text);
 	}
-	(void)draw_text_box(list, FONT_SMALL, 700.0f, 546.0f, 516.0f, DRAW_LEFT, UI_SOFT,
-		"It measures how far away everything is and finds you in that. No picture is kept or sent.");
+	(void)draw_text_box(list, FONT_SMALL, 700.0f, 546.0f, 516.0f, DRAW_LEFT, UI_SOFT, coach->input.link_on
+		? "It measures how far away everything is and finds you in that. A picture leaves the console only if your Mac asks for one."
+		: "It measures how far away everything is and finds you in that. No picture is kept or sent.");
 	static const UiHint hints[] = { { UI_X, "Count from zero" }, { UI_Y, "Look at the room again" }, { UI_B, "Back" } };
 	draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);
 }

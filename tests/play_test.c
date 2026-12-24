@@ -211,6 +211,23 @@ static void test_menu(void)
 	look("done, in part");
 	press(PAD_B);
 	check(coach.screen == SCREEN_HOME && coach.store.done[0].feel == FEEL_NONE, "B keeps it without a word");
+
+	// "Start this move again" means this one, also when it has only just begun, as it has after a restart.
+	CoachOutput output = { .sounds = 0 };
+	check(coach_command(&coach, "start", "full-body", &output) && coach_command(&coach, "step", "5", &output), "a move that has just begun");
+	press(0);
+	press(PAD_A);
+	press(PAD_DOWN);
+	press(PAD_DOWN);
+	press(PAD_A);
+	check(coach.session.step == 5 && !coach.menu_open, "it begins again, and not the one before");
+	CoachResume resume;
+	coach_resume(&coach, &resume);
+	coach_open(&coach, NULL, &resume, &input);
+	press(PAD_DOWN);
+	press(PAD_DOWN);
+	press(PAD_A);
+	check(coach.session.step == 5 && !coach.menu_open, "nor after a restart");
 }
 
 static void test_others(void)
@@ -381,10 +398,17 @@ static void test_seen(void)
 	for (int i = 0; i < 60; i++)
 		(void)frame(0, 1.0 / 60.0);
 	look("no longer seen");
-	(void)coach_command(&coach, "screen", "settings", &output);
 	input.player = &view;
-	press(0);
-	look("settings, seen");
+	for (int linked = 0; linked < 2; linked++) {
+		input.link_on = linked == 1;
+		(void)coach_command(&coach, "screen", "kinect", &output);
+		press(0);
+		look(linked ? "kinect, seen and linked" : "kinect, seen");
+		(void)coach_command(&coach, "screen", "settings", &output);
+		press(0);
+		look(linked ? "settings, seen and linked" : "settings, seen");
+	}
+	input.link_on = false;
 	// A restart on the Kinect's page counts there as before.
 	(void)coach_command(&coach, "screen", "kinect", &output);
 	CoachResume resume;
@@ -392,6 +416,55 @@ static void test_seen(void)
 	coach_open(&coach, NULL, &resume, &input);
 	press(0);
 	check(coach.screen == SCREEN_KINECT && task.counting && task.move == COACH_TRIED && task.turn > 0, "a restart goes on counting");
+}
+
+// How many letters are on the screen.
+static uint32_t letters(void)
+{
+	screens_draw(&coach, &list);
+	return list.letter_count;
+}
+
+// What the watch tells late, or after it had to begin anew.
+static void test_told_late(void)
+{
+	start_over(NULL);
+	input.player = &view;
+	CoachOutput output = { .sounds = 0 };
+	check(coach_command(&coach, "start", "full-body", &output) && coach_command(&coach, "step", "5", &output), "squats, seen");
+	press(0);
+	answer(7);
+	press(0);
+	answer(0);
+	press(0);
+	check(coach.reps == 7, "a watch that begins anew takes nothing back");
+	forget();
+	answer(2);
+	press(0);
+	check(coach.reps == 9 && sounds & 1u << SOUND_TAP, "and what it counts from then on is added, and heard");
+	press(PAD_RIGHT);
+	forget();
+	answer(3);
+	press(0);
+	check(coach.reps == 10 && !(sounds & 1u << SOUND_TAP), "one finished just as the move ended counts, but isn't heard in the rest");
+	CoachResume resume;
+	coach_resume(&coach, &resume);
+	coach_open(&coach, NULL, &resume, &input);
+	check(coach.reps_before + coach.reps == 10, "a restart loses none of them");
+
+	// A move to be held comes after one that was counted; for a picture or two the watch still speaks of that.
+	check(coach_command(&coach, "start", "full-body", &output) && coach_command(&coach, "step", "1", &output), "a move with steps to count");
+	press(0);
+	answer(3);
+	press(0);
+	press(PAD_RIGHT);
+	press(PAD_RIGHT);
+	for (int i = 0; i < 60; i++)
+		(void)frame(0, 1.0 / 60.0);
+	const uint32_t at_first = letters();
+	answer(0);
+	check(move_get(task.move)->reps == 0 && at_first == letters(), "it doesn't count from 0 what can't be counted");
+	input.player = NULL;
 }
 
 static void test_resume(void)
@@ -524,6 +597,7 @@ int main(void)
 	test_others();
 	see_somebody();
 	test_seen();
+	test_told_late();
 	test_resume();
 	test_practice();
 	test_monkey();

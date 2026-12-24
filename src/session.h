@@ -30,6 +30,8 @@ typedef struct {
 	// Time the moves were really done for, without skipped or paused seconds; and moves finished.
 	double worked;
 	uint32_t moves_done;
+	// A bit for each step whose move was finished: nobody finishes one twice by going back to it.
+	uint64_t finished;
 	bool paused;
 	bool done;
 } Session;
@@ -39,9 +41,11 @@ void session_start(Session *session, const Plan *plan);
 void session_start_at(Session *session, const Plan *plan, uint32_t step, double worked);
 // Lets time pass; returns EVENT_*.
 uint32_t session_pass(Session *session, double seconds);
-// On to the next step, or back to this move's start, or, at its start, to the move before.
+// On to the next step; back to this move's start, or, at its start, to the move before; and to this move's start however
+// little of it has gone by.
 uint32_t session_skip(Session *session);
 uint32_t session_back(Session *session);
+uint32_t session_again(Session *session);
 
 const Step *session_step(const Session *session);
 // The move after this one, or NULL after the last.
