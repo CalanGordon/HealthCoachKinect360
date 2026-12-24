@@ -37,7 +37,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # They are the same for every build, and the server that has them lets a download stand still now and then.
+      - name: Take the lettering from an earlier build
+        id: kept
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/fetched
+          key: lettering-${{ hashFiles('.github/workflows/build.yml') }}
+
       - name: Fetch the lettering
+        if: steps.kept.outputs.cache-hit != 'true'
         env:
           # stb, by Sean Barrett and others, public domain or MIT; Poppins, by Indian Type Foundry, SIL Open Font
           # License 1.1. Each at one commit.
