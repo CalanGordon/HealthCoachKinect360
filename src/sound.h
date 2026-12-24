@@ -25,6 +25,8 @@ void sound_start(void);
 // Plays each SOUND_* whose bit is set.
 void sound_play(uint32_t sounds);
 void sound_music(Music music, bool resting);
+// Whether the microphones listen for claps, so that the music leaves out its own.
+void sound_listen(bool on);
 void sound_levels(uint32_t music, uint32_t sounds);
 void sound_read(SoundState *state);
 // Fades out and lets the driver go.

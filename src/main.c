@@ -84,7 +84,7 @@ static CoachInput input;
 static float strays[STRAYS];
 static DrawList list;
 static CoachResume resume;
-// When someone last pressed a button of a controller, rather than over the link.
+// When someone last pressed a button of a controller, rather than over the link, or clapped twice.
 static double touched_at;
 
 // The time from one frame to the next, smoothed, and how long the last frame's parts took: the coach's thinking, making
@@ -265,6 +265,9 @@ static void read_input(const Pad *pad, bool guide_open, double passed)
 		.threshold = sensor.threshold,
 		.strays = strays,
 		.stray_count = coach.screen == SCREEN_KINECT ? sensor_strays(strays, STRAYS) : 0 };
+	EarsState ears;
+	ears_read(&ears);
+	input.claps = (CoachClaps){ .on = ears.hears, .pairs = ears.pairs, .began = ears.pair_at };
 	input.player = player_watch_see();
 	LinkState link;
 	link_read(&link);
@@ -276,7 +279,9 @@ static void act_on(const CoachOutput *output)
 {
 	sound_levels(coach.store.music, coach.store.sounds);
 	sound_music(output->music, output->resting);
+	sound_listen(input.claps.on);
 	sound_play(output->sounds);
+	ears_clapping(output->clapping);
 	if (output->shake_ms > 0)
 		pad_rumble(output->shake_low, output->shake_high, output->shake_ms);
 	if (output->keep)
@@ -409,6 +414,10 @@ static LinkAsk run(void)
 			touched_at = input.now;
 		CoachOutput output;
 		coach_step(&coach, &input, &output);
+		if (output.clapped) {
+			touched_at = input.now;
+			app_log("app: two claps, taken for Start");
+		}
 		take_commands(&output);
 		act_on(&output);
 		if (output.leave && asked == LINK_ASKS_NOTHING) {

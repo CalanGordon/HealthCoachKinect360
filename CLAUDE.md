@@ -119,7 +119,8 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
   undefined-behaviour sanitizers. Keep it so, and add new files to `tests/run.sh`'s lists as well as `CMakeLists.txt`.
   - `coach.c` (which screen, what the buttons do), `screens.c` and `ui.c` (how it looks), `stage.c` (the figure on the
     screen), `figure.c` and `moves.c` (how it is built and the 35 exercises), `plan.c` (the workouts), `session.c` (one under
-    way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound).
+    way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound), `claps.c`
+    (two claps in a microphone's sound).
   - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
   - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, `reps.c`
     counts by those how often they have done an exercise, and `mirror.c` makes a picture of the player's skin; `player.c`
@@ -151,6 +152,8 @@ What to keep in mind:
   `tests/home_test.c` puts the player into a hundred homes furnished at random (`HOMES=300 sh tests/run.sh ...` for more).
 - **Whatever changes in `reps.c`** goes through `tests/reps_test.c`: every exercise done ten ways (slower, half as far, the arms
   anyhow, one side only), and what mustn't count: standing, walking about, scratching, stretching, bending down.
+- **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
+  steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
 - **The guard** (`guard_watch.h`) starts the app again after a crash or a frame that stands for 10 s, up to three times in a
   row, and goes back to `previous.xex` if a new build stops before it has run for 20 s. `guard_mark` before anything new
   that can take long tells it, and the log, where the drawing thread is.
@@ -169,8 +172,9 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
 - **Turning the motor: not tried here yet.** `mac/live.sh do tilt <degrees>` makes the call that many games make, and
   `src/aim.c` keeps it within what the motor's maker allows. The app never does it by itself.
 - **The microphones: not tried here yet.** `src/ears.c` asks for them by xam's `0x490`, and only when told: `mac/live.sh do ears
-  ask`, then `once`, then `on`, one new one a run. It measures how loud they are; the sound itself is kept nowhere, and
-  mustn't leave the console unless the user says so.
+  ask`, then `once`, then `on`, one new one a run. It measures how loud they are, and hands the first of them to `src/claps.c`: two
+  claps do what Start does on a workout's page and during it. The log has a line with the numbers of each clap, by which to set
+  `clap_over` and `clap_least` (`src/tune.h`). The sound itself is kept nowhere, and mustn't leave the console unless the user says so.
 - **Depth and colour pictures: how to ask is public, and not tried here yet.** Games get them by one call of the kernel's,
   `PsCamDeviceRequest`, xboxkrnl's ordinal `0x30D`, whose blocks the people who teach Xenia to answer it have published since
   October 2026; `src/pscam.h` names them. `src/camera.c` makes the call, and asks nothing until `mac/live.sh do camera

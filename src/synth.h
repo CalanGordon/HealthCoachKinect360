@@ -67,6 +67,7 @@ typedef struct {
 	// What was asked for, and what is playing.
 	Music wanted;
 	bool resting;
+	bool listening;
 	Music playing;
 	uint32_t bar;
 	uint32_t step;
@@ -94,6 +95,8 @@ void synth_start(Synth *synth);
 void synth_play(Synth *synth, Sound sound);
 // Music from the next bar on; `resting` leaves out its beat.
 void synth_music(Synth *synth, Music music, bool resting);
+// Leaves out the music's own clap, while the microphones listen for the player's.
+void synth_listen(Synth *synth, bool on);
 // 0 to 3 each.
 void synth_levels(Synth *synth, uint32_t music, uint32_t sounds);
 // Fades everything out, for good, in a tenth of a second.

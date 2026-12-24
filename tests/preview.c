@@ -268,6 +268,27 @@ static void screens(void)
 	shoot("screen-22-controller-off");
 }
 
+// The same while the Kinect's microphones listen for claps.
+static void heard(void)
+{
+	input.pad_connected = true;
+	input.claps.on = true;
+	order("open", "cardio", 1.0);
+	shoot("claps-01-detail");
+	order("start", "full-body", 0.5);
+	order("step", "5", 6.0);
+	shoot("claps-02-work");
+	press(PAD_A, 0.6);
+	shoot("claps-03-paused");
+	order("start", "cardio", 0.5);
+	order("step", "5", 6.0);
+	input.pad_connected = false;
+	pass(0.1);
+	shoot("claps-04-jacks-controller-off");
+	input.pad_connected = true;
+	input.claps.on = false;
+}
+
 // Has them walk there in two seconds.
 static void step_to(float aside, float away)
 {
@@ -347,6 +368,7 @@ int main(int argc, char **argv)
 	gallery();
 	between();
 	screens();
+	heard();
 	seen();
 	return 0;
 }

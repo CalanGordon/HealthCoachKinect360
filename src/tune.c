@@ -10,6 +10,8 @@ static struct {
 } tunes[TUNES] = {
 	[TUNE_SPEED] = { "speed", 1, 1, 60 },
 	[TUNE_TILT_HZ] = { "tilt_hz", 100, 0, 100 },
+	[TUNE_CLAP_OVER] = { "clap_over", 18, 6, 60 },
+	[TUNE_CLAP_LEAST] = { "clap_least", 99, 0, 99 },
 };
 
 uint32_t tune(Tune which)

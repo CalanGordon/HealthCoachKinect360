@@ -13,6 +13,10 @@ typedef enum {
 	TUNE_SPEED,
 	// How often the sensor's accelerometer is read, times a second; 0 for never.
 	TUNE_TILT_HZ,
+	// How loud a clap must be for the Kinect's microphones to take it for one: so many dB above the calm of the room, and no more
+	// than so many below the loudest that there can be; 99 for any.
+	TUNE_CLAP_OVER,
+	TUNE_CLAP_LEAST,
 	TUNES,
 } Tune;
 

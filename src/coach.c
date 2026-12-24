@@ -12,6 +12,8 @@ static const uint32_t RESUME_MAGIC = 0x48435231;
 // A workout ended sooner than this isn't one.
 static const double LEAST_WORKED_SECONDS = 20.0;
 static const double SHOW_SECONDS = 4.5;
+// Claps count only if they begin so long after a button or another screen: what a button sounds like may pass for a clap.
+static const double CLAPS_AFTER_SECONDS = 1.0;
 
 static const char *const screen_names[SCREENS] = { "home", "detail", "player", "done", "pulse", "progress", "settings",
 	"kinect" };
@@ -61,6 +63,7 @@ static void go(Coach *coach, Screen screen)
 	coach->screen = screen;
 	coach->screen_age = 0.0;
 	coach->leaving = false;
+	coach->touched = coach->input.now;
 }
 
 // A workout's own page ------------------------------------------------------------------------------------------------
@@ -204,6 +207,12 @@ static void set_task(const Coach *coach, CoachOutput *output)
 	}
 }
 
+bool coach_claps(const Coach *coach)
+{
+	const Step *const step = session_step(&coach->session);
+	return coach->screen == SCREEN_PLAYER && !coach->menu_open && step->kind == STEP_WORK && move_claps(step->move);
+}
+
 static void open_kinect(Coach *coach)
 {
 	coach->thuds_from = coach->input.kinect.thuds;
@@ -231,12 +240,14 @@ static void open_menu(Coach *coach)
 	coach->menu = MENU_CARRY_ON;
 	coach->menu_at = 0.0f;
 	coach->session.paused = true;
+	coach->touched = coach->input.now;
 }
 
 static void close_menu(Coach *coach)
 {
 	coach->menu_open = false;
 	coach->session.paused = false;
+	coach->touched = coach->input.now;
 }
 
 static void finish(Coach *coach, bool whole, CoachOutput *output)
@@ -539,6 +550,20 @@ static void step_kinect(Coach *coach, CoachOutput *output)
 
 // All of it -----------------------------------------------------------------------------------------------------------
 
+// Whether two claps have come that stand for the Start button: on a workout's page and during it. That carries on from the menu
+// whatever is marked there, where A might end the workout.
+static bool clapped(Coach *coach)
+{
+	const CoachInput *const input = &coach->input;
+	if (input->pressed || input->repeated)
+		coach->touched = input->now;
+	const bool new = input->claps.pairs != coach->pairs_before;
+	coach->pairs_before = input->claps.pairs;
+	return new && input->claps.on && !input->guide_open &&
+		(coach->screen == SCREEN_DETAIL || coach->screen == SCREEN_PLAYER) &&
+		input->claps.began >= coach->touched + CLAPS_AFTER_SECONDS;
+}
+
 static Music music_for(WorkoutId workout)
 {
 	switch (workout) {
@@ -612,6 +637,9 @@ void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output)
 	const Screen before = coach->screen;
 	const int32_t day_before = coach->input.when.day;
 	coach->input = *input;
+	output->clapped = clapped(coach);
+	if (output->clapped)
+		coach->input.pressed |= PAD_START;
 	coach->age += input->passed;
 	coach->screen_age += input->passed;
 	coach->menu_age += input->passed;
@@ -661,6 +689,7 @@ void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output)
 		stage_pass(&coach->stage, input->passed);
 	choose_music(coach, output);
 	set_task(coach, output);
+	output->clapping = coach_claps(coach);
 	output->keep = output->keep && !coach->practice;
 }
 
@@ -687,6 +716,8 @@ void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const
 		store_reset(&coach->store);
 	coach->input = *input;
 	coach->thuds_before = input->kinect.thuds;
+	coach->pairs_before = input->claps.pairs;
+	coach->touched = input->now;
 	coach->landing_age = -100.0;
 	coach->tap_age = -100.0;
 	coach->rep_age = -100.0;

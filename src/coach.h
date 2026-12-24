@@ -47,6 +47,14 @@ typedef struct {
 	uint32_t stray_count;
 } CoachKinect;
 
+// What the Kinect's microphones hear: whether they listen for claps; how often somebody has clapped twice since the app began;
+// and when the first clap of the last two was, on the clock of `now`.
+typedef struct {
+	bool on;
+	uint32_t pairs;
+	double began;
+} CoachClaps;
+
 typedef struct {
 	// Seconds since the last frame; on a clock that only goes forward; and how many times as fast a workout runs, for
 	// trying one out.
@@ -60,6 +68,7 @@ typedef struct {
 	bool pad_connected;
 	bool guide_open;
 	CoachKinect kinect;
+	CoachClaps claps;
 	// What the Kinect's cameras see, or NULL while no pictures come.
 	const PlayerView *player;
 	// Whether the live link is on, and in use.
@@ -79,6 +88,9 @@ typedef struct {
 	// The store has changed; the user wants to leave.
 	bool keep;
 	bool leave;
+	// Two claps did what Start does; and whether the exercise under way has the player clap.
+	bool clapped;
+	bool clapping;
 	// What the player is to be watched for; and whether the Kinect should look at the room as if for the first time.
 	PlayerTask task;
 	bool look_again;
@@ -142,6 +154,10 @@ typedef struct {
 	double landing_age;
 	uint32_t thuds_before;
 	bool breathing_in;
+	// How often two claps had been heard a frame ago; and when a button was last pressed or the screen last changed, on the
+	// input's clock.
+	uint32_t pairs_before;
+	double touched;
 	// Which go at a move the Kinect counts, and the step it is of and how far that had come, to tell when another begins;
 	// the repetitions seen in it, when the last one was, and how many the Kinect last spoke of; and those of the goes before.
 	uint32_t turn;
@@ -187,6 +203,8 @@ bool coach_knows(const char *name);
 // The coach's part of the app's state as JSON fields, each after a comma.
 size_t coach_state(const Coach *coach, char *text, size_t bytes);
 const char *screen_name(Screen screen);
+// Whether the exercise under way has the player clap.
+bool coach_claps(const Coach *coach);
 
 // The workout at a place in the home screen's list.
 WorkoutId coach_listed(uint32_t place);

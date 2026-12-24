@@ -230,6 +230,125 @@ static void test_menu(void)
 	check(coach.session.step == 5 && !coach.menu_open, "nor after a restart");
 }
 
+// Two claps come to be known, of which the first was so many seconds ago.
+static bool clap_twice(double ago)
+{
+	input.claps.pairs++;
+	input.claps.began = input.now - ago;
+	const CoachOutput output = frame(0, 1.0 / 60.0);
+	for (int i = 0; i < 6; i++)
+		(void)frame(0, 1.0 / 60.0);
+	return output.clapped;
+}
+
+static void wait_seconds(double seconds)
+{
+	for (double left_over = seconds; left_over > 0.0; left_over -= 1.0 / 60.0)
+		(void)frame(0, 1.0 / 60.0);
+}
+
+// Whether a letter's three corners at `at` stand in a list just so.
+static bool same_letters(const DrawList *one, uint32_t at, const DrawList *other)
+{
+	for (uint32_t i = 0; i + 3 <= other->letter_count; i += 3) {
+		if (memcmp(&one->letters[at], &other->letters[i], 3 * sizeof(DrawLetter)) == 0)
+			return true;
+	}
+	return false;
+}
+
+// The screen says what claps do while somebody listens for them, and only then, and over nothing else that is written there.
+static void look_at_claps(const char *where)
+{
+	static DrawList without;
+	char what[160];
+	input.claps.on = false;
+	(void)frame(0, 0.0);
+	screens_draw(&coach, &without);
+	input.claps.on = true;
+	(void)frame(0, 0.0);
+	look(where);
+	float x0 = 1e9f;
+	float x1 = -1e9f;
+	float y0 = 1e9f;
+	float y1 = -1e9f;
+	uint32_t new = 0;
+	for (uint32_t i = 0; i + 3 <= list.letter_count; i += 3) {
+		if (same_letters(&list, i, &without))
+			continue;
+		new++;
+		for (uint32_t k = i; k < i + 3; k++) {
+			x0 = fminf(x0, list.letters[k].x);
+			x1 = fmaxf(x1, list.letters[k].x);
+			y0 = fminf(y0, list.letters[k].y);
+			y1 = fmaxf(y1, list.letters[k].y);
+		}
+	}
+	(void)put(what, sizeof what, "%s: %u triangles of letters more, from %.0f, %.0f to %.0f, %.0f", where, (unsigned)new,
+		(double)x0, (double)y0, (double)x1, (double)y1);
+	check(new >= 2 * 15 && list.letter_count == without.letter_count + 3 * new, what);
+	bool alone = true;
+	for (uint32_t i = 0; i < without.letter_count; i++)
+		alone = alone && !(without.letters[i].x > x0 - 8.0f && without.letters[i].x < x1 + 8.0f && without.letters[i].y > y0 &&
+			without.letters[i].y < y1);
+	(void)put(what, sizeof what, "%s: what claps do is written over something", where);
+	check(alone, what);
+}
+
+static void test_claps(void)
+{
+	start_over(NULL);
+	input.claps = (CoachClaps){ .on = true, .pairs = 7 };
+	coach_open(&coach, NULL, NULL, &input);
+	wait_seconds(2.0);
+	check(coach.screen == SCREEN_HOME && !clap_twice(0.8) && coach.screen == SCREEN_HOME, "claps do nothing at home");
+	CoachOutput output = { .sounds = 0 };
+	check(coach_command(&coach, "open", "cardio", &output), "a workout's page");
+	press(PAD_RIGHT);
+	check(!clap_twice(0.8) && coach.screen == SCREEN_DETAIL, "nor right after a button");
+	wait_seconds(3.0);
+	look_at_claps("detail, listening");
+	check(coach.screen == SCREEN_DETAIL, "nor by themselves");
+	check(clap_twice(0.8) && coach.screen == SCREEN_PLAYER && !coach.menu_open, "two claps start the workout");
+	check(!clap_twice(0.8) && !coach.menu_open, "two more right after that don't count");
+	wait_seconds(2.0);
+	look_at_claps("ready, listening");
+	check(clap_twice(0.8) && coach.menu_open, "two claps pause it");
+	wait_seconds(1.0);
+	press(PAD_UP);
+	check(coach.menu == MENU_END, "whatever is marked");
+	wait_seconds(2.0);
+	look_at_claps("menu, listening");
+	check(clap_twice(0.8) && coach.screen == SCREEN_PLAYER && !coach.menu_open, "two more carry on");
+	wait_seconds(2.0);
+	input.claps.on = false;
+	check(!clap_twice(0.8) && !coach.menu_open, "none count while nobody listens");
+	input.claps.on = true;
+	check(!frame(0, 1.0 / 60.0).clapped && !coach.menu_open, "nor later");
+	input.guide_open = true;
+	wait_seconds(2.0);
+	check(!clap_twice(0.8) && coach.menu_open, "nor under the Guide");
+	input.guide_open = false;
+	press(PAD_B);
+	wait_seconds(2.0);
+	// The controller is off, and the words for that are longer.
+	input.pad_connected = false;
+	bool told = false;
+	bool right = true;
+	for (uint32_t step = 0; step < coach.session.plan.count; step++) {
+		char text[16];
+		(void)put(text, sizeof text, "%u", (unsigned)step);
+		check(coach_command(&coach, "step", text, &output), "a step of it");
+		const Step *const now = &coach.session.plan.steps[step];
+		const bool claps_there = now->kind == STEP_WORK && (now->move == MOVE_JACKS || now->move == MOVE_STEP_TOUCH);
+		right = right && frame(0, 1.0 / 60.0).clapping == claps_there;
+		if (claps_there && !told)
+			look_at_claps("an exercise that claps, listening");
+		told = told || claps_there;
+	}
+	check(right && told, "it is told which exercises clap");
+}
+
 static void test_others(void)
 {
 	start_over(NULL);
@@ -594,6 +713,7 @@ int main(void)
 	check(font_open(font_data, font_data_bytes()), "the lettering reads");
 	test_workout();
 	test_menu();
+	test_claps();
 	test_others();
 	see_somebody();
 	test_seen();

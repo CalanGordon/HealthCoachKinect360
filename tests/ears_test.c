@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../src/clock.h"
 #include "../src/ears.h"
 #include "../src/threads.h"
 #include "xsdk/kernel.h"
@@ -43,6 +44,12 @@ static bool set[EVENTS];
 static uint32_t events;
 static _Alignas(4096) uint8_t room[0x8000];
 static uint32_t room_bytes;
+// Instead of their one loudness the microphones say that it is calm, but for a clap in each of these pieces; the one before
+// `lost_before` is lost. Counted from 1 once `piece` is 0.
+static bool calm;
+static uint32_t claps_in[3];
+static uint32_t lost_before;
+static uint32_t piece;
 
 static void check(bool good, const char *what)
 {
@@ -204,13 +211,22 @@ static float loudness(uint32_t microphone)
 	return 0.1f * (float)microphone;
 }
 
+// How loud a microphone is in a sample of a piece while claps are listened for.
+static float clap_loudness(uint32_t k)
+{
+	float loud = 0.0002f;
+	for (uint32_t i = 0; i < 3; i++)
+		loud += claps_in[i] == piece && piece ? 0.5f * expf(-(float)k / 60.0f) : 0.0f;
+	return loud;
+}
+
 // The microphones say plus and minus their loudness in turn, a little off the middle; the mix stays unwritten, as it may.
 static void fill(const Held *of)
 {
 	for (uint32_t i = 1; i < EARS_SOUNDS; i++) {
 		int32_t *const to = (int32_t *)(uintptr_t)word(of->copy, 0x04 + 4 * i);
 		for (uint32_t k = 0; k < MICROPHONE / 4; k++)
-			to[k] = (int32_t)((0.02f + (k % 2 ? -1.0f : 1.0f) * loudness(i)) * 2147483000.0f);
+			to[k] = (int32_t)((0.02f + (k % 2 ? -1.0f : 1.0f) * (calm ? clap_loudness(k) : loudness(i))) * 2147483000.0f);
 	}
 }
 
@@ -227,8 +243,9 @@ static void *sensor(void *context)
 			memmove(held, held + 1, --out * sizeof held[0]);
 			if (memcmp(first.block, first.copy, BLOCK) != 0 || !buffers_good(first.copy))
 				odd("a request was changed while it was the system's");
+			piece++;
 			fill(&first);
-			tic = (uint16_t)(tic + (skips ? 6 : 3));
+			tic = (uint16_t)(tic + (skips || (calm && piece == lost_before) ? 6 : 3));
 			skips -= skips > 0;
 			memcpy(first.block + 0x40, &tic, sizeof tic);
 			set[first.object - 0x5000] = true;
@@ -315,8 +332,55 @@ static void test_stream(void)
 	tell("off");
 	check(count(&out) == 0 && count(&asked) == count(&given), "nothing is left with the system");
 	char text[512];
-	check(ears_describe(text, sizeof text) < sizeof text - 1 && strstr(text, "\"pieces\":") && text[strlen(text) - 1] == ']',
-		"it describes itself");
+	check(ears_describe(text, sizeof text) < sizeof text - 1 && strstr(text, "\"pieces\":") && strstr(text, "\"hears\":false") &&
+		text[strlen(text) - 1] == '"', "it describes itself");
+}
+
+// Listens to so many pieces, with claps in these and, if `lost`, the one before that lost.
+static EarsState hear(uint32_t first, uint32_t second, uint32_t third, uint32_t lost)
+{
+	pthread_mutex_lock(&lock);
+	calm = true;
+	claps_in[0] = first;
+	claps_in[1] = second;
+	claps_in[2] = third;
+	lost_before = lost;
+	piece = 0;
+	pthread_mutex_unlock(&lock);
+	check(ears_command("ears", "on"), "on");
+	// Four at the most are given but not taken yet.
+	UNTIL(count(&piece) >= 240);
+	const EarsState state = now_is();
+	check(state.pieces >= 236 && state.hears, "claps are listened for");
+	tell("off");
+	check(!now_is().hears, "and no longer once it rests");
+	pthread_mutex_lock(&lock);
+	calm = false;
+	pthread_mutex_unlock(&lock);
+	return state;
+}
+
+static void test_claps(void)
+{
+	check(now_is().pairs == 0, "nobody has clapped so far");
+	EarsState state = hear(100, 120, 0, 0);
+	check(state.pairs == 1, "two claps are heard");
+	const double ago = clock_seconds() - state.pair_at;
+	check(ago > 0.7 && ago < 3.0, "and when they were");
+	state = hear(100, 120, 0, 110);
+	check(state.pairs == 2 && state.lost == 1, "and with a piece lost between them");
+	state = hear(100, 120, 140, 0);
+	check(state.pairs == 2, "but three are no two");
+	state = hear(65, 135, 155, 0);
+	check(state.pairs == 3, "one a good second before them doesn't matter");
+	ears_clapping(true);
+	state = hear(65, 135, 155, 0);
+	check(state.pairs == 3, "but in an exercise that claps it does");
+	state = hear(65, 170, 0, 0);
+	check(state.pairs == 3, "where one alone is none");
+	state = hear(150, 170, 0, 0);
+	check(state.pairs == 4, "and two with nothing before them are heard");
+	ears_clapping(false);
 }
 
 static void test_refusals(void)
@@ -359,6 +423,7 @@ int main(void)
 	ears_open();
 	test_steps();
 	test_stream();
+	test_claps();
 	test_refusals();
 	test_silence();
 	ears_close();

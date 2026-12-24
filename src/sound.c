@@ -25,6 +25,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t wanted_sounds;
 static Music wanted_music;
 static bool wanted_rest;
+static bool wanted_listen;
 static uint32_t music_level = 2;
 static uint32_t sound_level = 2;
 static bool hush;
@@ -37,6 +38,7 @@ static void take_wishes(void)
 	const uint32_t sounds = wanted_sounds;
 	wanted_sounds = 0;
 	synth_music(&synth, wanted_music, wanted_rest);
+	synth_listen(&synth, wanted_listen);
 	synth_levels(&synth, music_level, sound_level);
 	const bool quiet = hush;
 	pthread_mutex_unlock(&lock);
@@ -109,6 +111,13 @@ void sound_music(Music music, bool resting)
 	pthread_mutex_lock(&lock);
 	wanted_music = music;
 	wanted_rest = resting;
+	pthread_mutex_unlock(&lock);
+}
+
+void sound_listen(bool on)
+{
+	pthread_mutex_lock(&lock);
+	wanted_listen = on;
 	pthread_mutex_unlock(&lock);
 }
 

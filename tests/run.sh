@@ -57,8 +57,16 @@ camera_test() {
 		"$work/camera_test"
 }
 ears_test() {
-	cc $flags -Itests/host -pthread -fno-pie -no-pie -o "$work/ears_test" tests/ears_test.c src/app_log.c src/ears.c \
-		src/put.c -lm && "$work/ears_test"
+	cc $flags -Itests/host -pthread -fno-pie -no-pie -o "$work/ears_test" tests/ears_test.c src/app_log.c src/claps.c \
+		src/ears.c src/put.c src/tune.c -lm && "$work/ears_test"
+}
+# Hours of made-up sound at full speed, and minutes of it with the sanitizers.
+claps_test() {
+	noises="tests/claps_test.c tests/noises.c src/claps.c src/put.c src/synth.c"
+	cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
+		-o "$work/claps_test" $noises -lm && patiently "$work/claps_test" "${SHORTER:-1}" &&
+		cc $flags -o "$work/claps_check" $noises -lm && patiently "$work/claps_check" 60 >"$work/claps_check.txt" ||
+		{ cat "$work/claps_check.txt" 2>/dev/null; false; }
 }
 coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $eyes $font -lm &&
@@ -116,7 +124,7 @@ preview() {
 		patiently "$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test ears_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check synth_test preview"
+jobs="host_test link_test depth_test camera_test ears_test claps_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

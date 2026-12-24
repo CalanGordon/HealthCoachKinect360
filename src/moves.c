@@ -817,6 +817,11 @@ const Move *move_get(MoveId id)
 	return &entries[id > MOVE_NONE && id < MOVES ? id : MOVE_MARCH].move;
 }
 
+bool move_claps(MoveId id)
+{
+	return id == MOVE_JACKS || id == MOVE_STEP_TOUCH;
+}
+
 const char *move_key(MoveId id)
 {
 	return id > MOVE_NONE && id < MOVES ? entries[id].key : "none";

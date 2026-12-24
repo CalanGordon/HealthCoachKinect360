@@ -5,10 +5,12 @@
 #include <string.h>
 
 #include "app_log.h"
+#include "claps.h"
 #include "clock.h"
 #include "flush.h"
 #include "put.h"
 #include "threads.h"
+#include "tune.h"
 #include "xsdk/kernel.h"
 #include "xsdk/thread.h"
 
@@ -29,8 +31,13 @@ enum {
 	SLOTS = 4,
 	// What the buffers hold until the system writes them, so that silence isn't taken for it.
 	NOBODYS = 0xA5,
-	// How far the time that a piece bears goes on from one to the next.
+	// How far the time that a piece bears goes on from one to the next; and after how many that were lost, a second's worth, the
+	// one who waits for claps begins anew.
 	TICS = 3,
+	LOST_MOST = 60,
+	// How many claps are told of in the log, and how many other sharp sounds.
+	TOLD_CLAPS = 200,
+	TOLD_OTHERS = 60,
 
 	IDLE_MS = 100,
 	// How long a piece may take to come. It is 16 ms once sound flows; nobody has said how long until it does.
@@ -54,6 +61,10 @@ typedef struct {
 
 _Static_assert(sizeof(Request) == 0x68 && offsetof(Request, format) == 0x2C && offsetof(Request, tic) == 0x40,
 	"a request for sound has its shape");
+_Static_assert((int)SAMPLES == (int)CLAPS_SAMPLES, "claps are listened for in what comes at a time");
+
+// Without a piece for so long, nothing is heard.
+static const double HEARD_SECONDS = 0.5;
 
 typedef struct {
 	Request request;
@@ -82,16 +93,22 @@ static Audio array_audio;
 static Slot slots[SLOTS];
 static bool prepared;
 static uint16_t last_tic;
+static Claps claps;
+static uint32_t told_claps;
+static uint32_t told_others;
 
 static pthread_t thread;
 static bool running;
 static uint32_t stop;
 static uint32_t ended;
 static uint32_t goal = EARS_OFF;
+static uint32_t clapping;
 
 // Guards what the other threads read.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static EarsState shared = { .there = UINT32_MAX };
+static EarsState shared = { .there = UINT32_MAX, .why = "" };
+// When a microphone last gave sound.
+static double heard_at;
 
 static bool wanted(EarsStep step)
 {
@@ -188,14 +205,51 @@ static bool wait_for(Slot *slot)
 
 // Listening -----------------------------------------------------------------------------------------------------------
 
-static Level measure(const Slot *slot, uint32_t sound)
+static double decibels(float square)
+{
+	return 10.0 * log10((double)square + 1e-12);
+}
+
+// One line for each sharp sound, as long as there haven't been too many.
+static void tell_of_clap(void)
+{
+	const bool clap = claps.fate >= CLAPS_ONE;
+	if (clap ? told_claps++ >= TOLD_CLAPS : told_others++ >= TOLD_OTHERS)
+		return;
+	app_log("ears: %s: %.1f dB, %.1f above before and %.1f above the calm, left %.2f and %.2f, low %.1f, %.2f s after the last",
+		claps_why(&claps), decibels(claps.loud), decibels(claps.loud) - decibels(claps.before),
+		decibels(claps.loud) - decibels(claps.calm), (double)claps.left_soon, (double)claps.left_later, (double)claps.stamp,
+		(double)claps.apart);
+}
+
+// Hands a piece on to the one who waits for two claps, after those that were lost before it; NULL for one without sound. True
+// for two claps.
+static bool listen_for_claps(const float *sound, uint32_t lost)
+{
+	const bool exercise = __atomic_load_n(&clapping, __ATOMIC_ACQUIRE) != 0;
+	const uint32_t least = tune(TUNE_CLAP_LEAST);
+	claps.over = powf(10.0f, (float)tune(TUNE_CLAP_OVER) / 10.0f);
+	claps.least = least < 99 ? powf(10.0f, -(float)least / 10.0f) : 0.0f;
+	const uint32_t before = claps.looked_at;
+	bool pair = false;
+	if (lost > LOST_MOST)
+		claps_start(&claps);
+	for (uint32_t i = 0; i < lost && lost <= LOST_MOST; i++)
+		pair = claps_take(&claps, NULL, exercise) || pair;
+	pair = claps_take(&claps, sound, exercise) || pair;
+	if (claps.looked_at != before && claps.looked_at > 0)
+		tell_of_clap();
+	return pair;
+}
+
+// How loud one of the sounds is, which goes to `at` as shares of the loudest there can be.
+static Level measure(const Slot *slot, uint32_t sound, float at[SAMPLES])
 {
 	const uint8_t *const memory = slot->memory + (sound ? MIX_BYTES + (sound - 1) * MICROPHONE_BYTES : 0);
 	const uint32_t bytes = sound ? MICROPHONE_BYTES : MIX_BYTES;
 	Level level = { .least = 1.0f, .most = -1.0f, .untouched = true };
 	for (uint32_t i = 0; i < bytes; i++)
 		level.untouched = level.untouched && memory[i] == NOBODYS;
-	float at[SAMPLES];
 	for (uint32_t i = 0; i < SAMPLES; i++) {
 		at[i] = sound ? (float)((const int32_t *)(const void *)memory)[i] / 2147483648.0f :
 			(float)((const int16_t *)(const void *)memory)[i] / 32768.0f;
@@ -215,18 +269,30 @@ static void take(const Slot *slot, bool say)
 	const Request *const request = &slot->request;
 	const uint32_t took = clock_us() - slot->asked_us;
 	Level levels[EARS_SOUNDS];
-	bool heard = false;
+	// The first microphone that gives sound is the one that claps are heard by.
+	static float sounds[EARS_SOUNDS][SAMPLES];
+	const float *heard = NULL;
 	for (uint32_t i = 0; i < EARS_SOUNDS; i++) {
-		levels[i] = measure(slot, i);
-		heard = heard || (i > 0 && !levels[i].untouched && levels[i].most > levels[i].least);
+		levels[i] = measure(slot, i, sounds[i]);
+		if (i > 0 && !heard && !levels[i].untouched && levels[i].most > levels[i].least)
+			heard = sounds[i];
 	}
-	pthread_mutex_lock(&lock);
 	const uint16_t on = (uint16_t)(request->tic - last_tic);
-	if (shared.pieces > 0 && on > TICS)
-		shared.lost += on / TICS - 1u;
+	const uint32_t lost = shared.pieces > 0 && on > TICS ? on / TICS - 1u : 0;
 	last_tic = request->tic;
+	const bool pair = listen_for_claps(heard, lost);
+	const double now = clock_seconds();
+	pthread_mutex_lock(&lock);
+	shared.lost += lost;
 	shared.pieces++;
 	shared.took_us = took;
+	shared.why = claps_why(&claps);
+	if (heard)
+		heard_at = now;
+	if (pair) {
+		shared.pairs++;
+		shared.pair_at = now - (double)claps.ago;
+	}
 	for (uint32_t i = 0; i < EARS_SOUNDS; i++) {
 		const float peak = fmaxf(levels[i].most - levels[i].mean, levels[i].mean - levels[i].least);
 		shared.loud[i] += ((levels[i].untouched ? 0.0f : levels[i].loud) - shared.loud[i]) * 0.1f;
@@ -243,7 +309,7 @@ static void take(const Slot *slot, bool say)
 		app_log("ears: %s: %s, from %.5f to %.5f, mean %.5f, loud %.6f", sound_names[i],
 			levels[i].untouched ? "not written" : "written", (double)levels[i].least, (double)levels[i].most,
 			(double)levels[i].mean, (double)levels[i].loud);
-	app_check("ears: the Kinect's microphones give sound", heard);
+	app_check("ears: the Kinect's microphones give sound", heard != NULL);
 }
 
 // The thread ----------------------------------------------------------------------------------------------------------
@@ -252,9 +318,11 @@ static void take(const Slot *slot, bool say)
 static void listen(EarsStep step)
 {
 	const uint32_t most = step == EARS_ONCE ? 1 : SLOTS;
+	claps_start(&claps);
 	pthread_mutex_lock(&lock);
 	shared.pieces = 0;
 	shared.lost = 0;
+	shared.why = claps_why(&claps);
 	pthread_mutex_unlock(&lock);
 	uint32_t out = 0;
 	while (out < most && ask_for(&slots[out], out == 0))
@@ -269,7 +337,8 @@ static void listen(EarsStep step)
 		going = going && step == EARS_ON && wanted(step) && ask_for(&slots[i], false);
 		out += going;
 	}
-	app_log("ears: %u pieces came, %u were lost between them", (unsigned)shared.pieces, (unsigned)shared.lost);
+	app_log("ears: %u pieces came, %u were lost between them; %u times two claps since the app began", (unsigned)shared.pieces,
+		(unsigned)shared.lost, (unsigned)shared.pairs);
 }
 
 static void *work(void *context)
@@ -339,6 +408,11 @@ void ears_go(EarsStep to)
 	__atomic_store_n(&goal, to, __ATOMIC_RELEASE);
 }
 
+void ears_clapping(bool on)
+{
+	__atomic_store_n(&clapping, on, __ATOMIC_RELEASE);
+}
+
 bool ears_command(const char *name, const char *value)
 {
 	if (strcmp(name, "ears") != 0)
@@ -356,8 +430,10 @@ void ears_read(EarsState *state)
 {
 	pthread_mutex_lock(&lock);
 	*state = shared;
+	const double heard = heard_at;
 	pthread_mutex_unlock(&lock);
 	state->goal = (EarsStep)__atomic_load_n(&goal, __ATOMIC_ACQUIRE);
+	state->hears = state->step == EARS_ON && heard > 0.0 && clock_seconds() - heard < HEARD_SECONDS;
 }
 
 size_t ears_describe(char *text, size_t bytes)
@@ -374,5 +450,6 @@ size_t ears_describe(char *text, size_t bytes)
 	used = put_more(text, bytes, used, "],\"peak\":[");
 	for (uint32_t i = 0; i < EARS_SOUNDS; i++)
 		used = put_more(text, bytes, used, "%s%.5f", i ? "," : "", (double)now.peak[i]);
-	return put_more(text, bytes, used, "]");
+	return put_more(text, bytes, used, "],\"hears\":%s,\"pairs\":%u,\"why\":\"%s\"", now.hears ? "true" : "false",
+		(unsigned)now.pairs, now.why);
 }

@@ -11,7 +11,7 @@
 #                       what the Kinect sees, into local/seen/; depth-raw, colour-raw: as the sensor sent it
 #   press a,down,lb+rb [hold ms] [gap ms]
 #                       presses buttons in turn: a b x y up down left right start back lb rb
-#   set <name> <n>      changes a setting for this run: speed, tilt_hz
+#   set <name> <n>      changes a setting for this run: speed, tilt_hz, clap_over, clap_least (src/tune.h)
 #   do <name> [value]   one of the coach's own commands:
 #                         screen home|detail|pulse|progress|settings|kinect
 #                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
@@ -28,7 +28,8 @@
 #                                       see them; the camera isn't asked for anything
 #                         tilt -27..27  the Kinect's motor turns its head to so many degrees above level
 #                         ears off|ask|once|on  whether there are microphones; a piece of 16 ms; how loud it is
-#                                       all the time (the sound itself is kept nowhere)
+#                                       all the time, and that two claps start a workout, pause it and carry on
+#                                       (the sound itself is kept nowhere)
 #   push <file.xex>     sends it a new build, which it starts (mac/deploy.sh does this with the latest one)
 #   relaunch [--force]  starts the app again; --force even if its picture stands still
 #   exit                ends the app, back to Aurora
@@ -40,7 +41,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,39s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,40s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift

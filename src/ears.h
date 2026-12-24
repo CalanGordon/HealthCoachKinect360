@@ -1,5 +1,6 @@
 // The Kinect's four microphones, by the call of xam's that games use (src/ears.c says where its shape comes from). It asks
-// for nothing until it is told to, and keeps no sound: only how loud each microphone is.
+// for nothing until it is told to, and keeps no sound: only how loud each microphone is, and whether somebody has clapped twice
+// (src/claps.h).
 
 #ifndef APP_EARS_H
 #define APP_EARS_H
@@ -38,12 +39,20 @@ typedef struct {
 	// How loud each is, smoothed, and the most it was of late, as shares of the loudest there can be.
 	float loud[EARS_SOUNDS];
 	float peak[EARS_SOUNDS];
+	// Whether claps are heard: the sound flows, and a microphone gives some. How often somebody has clapped twice since the app
+	// began, when the first clap of the last two was, by clock_seconds, and what became of the last sharp sound.
+	bool hears;
+	uint32_t pairs;
+	double pair_at;
+	const char *why;
 } EarsState;
 
 void ears_open(void);
 // Has the thread rest, and waits a moment for what it has asked for to come back.
 void ears_close(void);
 void ears_go(EarsStep to);
+// Whether the coach's exercise has the player clap, so that two claps need more quiet about them.
+void ears_clapping(bool on);
 // The same for the live link: "ears" and "off", "ask", "once" or "on". False for anything else.
 bool ears_command(const char *name, const char *value);
 void ears_read(EarsState *state);

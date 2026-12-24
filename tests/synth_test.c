@@ -113,6 +113,19 @@ int main(void)
 			(double)heard.step);
 		check(heard.sound && heard.peak > 0.04f && heard.peak < 0.98f && heard.step < 0.30f, what);
 	}
+	// Without its clap the driving music is still about as loud, but not the same.
+	Heard with[2];
+	for (int listening = 0; listening < 2; listening++) {
+		synth_start(&synth);
+		synth_listen(&synth, listening);
+		synth_music(&synth, MUSIC_DRIVE, false);
+		(void)listen(2.0);
+		with[listening] = listen(16.0);
+	}
+	const double less = decibels(with[0].rms) - decibels(with[1].rms);
+	(void)put(what, sizeof what, "music without its clap is %.2f dB softer", less);
+	printf("%s\n", what);
+	check(less > 0.0 && less < 1.0, what);
 	// Changing from one music to another, and the end of it all.
 	synth_start(&synth);
 	synth_music(&synth, MUSIC_DRIVE, false);

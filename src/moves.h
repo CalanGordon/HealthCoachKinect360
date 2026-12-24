@@ -83,6 +83,8 @@ typedef struct {
 } Move;
 
 const Move *move_get(MoveId id);
+// Whether the hands clap in it.
+bool move_claps(MoveId id);
 // How full the lungs are t of the way through MOVE_BREATHE, 0 to 1.
 float move_breath(float t);
 // How the figure is looked at for a move: a sided one from the side it is done on. `x` and `y` are where the middle of

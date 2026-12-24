@@ -192,6 +192,11 @@ void synth_music(Synth *synth, Music music, bool resting)
 	synth->resting = resting;
 }
 
+void synth_listen(Synth *synth, bool on)
+{
+	synth->listening = on;
+}
+
 void synth_hush(Synth *synth)
 {
 	synth->to_master = 0.0f;
@@ -248,7 +253,7 @@ static void play_step(Synth *synth, const Tune *tune, uint32_t offset)
 		thump(synth, BUS_BEAT, offset, 0.62f * beat_level, 47.0f, 0.26f);
 		synth->duck_at = offset;
 	}
-	if (tune->clap[at] == 'x' && beat_level > 0.02f) {
+	if (tune->clap[at] == 'x' && beat_level > 0.02f && !synth->listening) {
 		add_note(synth, &(Tone){ .wave = WAVE_NOISE, .bus = BUS_BEAT, .pitch = 7.0f, .hold = 0.012f, .rise = 0.001f,
 			.fall = 0.13f, .level = 0.13f * beat_level, .echo = 0.15f }, offset);
 	}
