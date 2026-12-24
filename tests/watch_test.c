@@ -101,15 +101,28 @@ static void check(bool good, const char *what)
 		printf("FAIL: %s\n", what);
 }
 
-// A picture for the camera to give.
-static void take(Film *film)
+// The pictures that the camera will give, and the way up in each. They are drawn before anything else runs, as the thread that
+// draws somebody for the watch does so with the same things (src/scene.c).
+enum { PICTURES = 120 };
+static uint16_t drawn[PICTURES][OUTLINE_PLACES];
+static Vec ups[PICTURES];
+
+static void draw_all(Film *film)
 {
-	static uint16_t mm[OUTLINE_PLACES];
-	Skeleton placed;
-	film_next(film, 1.0 / 30.0, mm, &placed);
-	const Vec up = scene_up(&film->scene);
+	film_start(film);
+	for (uint32_t i = 0; i < PICTURES; i++) {
+		Skeleton placed;
+		film_next(film, 1.0 / 30.0, drawn[i], &placed);
+		ups[i] = scene_up(&film->scene);
+	}
+}
+
+// The camera gives the next one.
+static void take(void)
+{
 	pthread_mutex_lock(&lock);
-	memcpy(taken, mm, sizeof mm);
+	const Vec up = ups[number % PICTURES];
+	memcpy(taken, drawn[number % PICTURES], sizeof taken);
 	number++;
 	// The sensor's own counts, its x left as it is unknown.
 	gravity[0] = 30;
@@ -133,6 +146,7 @@ int main(void)
 {
 	char text[1024];
 	static Film film;
+	draw_all(&film);
 	check(player_watch_see() == NULL, "nobody is seen before it starts");
 	check(!player_watch_command("drawn", "on"), "nor drawn");
 	player_watch_start();
@@ -193,11 +207,10 @@ int main(void)
 	(void)xsdk_thread_sleep(1300);
 
 	// The camera's pictures, with the way up from the accelerometer.
-	film_start(&film);
 	task.turn = 2;
 	player_watch_set(&task);
 	for (uint32_t i = 0; i < 75; i++) {
-		take(&film);
+		take();
 		(void)xsdk_thread_sleep(28);
 	}
 	view = player_watch_see();
@@ -211,7 +224,7 @@ int main(void)
 	check(times_asked() == 0, "nobody asks for the camera's colour pictures unless told to");
 	check(player_watch_command("own-colours", "on") && !player_watch_command("own-colours", "maybe"), "now they are wanted");
 	for (uint32_t i = 0; i < 20; i++) {
-		take(&film);
+		take();
 		(void)xsdk_thread_sleep(28);
 	}
 	check(times_asked() > 5, "so they are asked for");
@@ -240,7 +253,7 @@ int main(void)
 	check(!own && view && view->mirror.own == 0.0f && !view->mirror.coloured, "and they go");
 	(void)player_watch_command("drawn", "off");
 	for (uint32_t i = 0; i < 20; i++) {
-		take(&film);
+		take();
 		(void)xsdk_thread_sleep(28);
 	}
 	(void)player_watch_describe(text, sizeof text);
