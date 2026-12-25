@@ -19,6 +19,11 @@ enum {
 	// A list may have one picture of so many dots.
 	DRAW_PICTURE_WIDTH = 320,
 	DRAW_PICTURE_HEIGHT = 240,
+	// And a small one besides, whose rows begin so many dots apart, as the GPU wants them to.
+	DRAW_SMALL_WIDTH = 160,
+	DRAW_SMALL_HEIGHT = 120,
+	DRAW_SMALL_PITCH = 192,
+	DRAW_SMALL_DOTS = DRAW_SMALL_HEIGHT * DRAW_SMALL_PITCH,
 	// The corners a hull may have.
 	DRAW_HULL_MAX = 128,
 };
@@ -37,8 +42,17 @@ typedef struct {
 
 // So many corners of triangles, three to each: of shapes, every corner in its own colour; of a colour's letters; or, in the
 // list's letters too, of what the picture lies on. Of that a draw has the one part of its colours alone, red, green or blue, as
-// the letters' shaders give the GPU one number a pixel; it is as opaque as `argb` is.
-typedef enum { DRAW_SHAPES, DRAW_LETTERS, DRAW_RED, DRAW_GREEN, DRAW_BLUE } DrawKind;
+// the letters' shaders give the GPU one number a pixel; it is as opaque as `argb` is. The small picture is drawn likewise.
+typedef enum {
+	DRAW_SHAPES,
+	DRAW_LETTERS,
+	DRAW_RED,
+	DRAW_GREEN,
+	DRAW_BLUE,
+	DRAW_SMALL_RED,
+	DRAW_SMALL_GREEN,
+	DRAW_SMALL_BLUE,
+} DrawKind;
 
 typedef struct {
 	DrawKind kind;
@@ -58,6 +72,8 @@ typedef struct {
 	// stays whoever's it is, and as it is until the list is drawn.
 	const uint32_t *picture;
 	uint32_t picture_first, picture_last;
+	// The small one likewise, DRAW_SMALL_DOTS of them.
+	const uint32_t *small;
 	// Triangles that found no room.
 	uint32_t dropped;
 	// What everything added from here on is faded by, 0 to 1, and moved by, pixels.
@@ -100,6 +116,8 @@ void draw_shape(DrawList *list, const float (*points)[2], uint32_t count, uint32
 // opaque. Nothing else may be drawn in between.
 void draw_picture_strip(DrawList *list, const DrawLetter *above, const DrawLetter *below, uint32_t count);
 void draw_picture(DrawList *list, const uint32_t *picture, uint32_t first, uint32_t last, float share);
+// The whole small picture over a rectangle, `share` as opaque. Not between those two either.
+void draw_small(DrawList *list, const uint32_t *small, float x, float y, float width, float height, float share);
 
 // One line, its baseline at y; returns its width.
 float draw_text(DrawList *list, FontFace face, float x, float y, DrawAlign align, uint32_t argb, const char *utf8);

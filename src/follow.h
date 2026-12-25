@@ -34,6 +34,16 @@ enum {
 	SHOWN_MAX = 12,
 };
 
+// The parts of a body that are told apart in a picture; those of the limbs are the left one's, too.
+enum {
+	PART_NONE,
+	PART_HEAD,
+	PART_TRUNK,
+	PART_ARM,
+	PART_LEG = PART_ARM + 2,
+	PARTS = PART_LEG + 2,
+};
+
 typedef struct {
 	// Whether the player is found; and how badly the figure fits what is seen, 0 for perfectly to about 1.
 	bool found;
@@ -103,9 +113,11 @@ typedef struct {
 	float usual;
 	// Which of the other starts comes next.
 	uint32_t turn;
-	// For each place of the picture the nearest that is the player's, and the cone each of the player's belongs to.
+	// For each place of the picture the nearest that is the player's, and the cone each of the player's belongs to, by where the
+	// figure was expected to be; and whether those are the last picture's, and of a figure that was followed and not begun anew.
 	uint16_t nearest[OUTLINE_PLACES];
 	uint8_t label[OUTLINE_PLACES];
+	bool labelled;
 	Points points;
 	// Places spread evenly over the player, for telling a good start from a bad one.
 	Points sample;
@@ -117,6 +129,12 @@ void follow_start(Follower *follower);
 bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed);
 // Whether a place of the player's in that picture belongs to their head or trunk, and not to an arm or a leg.
 bool follow_is_trunk(const Follower *follower, uint32_t place);
+// Whether the figure fits well enough to say where the player's limbs are; and which part of them, PART_NONE if that isn't
+// known, a place of the player's in that picture shows.
+bool follow_fits(const Follower *follower);
+uint32_t follow_part(const Follower *follower, uint32_t place);
+// Whether they are still there, but so much of them is behind somebody or something nearer that the picture is no good look at them.
+bool follow_hidden(const Follower *follower, const Outline *outline);
 // Where the player's limbs were in that picture; how many, or 0 of somebody who isn't found or whom the figure fits badly.
 uint32_t follow_limbs(const Follower *follower, OutlineLimb limbs[OUTLINE_LIMBS]);
 // The body as src/figure.h's skeleton, where it stands in the room.

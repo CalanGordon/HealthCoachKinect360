@@ -17,6 +17,10 @@ enum {
 	OUTLINE_PLACES = DEPTH_ROWS * DEPTH_COLUMNS,
 	OUTLINE_SILENT = UINT16_MAX,
 	OUTLINE_LIMBS = 15,
+	// The groups of places that are something that has come to stand before the room, or looks like a person and has been there from
+	// the first; and those of somebody else who has come.
+	OUTLINE_THING = UINT16_MAX - 2,
+	OUTLINE_SOMEBODY = UINT16_MAX - 1,
 };
 
 // A limb, or a part of the trunk: the line through it, and how far the skin is from that.
@@ -42,6 +46,9 @@ typedef struct {
 	float high;
 	FloorKnown floor;
 	uint32_t under;
+	// Whether the sensor is just being turned, or shaken, which whoever hands the pictures on tells: whatever stands in the room seems
+	// to sway then.
+	bool turns;
 
 	// The last picture, millimetres; where each of its places is, for those that say something; and 1 for the player's.
 	uint16_t mm[OUTLINE_PLACES];
@@ -94,6 +101,9 @@ typedef struct {
 	// Which group of neighbouring places each belongs to, 0 for none, and room to find them.
 	uint16_t group[OUTLINE_PLACES];
 	uint16_t queue[OUTLINE_PLACES];
+	// Whether the last picture said next to nothing, as when something covers the lens. It was passed over then: `mm`, `player` and
+	// `group` are those of one before.
+	bool dark;
 } Outline;
 
 void outline_start(Outline *outline);

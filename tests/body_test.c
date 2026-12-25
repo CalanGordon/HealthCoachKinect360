@@ -73,7 +73,7 @@ typedef struct {
 } Tally;
 
 // A film from SETTLING on, or the exercise in it alone.
-typedef enum { WHOLE, EXERCISE, PARTS } Part;
+typedef enum { WHOLE, EXERCISE, FILM_PARTS } Part;
 
 // Which exercises are put together.
 typedef enum { ON_FEET = 1, ON_MAT = 2, ANYWHERE = 3 } Where;
@@ -84,7 +84,7 @@ typedef struct {
 	bool done, mat;
 	// How far the player has turned at the exercise, radians.
 	float turned;
-	Tally tallies[PARTS][JOINTS];
+	Tally tallies[FILM_PARTS][JOINTS];
 	// How many pictures it has, and in how many the player wasn't found.
 	uint32_t pictures, lost;
 	// How often a joint of a player who was found was no number at all.

@@ -312,6 +312,8 @@ static void test_store(void)
 	store.level[WORKOUT_CORE] = 3;
 	store.music = 0;
 	store.rumble = false;
+	store.camera = true;
+	store.view = false;
 	store_add_pulse(&store, &(Pulse){ { today, 601 }, 64, false });
 	store_add_pulse(&store, &(Pulse){ { today, 700 }, 131, true });
 	check(store_resting_pulse(&store) && store_resting_pulse(&store)->bpm == 64, "the resting pulse is the resting one");
@@ -323,6 +325,8 @@ static void test_store(void)
 	check(store_parse(&again, "Health Coach 1\r\nlevel core 99\npulse 2026-13-01 10:00 70 rest\ndone rubbish\nset music 9 sounds 1 rumble 1") &&
 		again.level[WORKOUT_CORE] == 0 && again.pulse_count == 0 && again.done_count == 0 && again.music == 3,
 		"lines that make no sense are left out");
+	check(store_parse(&again, "Health Coach 1\nset music 1 sounds 3 rumble 0\n") && again.music == 1 && again.sounds == 3 && !again.rumble &&
+		again.view && !again.camera, "a file from before the camera and its view reads as ever: the camera is off, its view on");
 	for (int i = 0; i < STORE_DONE_MAX + 40; i++) {
 		const Done more = done_on(today + i, WORKOUT_GENTLE, 24 * 3600);
 		store_add_done(&store, &more);

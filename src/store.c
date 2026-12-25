@@ -14,6 +14,7 @@ void store_reset(Store *store)
 	store->music = 2;
 	store->sounds = 2;
 	store->rumble = true;
+	store->view = true;
 }
 
 // Room for one more at the end: the oldest goes when there is none.
@@ -77,8 +78,9 @@ static size_t write_when(char *text, size_t bytes, size_t used, const char *what
 
 size_t store_write(const Store *store, char *text, size_t bytes)
 {
-	size_t used = put(text, bytes, "%s\nset music %u sounds %u rumble %u\n", FIRST_LINE, (unsigned)store->music,
-		(unsigned)store->sounds, store->rumble ? 1u : 0u);
+	// The camera and its view have a line each, which builds from before them pass over.
+	size_t used = put(text, bytes, "%s\nset music %u sounds %u rumble %u\nset camera %u\nset view %u\n", FIRST_LINE,
+		(unsigned)store->music, (unsigned)store->sounds, store->rumble ? 1u : 0u, store->camera ? 1u : 0u, store->view ? 1u : 0u);
 	for (int i = WORKOUT_NONE + 1; i < WORKOUTS; i++) {
 		if (store->level[i] != 0)
 			used = put_more(text, bytes, used, "level %s %d\n", workout_key((WorkoutId)i), store->level[i]);
@@ -151,6 +153,10 @@ static void parse_line(Store *store, const char *line)
 		store->music = first <= 3 ? first : 3;
 		store->sounds = second <= 3 ? second : 3;
 		store->rumble = third != 0;
+	} else if (sscanf(line, "set camera %u", &first) == 1) {
+		store->camera = first != 0;
+	} else if (sscanf(line, "set view %u", &first) == 1) {
+		store->view = first != 0;
 	} else if (sscanf(line, "level %23s %d", key, &level) == 2) {
 		const WorkoutId id = workout_find(key);
 		if (id != WORKOUT_NONE && level >= LEVEL_LOWEST && level <= LEVEL_HIGHEST)

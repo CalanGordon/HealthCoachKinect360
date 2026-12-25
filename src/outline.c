@@ -46,8 +46,6 @@ enum {
 	FARTHER_MOST = 250,
 	// Whoever has been hidden for so many pictures has gone.
 	HIDDEN_MOST = 90,
-	// The group of places that are somebody else's.
-	OTHERS = UINT16_MAX - 1,
 };
 
 static const float BELOW = -2.7f;
@@ -695,22 +693,25 @@ static void mark_player(Outline *outline, const Group *groups, uint32_t count, u
 }
 
 // Marks the places of those who look like a person and aren't the player, and of whatever has come to stand before a room that
-// is known: none of it is the room, wherever that isn't known yet.
+// is known: none of it is the room, wherever that isn't known yet. But only what is both is somebody: else it may be a tree that
+// has stood there from the first picture on.
 static void mark_others(Outline *outline, const Group *groups, uint32_t count)
 {
-	bool is[GROUPS_MAX] = { false };
+	uint16_t is[GROUPS_MAX] = { 0 };
 	bool any = false;
 	for (uint32_t i = 1; i <= count; i++) {
 		if (groups[i].area <= 0.08f)
 			continue;
 		const Group whole = whole_of(groups, count, i);
-		is[i] = groups[i].ahead * 2 > groups[i].count || like_a_person(outline, &whole);
+		const bool person = like_a_person(outline, &whole);
+		const bool came = person ? whole.ahead * 2 > whole.count : groups[i].ahead * 2 > groups[i].count;
+		is[i] = person && came ? OUTLINE_SOMEBODY : person || came ? OUTLINE_THING : 0;
 		any = any || is[i];
 	}
 	for (uint32_t place = 0; any && place < OUTLINE_PLACES; place++) {
 		const uint32_t group = outline->group[place];
 		if (group && group <= count && is[group] && !outline->player[place])
-			outline->group[place] = OTHERS;
+			outline->group[place] = is[group];
 	}
 }
 
@@ -735,8 +736,9 @@ static bool was_here(const Outline *outline, uint32_t place)
 // whoever stands still sways, all of them together, now this way and now that, and no armchair does.
 static void watch_still(Outline *outline, bool new)
 {
-	// Once the room has been forgotten, so has where they were when they moved last.
-	const bool first = outline->pictures == 0;
+	// Once the room has been forgotten, so has where they were when they moved last; and that is no longer where a sensor that is
+	// turned sees them.
+	const bool first = outline->pictures == 0 || outline->turns;
 	uint32_t moved = 0;
 	int32_t nearer = 0;
 	uint32_t stayed = 0;
@@ -752,7 +754,8 @@ static void watch_still(Outline *outline, bool new)
 	}
 	const bool moves = !first && moved * 4 > outline->count;
 	outline->since = new ? 0 : outline->since + 1;
-	outline->sways = new || moves ? 0.0f : outline->sways + 0.2f * ((float)nearer / (float)(stayed ? stayed : 1) - outline->sways);
+	const float nearer_now = (float)nearer / (float)(stayed ? stayed : 1);
+	outline->sways = new || moves || first ? 0.0f : outline->sways + 0.2f * (nearer_now - outline->sways);
 	outline->alive = !new && (outline->alive || moves || fabsf(outline->sways) > SWAYS_LEAST);
 	const bool sways = fabsf(outline->sways - outline->swayed) > SWAYS_LEAST;
 	outline->swayed = new || moves || sways ? outline->sways : outline->swayed;
@@ -856,7 +859,8 @@ static void learn_place(Outline *outline, uint32_t place)
 		return;
 	}
 	const bool farther = room == OUTLINE_SILENT ? shows_room(outline, place) : mm > room;
-	const uint32_t wait = !room && outline->group[place] != OTHERS ? WAIT_FIRST : room && farther ? WAIT_FARTHER : WAIT_NEARER;
+	const bool others = outline->group[place] == OUTLINE_SOMEBODY || outline->group[place] == OUTLINE_THING;
+	const uint32_t wait = !room && !others ? WAIT_FIRST : room && farther ? WAIT_FARTHER : WAIT_NEARER;
 	if (++outline->stood[place] >= wait) {
 		outline->room[place] = (uint16_t)mm;
 		outline->stood[place] = 0;
@@ -903,7 +907,8 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 		if (now > before + FARTHER_MOST || (now && now + NEARER_MOST < before))
 			outline->player[place] = 0;
 	}
-	if (said < SAID_LEAST) {
+	outline->dark = said < SAID_LEAST;
+	if (outline->dark) {
 		outline->seen = false;
 		outline->unseen++;
 		outline->hidden = 0.0f;

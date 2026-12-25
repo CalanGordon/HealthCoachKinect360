@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "../src/aim.h"
+#include "../src/lead.h"
 #include "../src/app_log.h"
 #include "../src/files.h"
 #include "../src/guard.h"
@@ -313,6 +314,153 @@ static void test_words(void)
 	CHECK(tune_set("speed", 1));
 }
 
+// The camera starts with the app if it is wanted, and a start that stops the console isn't made twice.
+static void test_lead(void)
+{
+	Lead lead = { .going = false };
+	CHECK(lead_next(&lead, false, true) == LEAD_NOTHING && lead_next(&lead, true, false) == LEAD_NOTHING);
+	CHECK(lead_next(&lead, true, true) == LEAD_START && lead_next(&lead, true, true) == LEAD_NOTHING);
+	// Pulled out and put back, it isn't started from here again: its own thread does that.
+	CHECK(lead_next(&lead, true, false) == LEAD_NOTHING && lead_next(&lead, true, true) == LEAD_NOTHING);
+	CHECK(lead_next(&lead, false, true) == LEAD_STOP && lead_next(&lead, false, true) == LEAD_NOTHING);
+	CHECK(lead_next(&lead, true, true) == LEAD_START && lead_next(&lead, true, true) == LEAD_NOTHING);
+	// It is stopped with the sensor out, too, and isn't started again before that is back.
+	CHECK(lead_next(&lead, false, false) == LEAD_STOP && lead_next(&lead, true, false) == LEAD_NOTHING);
+	CHECK(lead_next(&lead, true, true) == LEAD_START);
+}
+
+// Whether the coach is told this for each second from the one to the other, both of them included.
+static bool tells(Lead *lead, LeadCamera camera, double from, double to, CoachCamera what)
+{
+	for (double now = from; now <= to; now += 1.0) {
+		camera.now = now;
+		if (lead_tell(lead, &camera) != what)
+			return false;
+	}
+	return true;
+}
+
+// The app begins with the camera on in the settings and a sensor that has long been ready, on a console that has been on for an hour.
+static void test_lead_begins(void)
+{
+	Lead lead = { .going = false };
+	LeadCamera camera = { .wanted = true, .ready = true, .answers = true };
+	CHECK(tells(&lead, camera, 3600.0, 3605.0, COACH_CAMERA_STARTING) && lead_next(&lead, true, true) == LEAD_START);
+	camera.asked = true;
+	CHECK(tells(&lead, camera, 3606.0, 3640.0, COACH_CAMERA_STARTING) && tells(&lead, camera, 3641.0, 3700.0, COACH_CAMERA_SILENT));
+	// A kernel without the call, or a thread that never came to be: that isn't put down to the settings.
+	lead = (Lead){ .going = false };
+	camera.asked = false;
+	camera.answers = false;
+	CHECK(tells(&lead, camera, 3600.0, 3605.0, COACH_CAMERA_SILENT) && lead_next(&lead, true, true) == LEAD_START);
+	camera.asked = true;
+	CHECK(tells(&lead, camera, 3606.0, 3700.0, COACH_CAMERA_SILENT));
+}
+
+// What the coach is told while no picture comes, as it stands in a home's evening.
+static void test_lead_tell(void)
+{
+	Lead lead = { .going = false };
+	LeadCamera camera = { .ready = true, .answers = true };
+	CHECK(tells(&lead, camera, 100.0, 200.0, COACH_CAMERA_OFF));
+	// Turned on in the settings, it is starting from the first frame on, and until its pictures say something: 5 s after the start.
+	camera.wanted = true;
+	CHECK(tells(&lead, camera, 201.0, 201.0, COACH_CAMERA_STARTING) && lead_next(&lead, true, true) == LEAD_START);
+	camera.asked = true;
+	CHECK(tells(&lead, camera, 202.0, 204.0, COACH_CAMERA_STARTING));
+	camera.sends = true;
+	camera.open = true;
+	CHECK(tells(&lead, camera, 205.0, 206.0, COACH_CAMERA_STARTING));
+	// The first picture is counted a moment before what was made of it is there.
+	camera.pictures = 2;
+	CHECK(tells(&lead, camera, 207.0, 207.0, COACH_CAMERA_STARTING));
+	camera.seen = true;
+	camera.pictures = LEAD_FIRST_PICTURES - 1;
+	CHECK(tells(&lead, camera, 208.0, 216.0, COACH_CAMERA_STARTING));
+	// From then on one that says nothing isn't put down to that any longer, for however long it goes on.
+	camera.pictures = LEAD_FIRST_PICTURES;
+	CHECK(tells(&lead, camera, 217.0, 900.0, COACH_CAMERA_STOPPED));
+
+	// They stop: for a while they may come back.
+	camera.seen = false;
+	CHECK(tells(&lead, camera, 901.0, 940.0, COACH_CAMERA_STOPPED) && tells(&lead, camera, 941.0, 990.0, COACH_CAMERA_SILENT));
+	camera.seen = true;
+	CHECK(tells(&lead, camera, 991.0, 1000.0, COACH_CAMERA_STOPPED));
+	// The sensor is pulled out for some minutes, and then warms up and is started again by the camera's own thread. The pictures of
+	// the start before are still counted, but it isn't open yet.
+	camera.seen = false;
+	camera.ready = false;
+	camera.open = false;
+	camera.sends = false;
+	CHECK(tells(&lead, camera, 1001.0, 1300.0, COACH_CAMERA_STARTING));
+	camera.ready = true;
+	CHECK(tells(&lead, camera, 1301.0, 1340.0, COACH_CAMERA_STARTING) && tells(&lead, camera, 1341.0, 1342.0, COACH_CAMERA_SILENT));
+
+	// Turned off, it is stopping until it has come to rest, and then off; and turned on again, starting, not stopped.
+	camera.wanted = false;
+	CHECK(lead_next(&lead, false, true) == LEAD_STOP);
+	camera.asked = false;
+	camera.sends = true;
+	camera.stops = true;
+	CHECK(tells(&lead, camera, 1343.0, 1346.0, COACH_CAMERA_STOPPING));
+	camera.sends = false;
+	camera.stops = false;
+	CHECK(tells(&lead, camera, 1347.0, 1400.0, COACH_CAMERA_OFF));
+	camera.wanted = true;
+	CHECK(tells(&lead, camera, 1401.0, 1401.0, COACH_CAMERA_STARTING) && lead_next(&lead, true, true) == LEAD_START);
+	camera.asked = true;
+	camera.pictures = 9000;
+	CHECK(tells(&lead, camera, 1402.0, 1440.0, COACH_CAMERA_STARTING) && tells(&lead, camera, 1441.0, 1443.0, COACH_CAMERA_SILENT));
+	camera.open = true;
+	camera.pictures = 40;
+	camera.seen = true;
+	CHECK(tells(&lead, camera, 1444.0, 1445.0, COACH_CAMERA_STARTING));
+
+	// Stopped over the link since, it is off, though the settings want it; and one that is only being tried isn't.
+	camera.asked = false;
+	camera.open = false;
+	camera.sends = false;
+	camera.seen = false;
+	CHECK(tells(&lead, camera, 1446.0, 1500.0, COACH_CAMERA_OFF));
+	camera.sends = true;
+	CHECK(tells(&lead, camera, 1501.0, 1600.0, COACH_CAMERA_IDLE));
+	// A kernel that has no such call, or never came back from one, doesn't answer; but nobody asks while it is off.
+	camera.answers = false;
+	camera.sends = false;
+	CHECK(tells(&lead, camera, 1601.0, 1601.0, COACH_CAMERA_OFF));
+	camera.asked = true;
+	CHECK(tells(&lead, camera, 1602.0, 1603.0, COACH_CAMERA_SILENT));
+	// One that is turned off while the kernel keeps its thread never comes to rest; and turned on again it is no nearer to a start.
+	camera.wanted = false;
+	CHECK(lead_next(&lead, false, true) == LEAD_STOP);
+	camera.asked = false;
+	camera.stops = true;
+	CHECK(tells(&lead, camera, 1604.0, 1700.0, COACH_CAMERA_SILENT));
+	camera.wanted = true;
+	camera.stops = false;
+	CHECK(tells(&lead, camera, 1701.0, 1702.0, COACH_CAMERA_SILENT) && lead_next(&lead, true, true) == LEAD_START);
+}
+
+// Told over the link to start and to go no further, it is starting, and then it is on.
+static void test_lead_link(void)
+{
+	Lead lead = { .going = false };
+	LeadCamera camera = { .ready = true, .answers = true };
+	CHECK(tells(&lead, camera, 100.0, 110.0, COACH_CAMERA_OFF));
+	camera.starts = true;
+	CHECK(tells(&lead, camera, 111.0, 130.0, COACH_CAMERA_STARTING));
+	camera.answers = false;
+	CHECK(tells(&lead, camera, 131.0, 140.0, COACH_CAMERA_SILENT));
+	camera.answers = true;
+	camera.sends = true;
+	CHECK(tells(&lead, camera, 141.0, 142.0, COACH_CAMERA_IDLE));
+	camera.starts = false;
+	CHECK(tells(&lead, camera, 143.0, 200.0, COACH_CAMERA_IDLE));
+	// Told to rest while it was still being started.
+	camera = (LeadCamera){ .ready = true, .answers = true, .stops = true, .starts = true };
+	CHECK(tells(&lead, camera, 201.0, 220.0, COACH_CAMERA_STOPPING));
+}
+
 // The Kinect's motor gets no more to do than its maker allows.
 static void test_aim(void)
 {
@@ -353,6 +501,10 @@ static void test_aim(void)
 
 int main(void)
 {
+	test_lead();
+	test_lead_begins();
+	test_lead_tell();
+	test_lead_link();
 	test_aim();
 	test_sha256();
 	test_link_parse();

@@ -16,6 +16,9 @@
 #                         screen home|detail|pulse|progress|settings|kinect
 #                         open <workout>, level -4..5, start [workout], step <n>, skip, back, pause, carry-on
 #                         practice on, practice off (in between, nothing it does is kept)
+#                         view on|off   what the Kinect sees, in a corner of a workout; it is kept, as Y keeps it
+#                         kinect-camera on|off
+#                                       whether the camera starts with the app, as in the settings; it is kept, too
 #                         camera off|state|title|start|table|packed|depth|colour
 #                                       asks the Kinect's camera for everything up to that
 #                         camera-ask title|version|registration|timing|counts|event
@@ -46,7 +49,7 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-usage() { sed -n '2,45s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '2,48s/^# \{0,1\}//p' "$0"; }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift

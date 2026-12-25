@@ -94,6 +94,10 @@ static const Cone cones[CONES] = {
 	{ JOINT_ANKLE + 1, JOINT_TOE + 1, -0.35f, JOINT_TOE + 1, JOINT_TOE + 1, 0.0f, 0.040f, 0.031f },
 };
 
+// The part of the body that each cone is of; none for what no cone explains.
+static const uint8_t cone_part[CONES + 1] = { PART_HEAD, PART_TRUNK, PART_TRUNK, PART_TRUNK, PART_TRUNK, PART_ARM, PART_ARM,
+	PART_ARM + 1, PART_ARM + 1, PART_LEG, PART_LEG, PART_LEG, PART_LEG + 1, PART_LEG + 1, PART_LEG + 1, PART_NONE };
+
 // How many points each cone gets, and what no cone explains.
 static const uint8_t quotas[CONES + 1] = { 20, 22, 18, 18, 12, 16, 22, 16, 22, 18, 18, 10, 18, 18, 10, 56 };
 
@@ -1324,6 +1328,7 @@ static void go_on(Follower *follower, const Outline *outline, const Skeleton *tr
 		jumped = try_other(follower, outline, tries, count, turn, best, &off) || jumped;
 	}
 	follower->settled = jumped ? 0 : follower->settled + 1;
+	follower->labelled = !jumped;
 	for (uint32_t i = 0; i < JOINTS; i++) {
 		// Where the figure was begun anew, or an arm put another way, nothing has moved.
 		const Vec way = vec_sub(best[i], follower->joint[i]);
@@ -1339,6 +1344,7 @@ static void go_on(Follower *follower, const Outline *outline, const Skeleton *tr
 bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed)
 {
 	passed = fminf(fmaxf(passed, 0.010f), 0.200f);
+	follower->labelled = false;
 	// Whoever somebody walks past is still there, and does what can't be told.
 	if (outline->hidden > HIDDEN_MUCH)
 		return follower->body.found;
@@ -1381,10 +1387,25 @@ bool follow_is_trunk(const Follower *follower, uint32_t place)
 	return follower->label[place] < ARM_CONES;
 }
 
+bool follow_fits(const Follower *follower)
+{
+	return follower->body.found && follower->lost <= LOST_SOME && follower->body.off <= FITS_MOST;
+}
+
+uint32_t follow_part(const Follower *follower, uint32_t place)
+{
+	return follower->labelled ? cone_part[follower->label[place]] : PART_NONE;
+}
+
+bool follow_hidden(const Follower *follower, const Outline *outline)
+{
+	return follower->body.found && outline->hidden > HIDDEN_MUCH;
+}
+
 uint32_t follow_limbs(const Follower *follower, OutlineLimb limbs[OUTLINE_LIMBS])
 {
 	_Static_assert((int)CONES == (int)OUTLINE_LIMBS, "a limb for each cone");
-	if (!follower->body.found || follower->lost > LOST_SOME || follower->body.off > FITS_MOST)
+	if (!follow_fits(follower))
 		return 0;
 	Laid laid[CONES];
 	lay(follower->joint, follower->body.size, laid);

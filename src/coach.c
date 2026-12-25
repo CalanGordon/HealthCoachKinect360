@@ -63,6 +63,7 @@ static void go(Coach *coach, Screen screen)
 	coach->screen = screen;
 	coach->screen_age = 0.0;
 	coach->leaving = false;
+	coach->leave_age = 0.0;
 	coach->touched = coach->input.now;
 }
 
@@ -196,9 +197,36 @@ static void watch_player(Coach *coach, CoachOutput *output)
 		play(output, SOUND_TAP);
 }
 
+// Whether the corner is to be there: where the settings want it, and beside the camera's own row in any case, as it shows how that
+// goes.
+static bool wants_view(const Coach *coach)
+{
+	return coach->store.view || (coach->screen == SCREEN_SETTINGS && coach->setting == SETTING_CAMERA);
+}
+
+bool coach_shows_view(const Coach *coach)
+{
+	if (coach->view_share <= 0.0f)
+		return false;
+	return coach->screen == SCREEN_DETAIL || coach->screen == SCREEN_PLAYER ||
+		(coach->screen == SCREEN_SETTINGS && (coach->setting == SETTING_CAMERA || coach->setting == SETTING_VIEW));
+}
+
+// Y does it wherever the corner may be, whatever else goes on there.
+static void turn_view(Coach *coach, CoachOutput *output)
+{
+	if (!(coach->input.pressed & PAD_Y))
+		return;
+	coach->store.view = !coach->store.view;
+	output->keep = true;
+	play(output, SOUND_PICK);
+}
+
 static void set_task(const Coach *coach, CoachOutput *output)
 {
-	output->task = (PlayerTask){ .move = MOVE_NONE, .side = LEFT, .turn = coach->turn, .counting = counting(coach) };
+	// The picture is wanted until the corner has faded, too.
+	output->task = (PlayerTask){ .move = MOVE_NONE, .side = LEFT, .turn = coach->turn, .counting = counting(coach),
+		.sight = wants_view(coach) || coach->view_share > 0.0f || coach->screen == SCREEN_KINECT };
 	if (coach->screen == SCREEN_PLAYER) {
 		// During a rest that is the move to come, which the player gets ready for.
 		output->task.move = session_step(&coach->session)->move;
@@ -217,6 +245,7 @@ bool coach_claps(const Coach *coach)
 static void open_kinect(Coach *coach)
 {
 	coach->thuds_from = coach->input.kinect.thuds;
+	coach->mirror_shown = false;
 	forget_turns(coach);
 	go(coach, SCREEN_KINECT);
 }
@@ -315,6 +344,7 @@ static void pick_menu(Coach *coach, CoachOutput *output)
 static void step_player(Coach *coach, CoachOutput *output)
 {
 	const CoachInput *const input = &coach->input;
+	turn_view(coach, output);
 	if (coach->menu_open) {
 		if (input->repeated & (PAD_UP | PAD_DOWN)) {
 			coach->menu = (coach->menu + (input->repeated & PAD_DOWN ? 1 : MENU_ITEMS - 1)) % MENU_ITEMS;
@@ -364,8 +394,12 @@ static void step_home(Coach *coach, CoachOutput *output)
 {
 	const uint16_t pressed = coach->input.pressed;
 	if (coach->leaving) {
+		// Once they have said so the app is on its way out, and only waits for the camera.
+		if (coach->leave_age > 0.0)
+			return;
 		if (pressed & PAD_A) {
 			output->leave = true;
+			coach->leave_age = coach->age;
 			play(output, SOUND_BACK);
 		} else if (pressed & (PAD_B | PAD_BACK)) {
 			coach->leaving = false;
@@ -404,6 +438,7 @@ static void step_home(Coach *coach, CoachOutput *output)
 static void step_detail(Coach *coach, CoachOutput *output)
 {
 	const uint16_t repeated = coach->input.repeated;
+	turn_view(coach, output);
 	if (repeated & (PAD_LEFT | PAD_RIGHT)) {
 		const int before = coach->level;
 		coach->level += repeated & PAD_RIGHT ? 1 : -1;
@@ -511,6 +546,11 @@ static void step_settings(Coach *coach, CoachOutput *output)
 		if (coach->setting == SETTING_RUMBLE) {
 			store->rumble = !store->rumble;
 			shake(coach, output, 0.6f, 0.4f, 250);
+		} else if (coach->setting == SETTING_CAMERA) {
+			store->camera = !store->camera;
+			coach->camera_blamed = false;
+		} else if (coach->setting == SETTING_VIEW) {
+			store->view = !store->view;
 		} else {
 			uint32_t *const level = coach->setting == SETTING_MUSIC ? &store->music : &store->sounds;
 			// A goes round; left and right stop at the ends.
@@ -541,6 +581,10 @@ static void step_kinect(Coach *coach, CoachOutput *output)
 	if (coach->input.player && coach->input.pressed & PAD_Y) {
 		output->look_again = true;
 		say(coach, "Looking at the room again");
+		play(output, SOUND_PICK);
+	}
+	if (coach->input.player && coach->input.pressed & PAD_A) {
+		coach->mirror_shown = !coach->mirror_shown;
 		play(output, SOUND_PICK);
 	}
 	if (coach->input.pressed & (PAD_B | PAD_BACK)) {
@@ -599,7 +643,8 @@ static void aim_stage(Coach *coach, bool now)
 	Stage *const stage = &coach->stage;
 	switch (coach->screen) {
 	case SCREEN_DETAIL:
-		stage_aim(stage, 900.0f, 520.0f, 226.0f, colour, now);
+		// Beside what the Kinect sees there is less room.
+		stage_aim(stage, coach->store.view ? 740.0f : 900.0f, 520.0f, coach->store.view ? 208.0f : 226.0f, colour, now);
 		stage_show(stage, coach->moves[coach->move_at], LEFT);
 		break;
 	case SCREEN_PLAYER: {
@@ -681,6 +726,7 @@ void coach_step(Coach *coach, const CoachInput *input, CoachOutput *output)
 	coach->choice_at = glide(coach->choice_at, (float)coach->choice, input->passed);
 	coach->menu_at = glide(coach->menu_at, (float)coach->menu, input->passed);
 	coach->setting_at = glide(coach->setting_at, (float)coach->setting, input->passed);
+	coach->view_share = towards(coach->view_share, wants_view(coach), (float)input->passed, 0.3f);
 	const uint32_t wanted = accent_for(coach);
 	const uint32_t mixed = argb_mix(coach->accent, wanted, 1.0f - expf(-7.0f * (float)input->passed));
 	coach->accent = mixed == coach->accent ? wanted : mixed;
@@ -749,6 +795,7 @@ void coach_open(Coach *coach, const char *kept, const CoachResume *resume, const
 		}
 	}
 	coach->choice_at = (float)coach->choice;
+	coach->view_share = coach->store.view ? 1.0f : 0.0f;
 	coach->accent = accent_for(coach);
 	aim_stage(coach, true);
 }
@@ -770,7 +817,7 @@ void coach_resume(const Coach *coach, CoachResume *resume)
 // From the live link --------------------------------------------------------------------------------------------------
 
 static const char *const commands[] = { "screen", "open", "start", "level", "step", "skip", "back", "pause", "carry-on",
-	"advice", "practice" };
+	"advice", "practice", "kinect-camera", "view" };
 
 bool coach_knows(const char *name)
 {
@@ -817,6 +864,16 @@ static bool obey(Coach *coach, const char *name, const char *value, CoachOutput 
 	}
 	if (strcmp(name, "practice") == 0)
 		return practise(coach, value);
+	if (strcmp(name, "kinect-camera") == 0 || strcmp(name, "view") == 0) {
+		bool *const set = strcmp(name, "view") == 0 ? &coach->store.view : &coach->store.camera;
+		const bool on = strcmp(value, "on") == 0;
+		if (!on && strcmp(value, "off") != 0)
+			return false;
+		output->keep = output->keep || on != *set;
+		*set = on;
+		coach->camera_blamed = coach->camera_blamed && !coach->store.camera;
+		return true;
+	}
 	if (strcmp(name, "advice") == 0) {
 		advice_for(&coach->store, coach->input.when, &coach->advice);
 		return true;
@@ -858,13 +915,15 @@ size_t coach_state(const Coach *coach, char *text, size_t bytes)
 	int date;
 	day_date(when.day, &year, &month, &date);
 	size_t used = put(text, bytes, ",\"screen\":\"%s\",\"workout\":\"%s\",\"level\":%d,\"clock\":\"%04d-%02d-%02d %02u:%02u\","
-		"\"done\":%u,\"streak\":%u,\"pulses\":%u,\"advice\":\"%s\",\"music\":%u,\"sounds\":%u,\"rumble\":%s,\"practice\":%s",
+		"\"done\":%u,\"streak\":%u,\"pulses\":%u,\"advice\":\"%s\",\"music\":%u,\"sounds\":%u,\"rumble\":%s,\"kinect_camera\":%s,"
+		"\"view\":%s,\"practice\":%s",
 		screen_name(coach->screen), workout_key(playing ? session->plan.workout : coach->workout),
 		playing ? session->plan.level : coach->level, year, month, date, (unsigned)(when.minute / 60),
 		(unsigned)(when.minute % 60), (unsigned)coach->store.done_count,
 		(unsigned)store_streak(&coach->store, when.day), (unsigned)coach->store.pulse_count,
 		workout_key(coach->advice.workout), (unsigned)coach->store.music, (unsigned)coach->store.sounds,
-		coach->store.rumble ? "true" : "false", coach->practice ? "true" : "false");
+		coach->store.rumble ? "true" : "false", coach->store.camera ? "true" : "false", coach->store.view ? "true" : "false",
+		coach->practice ? "true" : "false");
 	if (playing) {
 		static const char *const kinds[] = { [STEP_READY] = "ready", [STEP_WORK] = "work", [STEP_REST] = "rest" };
 		const Step *const step = session_step(session);

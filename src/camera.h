@@ -60,10 +60,15 @@ typedef struct {
 } CameraStream;
 
 typedef struct {
-	// Whether the kernel has the call; how far the app has gone, and how far it was asked to go.
+	// Whether the kernel has the call; how far the app has gone, which step it is just taking, the same if none, and how far it was
+	// asked to go; whether it is at something that might stop the console (camera_marks); and whether a request has kept the thread for
+	// so long that it isn't coming back.
 	bool known;
 	CameraStep step;
+	CameraStep taking;
 	CameraStep goal;
+	bool trying;
+	bool hangs;
 	// Whether it begins again by itself, and whether xam has taken it that the app uses the Kinect.
 	bool keep;
 	bool told;
@@ -86,6 +91,13 @@ typedef struct {
 	uint32_t said;
 	uint32_t work_us;
 } CameraState;
+
+// For whoever keeps a mark on the disk while something is done that might stop the console, so that the next run knows. The camera's
+// own thread calls `before` right before a run's first question to the kernel's call and before it begins with a start, both of which
+// it lets be unless that says yes, before a stop and before a word to xam; and `after` once that has gone well: the question has come
+// back, pictures have come for 10 s, or the sensor is at rest again and the driver has nothing of the app's. To be told before
+// camera_open; without it nothing is called.
+void camera_marks(bool (*before)(void), void (*after)(void));
 
 // Finds the kernel's call and starts the thread; asks the camera nothing.
 void camera_open(void);

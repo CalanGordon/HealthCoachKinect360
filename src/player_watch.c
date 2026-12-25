@@ -33,8 +33,10 @@ static const double PICTURE_SECONDS = 1.0 / 30.0;
 // may be another.
 static const double PATIENCE_SECONDS = 1.0;
 static const double AWAY_SECONDS = 60.0;
-// How far the joints of somebody drawn may be off on average, metres.
+// How far the joints of somebody drawn may be off on average, metres; and how many of their parts in a hundred that the sensor
+// sees must be marked as what they are.
 static const float JOINTS_OFF_MOST = 0.08f;
+static const uint32_t MARKED_LEAST = 85;
 // How far the drawn colour lens lies from the usual one, aside and down, and how near to that it must be found, places of the
 // colour picture.
 static const float DRAWN_ASIDE = 7.0f;
@@ -54,8 +56,13 @@ typedef struct {
 	// The lens above the floor, metres, and how far it looks down and leans to its left, degrees, by the floor; and by the
 	// accelerometer.
 	float high, down, lean, meter_down;
-	// How far a drawn player's joints are off, metres.
+	// How far a drawn player's joints are off, metres; how many of their parts the sensor sees, and how many of those are marked
+	// as what they are.
 	float joints_off;
+	uint32_t parts, parts_right;
+	// What the picture of all that the sensor sees tells of them.
+	SightFound sight;
+	SightSure part[PARTS];
 	// How much of the player's own colours shows, and how long they take; the colour lens as it was found last, if it was; how many
 	// looks have said something; and by how much what fits best by the latest of them beats every other lens, be it shifted
 	// otherwise or mirrored. That may be another one than was found last.
@@ -242,20 +249,63 @@ static float joints_off(const Body *body, const Vec joint[JOINTS])
 	return sum / JOINTS;
 }
 
+// Holds the middles of a drawn player's limbs, trunk and head, as far as the sensor sees them, against what they are marked as.
+static void check_parts(const Player *player, const Picture *picture, Told *now)
+{
+	static const struct {
+		uint8_t from, to, part;
+	} bones[] = { { JOINT_HEAD, JOINT_HEAD, PART_HEAD }, { JOINT_CHEST, JOINT_WAIST, PART_TRUNK },
+		{ JOINT_SHOULDER, JOINT_ELBOW, PART_ARM }, { JOINT_ELBOW, JOINT_HAND, PART_ARM }, { JOINT_HIP, JOINT_KNEE, PART_LEG },
+		{ JOINT_KNEE, JOINT_ANKLE, PART_LEG } };
+	now->parts = 0;
+	now->parts_right = 0;
+	for (uint32_t i = 0; i < sizeof bones / sizeof bones[0]; i++) {
+		for (uint32_t side = LEFT; side <= (bones[i].part >= PART_ARM ? RIGHT : LEFT); side++) {
+			const Vec middle = vec_mix(picture->joint[bones[i].from + side], picture->joint[bones[i].to + side], 0.5f);
+			float column;
+			float row;
+			float far;
+			if (!outline_seen_at(&player->outline, middle, &column, &row, &far))
+				continue;
+			const uint32_t place = (uint32_t)fminf(row + 0.5f, DEPTH_ROWS - 1) * DEPTH_COLUMNS +
+				(uint32_t)fminf(column + 0.5f, DEPTH_COLUMNS - 1);
+			// Behind something else, be it another limb, it isn't to be seen.
+			if (fabsf((float)picture->mm[place] - far * 1000.0f) > 150.0f)
+				continue;
+			now->parts++;
+			now->parts_right += player->sight.spot[place] == SPOT_PLAYER + bones[i].part + side;
+		}
+	}
+}
+
 static void check_drawn(const Told *now)
 {
 	static uint32_t found;
 	static float sum;
+	static uint32_t parts;
+	static uint32_t right;
+	static uint32_t looked;
 	if (now->pictures == CHECK_FROM) {
 		found = 0;
 		sum = 0.0f;
+		parts = 0;
+		right = 0;
+		looked = 0;
 	}
 	if (now->pictures < CHECK_FROM || now->pictures >= CHECK_TO)
 		return;
 	found += now->found;
 	sum += now->joints_off;
+	parts += now->parts;
+	right += now->parts_right;
+	looked += now->sight != SIGHT_OFF;
 	if (now->pictures + 1 < CHECK_TO)
 		return;
+	// Unless somebody wanted that picture only for a part of the time: in its first ones no part has a name yet.
+	if (looked == CHECK_TO - CHECK_FROM && parts > 0) {
+		app_check("player: the parts of somebody drawn are marked as what they are", right * 100 >= parts * MARKED_LEAST);
+		app_log("player: %u of %u parts that the sensor saw are marked right", (unsigned)right, (unsigned)parts);
+	}
 	const float mean = sum / (CHECK_TO - CHECK_FROM);
 	app_check("player: somebody drawn is found, and their joints", found == CHECK_TO - CHECK_FROM && mean < JOINTS_OFF_MOST);
 	app_log("player: found in %u of %u pictures, joints %.0f mm off; a picture takes %u us, at most %u; to draw one, %u",
@@ -401,6 +451,12 @@ static void *watch(void *context)
 		now.lean = degrees(atan2f(outline->up.x, outline->up.y));
 		now.meter_down = degrees(atan2f(-player.up.z, player.up.y));
 		now.joints_off = now.drawn ? joints_off(&view->body, picture.joint) : 0.0f;
+		now.sight = view->sight.found;
+		memcpy(now.part, view->sight.part, sizeof now.part);
+		now.parts = 0;
+		now.parts_right = 0;
+		if (now.drawn && wanted.sight)
+			check_parts(&player, &picture, &now);
 		now.own = view->mirror.own;
 		now.colour_us = own ? smoothed(now.colour_us, coloured) : 0;
 		now.lens_found = skin.found;
@@ -488,14 +544,20 @@ size_t player_watch_describe(char *text, size_t bytes)
 	const Told now = told;
 	const bool any = ready_at > 0.0 && clock_seconds() - ready_at < PATIENCE_SECONDS;
 	pthread_mutex_unlock(&lock);
+	// Head, trunk, left and right arm, left and right leg: S for seen, g for guessed.
+	char parts[PARTS] = "";
+	for (uint32_t i = PART_NONE + 1; i < PARTS; i++)
+		parts[i - 1] = now.sight == SIGHT_OFF || now.part[i] == SURE_NOT ? '-' : now.part[i] == SURE_SEEN ? 'S' : 'g';
 	return put(text, bytes,
 		"\"from\":\"%s\",\"pictures\":%u,\"gap_us\":%u,\"take_us\":%u,\"slowest_us\":%u,\"draw_us\":%u,\"stand\":\"%s\","
+		"\"sight\":\"%s\",\"parts\":\"%s\","
 		"\"away\":%.2f,\"found\":%s,\"size\":%.2f,\"off\":%.2f,\"count\":%u,\"at\":%.2f,\"reach\":%.2f,\"floor\":%s,\"high\":%.2f,"
 		"\"down\":%.1f,\"lean\":%.1f,\"meter_down\":%.1f,\"joints_off_mm\":%.0f,\"own\":%.2f,\"colour_us\":%u,\"lens_found\":%s,"
 		"\"lens_aside\":%.1f,\"lens_down\":%.1f,\"lens_mirrored\":%s,\"looks\":%u,\"margin\":%.2f",
 		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
-		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), (double)now.away,
-		now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (double)now.at, (double)now.reach,
+		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), sight_found_name(now.sight), parts,
+		(double)now.away, now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (double)now.at,
+		(double)now.reach,
 		now.floor == FLOOR_SEEN ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,
 		(double)now.joints_off * 1000.0, (double)now.own, (unsigned)now.colour_us, now.lens_found ? "true" : "false",
 		(double)now.lens.aside, (double)now.lens.down, now.lens.mirrored ? "true" : "false", (unsigned)now.looks,

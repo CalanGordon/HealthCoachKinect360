@@ -504,6 +504,8 @@ static void driver_do(void)
 
 static NTSTATUS begin_change(PscamHeader *block, uint32_t needs, uint32_t ms)
 {
+	if (habits.marked && !*habits.marked)
+		wrong("a start or stop that isn't marked, code", block->code);
 	if (change.block)
 		wrong("a start or stop while another is under way, code", block->code);
 	if (state != needs) {
@@ -624,6 +626,14 @@ static void note(uint32_t what)
 	seen.ordered++;
 }
 
+static bool asked_anything(void)
+{
+	bool any = false;
+	for (uint32_t i = 0; i < DRIVER_CODES; i++)
+		any = any || seen.asked[i];
+	return any;
+}
+
 static NTSTATUS camera_request(void *block)
 {
 	PscamHeader *const header = block;
@@ -641,6 +651,8 @@ static NTSTATUS camera_request(void *block)
 	const bool later = code == PSCAM_START || code == PSCAM_STOP || code == PSCAM_READ;
 	if (later && (!header->routine || header->unused[0] || header->unused[1] || header->unused[2]))
 		wrong("a block without a routine, or with more in it than is known, for code", code);
+	if (habits.marked && !*habits.marked && !asked_anything())
+		wrong("the first question of all isn't marked, code", code);
 	seen.asked[code]++;
 	if (code != PSCAM_STATE)
 		note(code);
@@ -660,6 +672,8 @@ static uint32_t xam_message(uint32_t app, uint32_t message, void *with, uint32_t
 	static const uint32_t KNOWN[6] = { 0, 5, 0, 0x511C, 0x40000830, 0 };
 	note(DRIVER_XAM);
 	const bool begins = message == 0x2B003;
+	if (habits.marked && !*habits.marked)
+		wrong("a word to xam that isn't marked", message);
 	if (app != 0xFE || (!begins && message != 0x2B004) || bytes != 0 || (begins && memcmp(with, KNOWN, sizeof KNOWN) != 0) ||
 		begins == seen.told)
 		wrong("another message to xam", message);

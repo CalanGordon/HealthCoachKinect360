@@ -57,6 +57,9 @@ typedef struct {
 	uint32_t rooms;
 	// How long the camera's thread takes to get going once it is woken.
 	uint32_t late_ms;
+	// Where the test has it noted that something is tried that might stop the console: the first question of all, a start, a stop or a
+	// word to xam without that is wrong. NULL if nobody notes it.
+	const bool *marked;
 } DriverHabits;
 
 // What has happened, by the pictures' kinds: colour, then depth.

@@ -56,6 +56,9 @@ typedef struct {
 	uint32_t music;
 	uint32_t sounds;
 	bool rumble;
+	// Whether the Kinect's camera starts with the app; and whether what it sees is shown in a corner of a workout.
+	bool camera;
+	bool view;
 } Store;
 
 void store_reset(Store *store);

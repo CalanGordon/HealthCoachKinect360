@@ -21,9 +21,11 @@
 #include "ears.h"
 #include "files.h"
 #include "guard_watch.h"
+#include "lead.h"
 #include "link.h"
 #include "pad.h"
 #include "player_watch.h"
+#include "pscam.h"
 #include "put.h"
 #include "sensor.h"
 #include "shot.h"
@@ -45,6 +47,8 @@
 
 // The store's file, and where one goes that doesn't read as one, so that it isn't lost.
 #define STORE_ODD_PATH "coach-unread.txt"
+// There while the camera is being started or stopped, which might stop the console (camera_marks in src/camera.h).
+#define CAMERA_MARK "camera.try"
 
 enum {
 	BUFFERS = 2,
@@ -55,6 +59,8 @@ enum {
 	// The first frames show the app's name alone, and the second of them is read back.
 	OPENING_FRAMES = 2,
 	SOUND_CHECK_FRAME = 300,
+	// Where the settings want the camera on it starts after this many, when the app's own checks are done.
+	CAMERA_FROM_FRAME = 330,
 	// The sensor's readings the coach is shown.
 	STRAYS = 180,
 	COMMANDS = 8,
@@ -69,6 +75,11 @@ enum {
 	HALVES_ACROSS = 60,
 	HALVES_DOWN = 4,
 	HALVES_DOT = 4,
+	// Below that the small picture, of two halves as well, each dot a pixel; and a row of it that would look otherwise if the GPU
+	// took its rows to lie otherwise.
+	SMALL_X = (DRAW_WIDTH - DRAW_SMALL_WIDTH) / 2,
+	SMALL_Y = 444,
+	SMALL_ROW = 50,
 };
 
 // The halves' colours: little more than the ground's, and each of a colour's three parts another.
@@ -93,6 +104,9 @@ static CoachInput input;
 static float strays[STRAYS];
 static DrawList list;
 static CoachResume resume;
+static Lead lead;
+// The run before has left a mark of the camera's (CAMERA_MARK) that is still there.
+static bool mark_of_before;
 // When someone last pressed a button of a controller, rather than over the link, or clapped twice.
 static double touched_at;
 
@@ -191,6 +205,38 @@ static void take_commands(CoachOutput *output)
 
 // The coach's file ---------------------------------------------------------------------------------------------------
 
+static void keep_store(void)
+{
+	static char text[STORE_BYTES];
+	const size_t bytes = store_write(&coach.store, text, sizeof text);
+	if (!files_keep(STORE_PATH, text, bytes))
+		app_log("app: couldn't keep %s: errno %d", STORE_PATH, errno);
+}
+
+// The two that the camera's thread calls before whatever might stop the console, and after it. The mark is written where it is to
+// be, and flushed last: a renamed file's new name may still be on its way to the disk when the console stops.
+static bool mark_camera(void)
+{
+	// That of the run before does as well.
+	if (files_there(CAMERA_MARK))
+		return true;
+	FILE *const mark = fopen(CAMERA_MARK, "wb");
+	const bool wrote = mark && fputc('1', mark) != EOF;
+	if (mark && files_finish(mark) && wrote)
+		return true;
+	app_log("app: %s can't be written: errno %d", CAMERA_MARK, errno);
+	// Nothing is tried then, and the next run isn't to think so.
+	if (files_there(CAMERA_MARK))
+		(void)remove(CAMERA_MARK);
+	return false;
+}
+
+static void unmark_camera(void)
+{
+	if (files_there(CAMERA_MARK) && remove(CAMERA_MARK) != 0)
+		app_log("app: %s can't be removed: errno %d", CAMERA_MARK, errno);
+}
+
 static void open_coach(void)
 {
 	size_t bytes = 0;
@@ -213,6 +259,50 @@ static void open_coach(void)
 	coach_open(&coach, reads ? text : NULL, again ? &resume : NULL, &input);
 	app_log("app: %u workouts and %u pulses remembered; on the %s screen", (unsigned)coach.store.done_count,
 		(unsigned)coach.store.pulse_count, screen_name(coach.screen));
+	// A camera that may be what stopped the console, or keeps stopping the app, isn't started again until its owner says so: else
+	// every run would come to that again.
+	const bool marked = files_there(CAMERA_MARK);
+	if (coach.store.camera && (marked || (started && carry.kind == CARRY_STOPPED && carry.restarts > 1))) {
+		app_log("app: the camera is off now, as %s; the settings turn it on again",
+			marked ? "the last run ended while it was being started or stopped" : "the app keeps stopping");
+		coach.store.camera = false;
+		coach.before.camera = false;
+		coach.camera_blamed = true;
+		keep_store();
+		// The mark stays until a run finds in the file that it is off: that one's new name may still be on its way to the disk.
+		mark_of_before = marked;
+	} else if (marked) {
+		unmark_camera();
+	}
+}
+
+// Starts and stops the camera as the settings say.
+static void lead_camera(void)
+{
+	CameraState camera;
+	if (mark_of_before && coach.store.camera) {
+		// Unless the camera's thread needs it just now, as somebody has started the camera over the link: it takes it away itself.
+		camera_read(&camera);
+		if (!camera.trying)
+			unmark_camera();
+		mark_of_before = false;
+	}
+	switch (lead_next(&lead, coach.store.camera, input.kinect.ready)) {
+	case LEAD_START:
+		app_log("app: the settings want the camera on");
+		camera_keep(true);
+		// Colour pictures that somebody has asked for over the link go on.
+		camera_read(&camera);
+		camera_go(camera.goal > CAMERA_DEPTH ? camera.goal : CAMERA_DEPTH);
+		break;
+	case LEAD_STOP:
+		app_log("app: the settings want the camera off");
+		camera_keep(false);
+		camera_go(CAMERA_OFF);
+		break;
+	case LEAD_NOTHING:
+		break;
+	}
 }
 
 // What the console's own settings make of the time, for when the clock on screen is off.
@@ -226,14 +316,6 @@ static void log_clock(void)
 	else
 		app_log("app: it is %02d:%02d UTC by the console's clock, %02u:%02u in its time zone, %s", world.tm_hour, world.tm_min,
 			(unsigned)(input.when.minute / 60), (unsigned)(input.when.minute % 60), zone ? zone : "none");
-}
-
-static void keep_store(void)
-{
-	static char text[STORE_BYTES];
-	const size_t bytes = store_write(&coach.store, text, sizeof text);
-	if (!files_keep(STORE_PATH, text, bytes))
-		app_log("app: couldn't keep %s: errno %d", STORE_PATH, errno);
 }
 
 // The frames ---------------------------------------------------------------------------------------------------------
@@ -278,7 +360,24 @@ static void read_input(const Pad *pad, bool guide_open, bool shot, double passed
 	ears_read(&ears);
 	input.claps = (CoachClaps){ .on = ears.hears, .pairs = ears.pairs, .began = ears.pair_at };
 	input.player = player_watch_see();
-	input.pale = shot && !player_watch_drawn();
+	input.drawn = player_watch_drawn();
+	input.pale = shot && !input.drawn;
+	CameraState camera;
+	camera_read(&camera);
+	input.camera = lead_tell(&lead, &(LeadCamera){ .now = input.now,
+		.wanted = coach.store.camera,
+		.ready = sensor.ready,
+		.answers = camera.known && !camera.stuck && !camera.hangs,
+		.asked = camera.goal >= CAMERA_DEPTH,
+		.open = camera.step >= CAMERA_DEPTH,
+		.stops = camera.goal < camera.taking,
+		.starts = camera.taking > camera.step && camera.taking >= CAMERA_START,
+		.sends = camera.state == PSCAM_STREAMING,
+		.pictures = camera.depth.pictures,
+		.seen = input.player != NULL });
+	// The last one isn't to be seen any longer than it is wanted.
+	if (input.camera < COACH_CAMERA_STARTING && !input.drawn)
+		input.player = NULL;
 	LinkState link;
 	link_read(&link);
 	input.link_on = link.on;
@@ -308,7 +407,7 @@ static void act_on(const CoachOutput *output)
 	}
 }
 
-// The name, a bar and a picture on a plain ground.
+// The name, a bar and two pictures on a plain ground.
 static void draw_opening(void)
 {
 	static uint32_t halves[HALVES_DOWN][DRAW_PICTURE_WIDTH];
@@ -328,6 +427,12 @@ static void draw_opening(void)
 	draw_picture_strip(&list, (const DrawLetter[2]){ { BAR_X, HALVES_Y, 0.0f, 0.0f }, { right, HALVES_Y, u, 0.0f } },
 		(const DrawLetter[2]){ { BAR_X, below, 0.0f, v }, { right, below, u, v } }, 2);
 	draw_picture(&list, halves[0], 0, HALVES_DOWN, 1.0f);
+	static uint32_t small[DRAW_SMALL_DOTS];
+	for (uint32_t i = 0; i < DRAW_SMALL_DOTS; i++) {
+		const uint32_t column = i % DRAW_SMALL_PITCH;
+		small[i] = column < DRAW_SMALL_WIDTH / 2 ? HALF_LEFT : column < DRAW_SMALL_WIDTH ? HALF_RIGHT : 0;
+	}
+	draw_small(&list, small, SMALL_X, SMALL_Y, DRAW_SMALL_WIDTH, DRAW_SMALL_HEIGHT, 1.0f);
 }
 
 // Row y of a frame the GPU has resolved into row, each pixel as 0xAARRGGBB. The frame lies in memory as a tiled texture
@@ -360,7 +465,7 @@ static uint32_t count_colour(const uint32_t row[DRAW_WIDTH], uint32_t from, uint
 }
 
 // Once the GPU has finished the opening's second frame: the bar is where it belongs and as wide as it should be, the
-// ground is about it, a row through the name holds both its colour and the ground's, and the picture's halves lie side by side
+// ground is about it, a row through the name holds both its colour and the ground's, and each picture's halves lie side by side
 // in their own colours.
 static void check_frame(uint32_t address)
 {
@@ -389,6 +494,15 @@ static void check_frame(uint32_t address)
 	if (got && !halves)
 		app_log("app: the picture has %u and %u pixels of its colours, of %u each; row %08X %08X", (unsigned)left, (unsigned)right,
 			(unsigned)half, (unsigned)row[BAR_X + half / 2], (unsigned)row[BAR_X + half + half / 2]);
+	got = NT_SUCCESS(status) && frame_row(address, SMALL_Y + SMALL_ROW, row);
+	const uint32_t most = DRAW_SMALL_WIDTH / 2;
+	const uint32_t first = got ? count_colour(row, SMALL_X, SMALL_X + most, HALF_LEFT) : 0;
+	const uint32_t second = got ? count_colour(row, SMALL_X + most, SMALL_X + 2 * most, HALF_RIGHT) : 0;
+	const bool both = first >= most - 1 && second >= most - 1;
+	app_check("app: a frame holds the small picture, too, in its colours", both);
+	if (got && !both)
+		app_log("app: the small picture has %u and %u pixels of its colours, of %u each; row %08X %08X", (unsigned)first,
+			(unsigned)second, (unsigned)most, (unsigned)row[SMALL_X + most / 2], (unsigned)row[SMALL_X + most + most / 2]);
 }
 
 static void check_sound(void)
@@ -456,6 +570,8 @@ static LinkAsk run(void)
 		}
 		take_commands(&output);
 		act_on(&output);
+		if (frame >= CAMERA_FROM_FRAME && asked == LINK_ASKS_NOTHING)
+			lead_camera();
 		if (output.leave && asked == LINK_ASKS_NOTHING) {
 			app_log("app: left by %s", pad.from_link ? "the link" : "its user");
 			asked = LINK_ASKS_EXIT;
@@ -529,6 +645,7 @@ int main(void)
 	if (!open_display())
 		return 1;
 	sensor_start();
+	camera_marks(mark_camera, unmark_camera);
 	camera_open();
 	ears_open();
 	player_watch_start();

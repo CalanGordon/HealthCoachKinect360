@@ -40,6 +40,9 @@ typedef struct {
 	// Repetitions they have done by then of the exercise the coach shows, if any.
 	MoveId move;
 	uint32_t did, slack;
+	// Whether they never moved, nor even swayed, since they were first seen there: no more than furniture does, and so they are told
+	// to be something, not somebody.
+	bool post;
 } Story;
 
 static Scene scene;
@@ -588,12 +591,52 @@ static void go_sits_long(float seconds, Pose *pose)
 	somebody_passes(seconds, 65.0f, 3.3f, 1.2f);
 }
 
-// A tree that was taken for somebody, and the sensor is tilted.
+// A tree that was taken for somebody, or for a part of the room by then, and the sensor is tilted by so much, radians, in so long.
+static float tilted_at;
+static float tilted_by;
+static float tilted_in = 0.5f;
+
+static void begin_tree_tilted(void)
+{
+	begin_tree();
+	tilted_at = 5.0f;
+	tilted_by = 0.087f;
+}
+
+static void begin_tree_tilted_a_little(void)
+{
+	begin_tree();
+	tilted_at = 5.0f;
+	tilted_by = 0.026f;
+}
+
+static void begin_tree_tilted_late(void)
+{
+	begin_tree();
+	tilted_at = 33.0f;
+	tilted_by = 0.087f;
+}
+
+// The higher a sensor stands above the middle of a tree, the more that comes nearer as it is tilted.
+static void begin_tree_tilted_slowly(void)
+{
+	begin_tree_tilted();
+	scene.high = 1.25f;
+	tilted_in = 6.0f;
+}
+
+static void begin_tree_tilted_a_little_slowly(void)
+{
+	begin_tree_tilted_a_little();
+	scene.high = 1.25f;
+	tilted_in = 2.5f;
+}
+
 static void go_nobody_tilted(float seconds, Pose *pose)
 {
 	(void)pose;
 	scene.nobody = true;
-	scene.down = 0.02f + 0.055f * ease((seconds - 5.0f) / 0.5f);
+	scene.down = 0.02f + tilted_by * ease((seconds - tilted_at) / tilted_in);
 }
 
 // They sit as it begins, on a stool that is hidden behind their legs, and get up.
@@ -650,97 +693,106 @@ static void go_lies_long_unseen_later(float seconds, Pose *pose)
 
 static const Story stories[] = {
 	{ "a bookcase, and somebody comes in", begin_bookcase, go_comes_in, { { 3.6f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 1, 0, false },
 	{ "a bookcase, and somebody beside it from the first", begin_bookcase, go_from_the_first,
-		{ { 3.2f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0 },
+		{ { 3.2f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
 	{ "an open door nearer than they are", begin_door, go_from_the_first, { { 3.2f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 1, 0, false },
 	{ "a controller in their hands", begin_controller, go_controller,
-		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, true },
 	{ "a controller, and the sensor low", begin_controller_low, go_controller,
-		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, true },
 	{ "a controller, and the sensor high up", begin_controller_high, go_controller,
-		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, true },
 	{ "a controller, and a wall out of its reach", begin_controller_far_wall, go_controller,
-		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, true },
 	{ "a controller, and somebody small", begin_controller_small, go_controller,
-		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
-	{ "a Christmas tree, and nobody", begin_tree, go_nobody, { { 31.0f, 33.0f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_SQUAT, 0, 0 },
+		{ { 0.5f, 3.4f, 8, 1, 0.07f, 0.05f, 0.08f, 1 }, { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, true },
+	{ "a Christmas tree, and nobody", begin_tree, go_nobody, { { 31.0f, 33.0f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_SQUAT, 0, 0, false },
 	{ "a Christmas tree, and somebody comes in", begin_tree, go_comes_in, { { 3.6f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 1, 0, false },
 	{ "a Christmas tree beside them from the first", begin_tree, go_from_the_first, { { 3.2f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } },
-		PLAYER_WELL, MOVE_SQUAT, 1, 0 },
-	{ "a wall out of its reach", begin_far_wall, go_steps, { { 0.5f, 4.0f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
-	{ "an armchair, and nobody", begin_armchair, go_nobody, { { 31.0f, 33.0f, 0, 0, 1.0f, 0.05f, 0.05f, 100 } }, PLAYER_NOBODY, MOVE_SQUAT, 0, 0 },
+		PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
+	{ "a wall out of its reach", begin_far_wall, go_steps, { { 0.5f, 4.0f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, false },
+	{ "an armchair, and nobody", begin_armchair, go_nobody, { { 31.0f, 33.0f, 0, 0, 1.0f, 0.05f, 0.05f, 100 } }, PLAYER_NOBODY, MOVE_SQUAT, 0, 0, false },
 	{ "an armchair, and somebody comes in", begin_armchair, go_comes_in, { { 3.6f, 8.0f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 1, 0, false },
 	{ "one of two leaves, before a wall out of reach", begin_far_wall, go_one_leaves, { { 7.6f, 12.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } },
-		PLAYER_WELL, MOVE_SQUAT, 1, 0 },
+		PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
 	{ "one of two leaves after long, before a wall out of reach", begin_far_wall, go_one_leaves_late,
-		{ { 37.6f, 42.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0 },
+		{ { 37.6f, 42.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
 	{ "somebody else was there, before a wall out of reach", begin_far_wall, go_passed_before,
-		{ { 7.8f, 11.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0 },
+		{ { 7.8f, 11.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
 	{ "somebody else was there, before a wall", begin_nothing, go_passed_before, { { 7.8f, 11.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 1, 0, false },
 	{ "somebody walks past before them", begin_level, go_passes_in_front,
-		{ { 3.0f, 6.4f, 100, 6, 9.0f, 0.05f, 0.08f, 100 }, { 7.0f, 10.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 1 },
+		{ { 3.0f, 6.4f, 100, 6, 9.0f, 0.05f, 0.08f, 100 }, { 7.0f, 10.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 1, false },
 	{ "somebody walks past behind them", begin_level, go_passes_behind,
-		{ { 3.0f, 6.4f, 7, 3, 0.07f, 0.05f, 0.05f, 1 }, { 6.6f, 10.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0 },
+		{ { 3.0f, 6.4f, 7, 3, 0.07f, 0.05f, 0.05f, 1 }, { 6.6f, 10.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0, false },
 	{ "somebody passes behind, before a wall out of reach", begin_far_wall, go_passes_behind,
-		{ { 3.0f, 6.4f, 7, 3, 0.07f, 0.05f, 0.05f, 1 }, { 6.6f, 10.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0 },
+		{ { 3.0f, 6.4f, 7, 3, 0.07f, 0.05f, 0.05f, 1 }, { 6.6f, 10.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0, false },
 	{ "a sensor low down that looks up", begin_looks_up_low, go_squats, { { 2.0f, 5.1f, 6, 1, 0.07f, 0.06f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 1, 0, false },
 	{ "a sensor that looks up, over their feet", begin_looks_up, go_squats, { { 2.0f, 5.1f, 10, 1, 0.17f, 0.20f, 0.08f, 1 } },
-		PLAYER_LOOKS_HIGH, MOVE_SQUAT, 1, 0 },
+		PLAYER_LOOKS_HIGH, MOVE_SQUAT, 1, 0, false },
 	{ "a sensor high up that looks up", begin_looks_up_high, go_squats, { { 2.0f, 5.1f, 10, 1, 0.20f, 0.22f, 0.08f, 1 } },
-		PLAYER_LOOKS_HIGH, MOVE_SQUAT, 1, 0 },
+		PLAYER_LOOKS_HIGH, MOVE_SQUAT, 1, 0, false },
 	{ "it sees a sofa's seat and no floor", begin_sofa, go_comes_to_sofa, { { 3.2f, 6.1f, 10, 2, 0.17f, 0.20f, 0.12f, 1 } },
-		PLAYER_LOOKS_HIGH, MOVE_SQUAT, 1, 0 },
-	{ "first seen without their head", begin_near, go_steps_back, { { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.04f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
-	{ "black trousers", begin_dark_legs, go_dark_legs, { { 0.5f, 8.0f, 8, 1, 0.09f, 0.05f, 0.08f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0 },
+		PLAYER_LOOKS_HIGH, MOVE_SQUAT, 1, 0, false },
+	{ "first seen without their head", begin_near, go_steps_back, { { 4.5f, 6.0f, 6, 1, 0.05f, 0.05f, 0.04f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, false },
+	{ "black trousers", begin_dark_legs, go_dark_legs, { { 0.5f, 8.0f, 8, 1, 0.09f, 0.05f, 0.08f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
 	{ "black trousers come in", begin_dark_legs, go_dark_legs_coming, { { 3.0f, 9.1f, 8, 2, 0.09f, 0.05f, 0.08f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 2, 0 },
-	{ "black boots", begin_dark_shins, go_dark_legs, { { 0.5f, 8.0f, 8, 1, 0.08f, 0.05f, 0.08f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0 },
-	{ "a stool before them", begin_stool, go_squats_there, { { 0.5f, 4.1f, 25, 12, 0.08f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0 },
-	{ "a chair is pushed aside", begin_chair, go_moves_chair, { { 2.5f, 6.1f, 6, 6, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0 },
+		MOVE_SQUAT, 2, 0, false },
+	{ "black boots", begin_dark_shins, go_dark_legs, { { 0.5f, 8.0f, 8, 1, 0.08f, 0.05f, 0.08f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
+	{ "a stool before them", begin_stool, go_squats_there, { { 0.5f, 4.1f, 25, 12, 0.08f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
+	{ "a chair is pushed aside", begin_chair, go_moves_chair, { { 2.5f, 6.1f, 6, 6, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 1, 0, false },
 	{ "two seconds without a picture at first", begin_blind, go_blind, { { 5.0f, 8.1f, 6, 1, 0.06f, 0.05f, 0.06f, 1 } }, PLAYER_WELL, MOVE_SQUAT,
-		1, 0 },
-	{ "nearer by a big step unseen", begin_nothing, go_jumps, { { 2.8f, 4.0f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+		1, 0, false },
+	{ "nearer by a big step unseen", begin_nothing, go_jumps, { { 2.8f, 4.0f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, false },
 	{ "squats half-way down, the arms hanging", begin_nothing, go_shallow_squats, { { 0.5f, 12.4f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 4, 0 },
-	{ "slow calf raises", begin_nothing, go_slow_calf_raises, { { 0.5f, 14.7f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_CALF_RAISE, 3, 0 },
-	{ "lying still, face down", begin_mat, go_lies_still, { { 4.0f, 14.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0 },
-	{ "they lie down unseen", begin_mat, go_lies_unseen, { { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0 },
+		MOVE_SQUAT, 4, 0, false },
+	{ "slow calf raises", begin_nothing, go_slow_calf_raises, { { 0.5f, 14.7f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_CALF_RAISE, 3, 0, false },
+	{ "lying still, face down", begin_mat, go_lies_still, { { 4.0f, 14.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0, false },
+	{ "they lie down unseen", begin_mat, go_lies_unseen, { { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0,
+		true },
 	{ "a plank, head first towards the sensor", begin_head_on, go_plank_head_on, { { 3.0f, 8.0f, 12, 2, 0.20f, 0.05f, 0.10f, 1 } }, PLAYER_WELL,
-		MOVE_PLANK, 0, 0 },
+		MOVE_PLANK, 0, 0, false },
 	{ "a plank, head first towards a low sensor", begin_head_on_low, go_plank_head_on, { { 3.0f, 8.0f, 12, 2, 0.20f, 0.05f, 0.10f, 1 } },
-		PLAYER_WELL, MOVE_PLANK, 0, 0 },
+		PLAYER_WELL, MOVE_PLANK, 0, 0, false },
 	{ "they fetch a drink, and a child plays there", begin_nothing, go_drink_and_child,
-		{ { 1.0f, 2.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 }, { 12.5f, 18.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0 },
+		{ { 1.0f, 2.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 }, { 12.5f, 18.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
 	{ "they fetch a drink, and somebody sits down", begin_before_sofa, go_drink_and_sofa,
 		{ { 1.0f, 2.5f, 6, 2, 0.06f, 0.05f, 0.05f, 1 }, { 13.0f, 20.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_HEAD_OUT, MOVE_SQUAT,
-		2, 0 },
+		2, 0, false },
 	{ "a chair they bring, and they fetch a drink", begin_brings_chair, go_brings_chair,
-		{ { 5.0f, 8.4f, 8, 6, 0.06f, 0.05f, 0.05f, 1 }, { 14.5f, 20.6f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0 },
+		{ { 5.0f, 8.4f, 8, 6, 0.06f, 0.05f, 0.05f, 1 }, { 14.5f, 20.6f, 6, 3, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 3, 0, false },
 	{ "the sensor is nudged", begin_level, go_nudged, { { 4.5f, 11.1f, 6, 2, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 2, 0 },
+		MOVE_SQUAT, 2, 0, false },
 	{ "a low sensor is nudged", begin_level_low, go_nudged, { { 4.5f, 11.1f, 8, 2, 0.07f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 2, 0 },
+		MOVE_SQUAT, 2, 0, false },
 	{ "they sit still for long, and somebody walks through", begin_mat, go_sits_long,
 		{ { 3.0f, 8.0f, 10, 2, 0.12f, 0.05f, 0.05f, 1 }, { 65.0f, 70.0f, 12, 4, 0.12f, 0.05f, 0.05f, 1 } }, PLAYER_FEET_OUT, MOVE_NONE,
-		0, 0 },
-	{ "a Christmas tree, and the sensor is tilted", begin_tree, go_nobody_tilted, { { 37.5f, 38.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } },
-		PLAYER_NOBODY, MOVE_NONE, 0, 0 },
+		0, 0, false },
+	{ "a Christmas tree, and the sensor is tilted", begin_tree_tilted, go_nobody_tilted,
+		{ { 37.5f, 38.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_NONE, 0, 0, false },
+	{ "a Christmas tree, and the sensor is tilted a little", begin_tree_tilted_a_little, go_nobody_tilted,
+		{ { 37.5f, 38.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_NONE, 0, 0, false },
+	{ "a Christmas tree, and the sensor is tilted after long", begin_tree_tilted_late, go_nobody_tilted,
+		{ { 66.5f, 67.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_NONE, 0, 0, false },
+	{ "a Christmas tree, and the sensor is tilted slowly", begin_tree_tilted_slowly, go_nobody_tilted,
+		{ { 44.5f, 45.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_NONE, 0, 0, false },
+	{ "a Christmas tree, and the sensor is tilted a little and slowly", begin_tree_tilted_a_little_slowly, go_nobody_tilted,
+		{ { 44.5f, 45.5f, 0, 0, 1.0f, 0.05f, 1.0f, 100 } }, PLAYER_NOBODY, MOVE_NONE, 0, 0, false },
 	{ "they sit as it begins, and get up", begin_nothing, go_gets_up, { { 7.0f, 13.1f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 2, 0 },
+		MOVE_SQUAT, 2, 0, false },
 	{ "they wave as it begins", begin_nothing, go_waves, { { 7.0f, 13.1f, 6, 1, 0.06f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
-		MOVE_SQUAT, 2, 0 },
+		MOVE_SQUAT, 2, 0, false },
 	{ "somebody small, first seen without their head", begin_near_small, go_small_steps_back,
-		{ { 5.5f, 7.0f, 6, 1, 0.05f, 0.05f, 0.04f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0 },
+		{ { 5.5f, 7.0f, 6, 1, 0.05f, 0.05f, 0.04f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, false },
 	{ "they lie down unseen for longer", begin_mat, go_lies_long_unseen, { { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL,
-		MOVE_SUPERMAN, 0, 0 },
+		MOVE_SUPERMAN, 0, 0, true },
 	{ "they lie down unseen for longer, a little later", begin_mat, go_lies_long_unseen_later,
-		{ { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0 },
+		{ { 4.4f, 8.0f, 10, 2, 0.12f, 0.05f, 0.10f, 1 } }, PLAYER_WELL, MOVE_SUPERMAN, 0, 0, true },
 };
 enum { STORIES = sizeof stories / sizeof stories[0] };
 
@@ -818,6 +870,15 @@ static void show_trace(const Trace *trace, Outcome *outcome)
 		outcome->length += put(outcome->text + outcome->length, sizeof outcome->text - outcome->length, "  |%s|\n", trace->map[row]);
 }
 
+// Whether what is shown of the picture (src/sight.h) says that a person is there, or names a part of one.
+static bool tells_of_a_person(const Sight *sight)
+{
+	uint32_t parts = 0;
+	for (uint32_t part = 0; part < PARTS; part++)
+		parts += sight->part[part] != SURE_NOT;
+	return sight->found == SIGHT_HIDDEN || sight->found >= SIGHT_SOMEBODY || parts > 0;
+}
+
 static void play(const Story *story, Outcome *outcome)
 {
 	scene_usual(&scene);
@@ -835,7 +896,11 @@ static void play(const Story *story, Outcome *outcome)
 	Sum sums[2] = { { .pictures = 0 }, { .pictures = 0 } };
 	const float end = story->held[1].to > 0.0f ? story->held[1].to : story->held[0].to;
 	float size[2] = { 0.0f, 0.0f };
-	uint32_t turn = 0;
+	// Whether anybody has been there yet, and anybody else; and the pictures in which that was told before it was so.
+	bool anybody = false;
+	bool anybody_else = false;
+	uint32_t made_up = 0;
+	uint32_t made_up_else = 0;
 	for (uint32_t i = 0; (float)i * PICTURE_SECONDS < end; i++) {
 		const float seconds = (float)i * PICTURE_SECONDS;
 		Pose pose;
@@ -854,9 +919,14 @@ static void play(const Story *story, Outcome *outcome)
 		scene_place(&scene, &figure, &placed);
 		scene.seed = i + 1;
 		scene_see(&scene, &placed, mm, theirs);
-		if (i == 0 && story->move != MOVE_NONE)
-			player_set(&player, &(PlayerTask){ .move = story->move, .side = LEFT, .turn = ++turn, .counting = true });
+		if (i == 0)
+			player_set(&player, &(PlayerTask){ .move = story->move, .side = LEFT, .turn = 1, .counting = story->move != MOVE_NONE,
+				.sight = true });
 		player_take(&player, mm, scene_up(&scene), PICTURE_SECONDS, &view);
+		anybody = anybody || !scene.nobody || scene.other;
+		anybody_else = anybody_else || scene.other;
+		made_up += !anybody && tells_of_a_person(&view.sight);
+		made_up_else += !anybody_else && view.sight.other;
 		Vec truth[JOINTS];
 		follow_joints(&placed, truth);
 		float off = 0.0f;
@@ -906,6 +976,11 @@ static void play(const Story *story, Outcome *outcome)
 			player_stand_name(story->stand));
 		tell(outcome, false, what);
 	}
+	const SightFound found = view.sight.found;
+	(void)put(what, sizeof what, "%s: a person is told in %u pictures before anybody is there, and somebody else in %u without one; at "
+		"the end %s is", story->what, (unsigned)made_up, (unsigned)made_up_else, sight_found_name(found));
+	tell(outcome, made_up == 0 && made_up_else == 0 && (story->stand == PLAYER_NOBODY ? found <= SIGHT_NOBODY
+		: story->post ? found == SIGHT_SOMETHING : found >= SIGHT_SOMEBODY), what);
 	if (story->move != MOVE_NONE) {
 		(void)put(what, sizeof what, "%s: %u counted of %u", story->what, (unsigned)view.count, (unsigned)story->did);
 		tell(outcome, view.count + story->slack >= story->did && view.count <= story->did + story->slack, what);

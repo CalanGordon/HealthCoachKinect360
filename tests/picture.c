@@ -37,11 +37,18 @@ static float texel(const FontAtlas *atlas, int x, int y)
 	return atlas->texels[y * (int)atlas->width + x] / 255.0f;
 }
 
-static float dot(const uint32_t *dots, int part, int x, int y)
+// A picture that the list draws, large or small, and which part of its colours is drawn.
+typedef struct {
+	const uint32_t *dots;
+	int width, height, pitch;
+	int part;
+} Dots;
+
+static float dot(const Dots *from, int x, int y)
 {
-	x = x < 0 ? 0 : x >= DRAW_PICTURE_WIDTH ? DRAW_PICTURE_WIDTH - 1 : x;
-	y = y < 0 ? 0 : y >= DRAW_PICTURE_HEIGHT ? DRAW_PICTURE_HEIGHT - 1 : y;
-	return (float)(dots[y * DRAW_PICTURE_WIDTH + x] >> (16 - 8 * part) & 0xFF);
+	x = x < 0 ? 0 : x >= from->width ? from->width - 1 : x;
+	y = y < 0 ? 0 : y >= from->height ? from->height - 1 : y;
+	return (float)(from->dots[y * from->pitch + x] >> (16 - 8 * from->part) & 0xFF);
 }
 
 static float between(const float corner[4], float across, float down)
@@ -51,15 +58,15 @@ static float between(const float corner[4], float across, float down)
 }
 
 // Of the lettering 0 to 1, or a part of the picture's colour, 0 to 255.
-static float sample(const FontAtlas *atlas, const uint32_t *dots, int part, float u, float v)
+static float sample(const FontAtlas *atlas, const Dots *dots, float u, float v)
 {
-	const float x = u * (float)(dots ? DRAW_PICTURE_WIDTH : atlas->width) - 0.5f;
-	const float y = v * (float)(dots ? DRAW_PICTURE_HEIGHT : atlas->height) - 0.5f;
+	const float x = u * (float)(dots ? (uint32_t)dots->width : atlas->width) - 0.5f;
+	const float y = v * (float)(dots ? (uint32_t)dots->height : atlas->height) - 0.5f;
 	const int left = (int)floorf(x);
 	const int top = (int)floorf(y);
 	float corner[4];
 	for (int i = 0; i < 4; i++)
-		corner[i] = dots ? dot(dots, part, left + i % 2, top + i / 2) : texel(atlas, left + i % 2, top + i / 2);
+		corner[i] = dots ? dot(dots, left + i % 2, top + i / 2) : texel(atlas, left + i % 2, top + i / 2);
 	return between(corner, x - (float)left, y - (float)top);
 }
 
@@ -123,7 +130,10 @@ static void draw_triangle(Picture *picture, const DrawList *list, const DrawComm
 	const DrawCorner *const corner = command->kind == DRAW_SHAPES ? &list->corners[first] : NULL;
 	const DrawLetter *const letter = corner ? NULL : &list->letters[first];
 	const uint32_t argb = command->argb;
-	const int part = command->kind < DRAW_RED ? -1 : (int)command->kind - DRAW_RED;
+	const bool small = command->kind >= DRAW_SMALL_RED;
+	const Dots dots = small
+		? (Dots){ list->small, DRAW_SMALL_WIDTH, DRAW_SMALL_HEIGHT, DRAW_SMALL_PITCH, (int)command->kind - DRAW_SMALL_RED }
+		: (Dots){ list->picture, DRAW_PICTURE_WIDTH, DRAW_PICTURE_HEIGHT, DRAW_PICTURE_WIDTH, (int)command->kind - DRAW_RED };
 	float x[3];
 	float y[3];
 	for (int i = 0; i < 3; i++) {
@@ -160,14 +170,14 @@ static void draw_triangle(Picture *picture, const DrawList *list, const DrawComm
 					u += share[i] * letter[i].u;
 					v += share[i] * letter[i].v;
 				}
-				if (part >= 0) {
-					blend_part(&picture->pixels[py][px][part], sample(&atlas, list->picture, part, u, v), (float)(argb >> 24) / 255.0f);
+				if (dots.part >= 0) {
+					blend_part(&picture->pixels[py][px][dots.part], sample(&atlas, &dots, u, v), (float)(argb >> 24) / 255.0f);
 					continue;
 				}
 				channel[0] = (float)(argb >> 16 & 0xFF);
 				channel[1] = (float)(argb >> 8 & 0xFF);
 				channel[2] = (float)(argb & 0xFF);
-				channel[3] = (float)(argb >> 24) / 255.0f * sample(&atlas, NULL, 0, u, v);
+				channel[3] = (float)(argb >> 24) / 255.0f * sample(&atlas, NULL, u, v);
 			}
 			blend(picture->pixels[py][px], channel[0], channel[1], channel[2], channel[3]);
 		}

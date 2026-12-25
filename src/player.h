@@ -1,6 +1,6 @@
 // Whoever stands before the Kinect, as the coach is told of them: made of one depth picture after another by src/outline.c,
-// which finds them, src/follow.c, which follows their joints, src/reps.c, which counts what they do, and src/mirror.c,
-// which makes them fit to be drawn. No xsdk call in it.
+// which finds them, src/follow.c, which follows their joints, src/reps.c, which counts what they do, src/mirror.c, which
+// makes them fit to be drawn, and src/sight.c, which does so of all that the sensor sees. No xsdk call in it.
 
 #ifndef APP_PLAYER_H
 #define APP_PLAYER_H
@@ -14,6 +14,7 @@
 #include "moves.h"
 #include "outline.h"
 #include "reps.h"
+#include "sight.h"
 
 // The poses of an exercise's round that the player is tried in.
 enum { PLAYER_TRIES = 6 };
@@ -40,12 +41,18 @@ typedef struct {
 	int side;
 	uint32_t turn;
 	bool counting;
+	// Whether the picture of all that the sensor sees is wanted.
+	bool sight;
 } PlayerTask;
 
 // What is told of one picture.
 typedef struct {
 	// Which picture it is, from 1.
 	uint32_t number;
+	// Whether there is almost nothing in it nor in those before, as in a sensor's first seconds, or with something over its lens; and
+	// whether most of whoever is there is behind somebody or something nearer: all of them, if the stand says that nobody is there.
+	bool dark;
+	bool hidden;
 	PlayerStand stand;
 	// Metres from the sensor to their middle.
 	float away;
@@ -59,6 +66,8 @@ typedef struct {
 	float reach;
 	float unlike;
 	Mirror mirror;
+	// SIGHT_OFF while nobody wants it.
+	Sight sight;
 } PlayerView;
 
 typedef struct {
@@ -66,15 +75,21 @@ typedef struct {
 	Follower follower;
 	Reps reps;
 	MirrorMaker maker;
+	SightMaker sight;
 	PlayerTask task;
 	Skeleton tries[PLAYER_TRIES];
 	uint32_t try_count;
 	uint32_t number;
-	// How they seemed to stand in the last pictures, and in how many of those on end.
-	PlayerStand stand, seems;
-	uint32_t seemed;
-	// The way up by the accelerometer, smoothed, and as it was when the room was last learnt anew.
-	Vec up, learnt_up;
+	// How they are told to stand, whether there is told to be almost nothing in the pictures and whether something is told to hide
+	// them; and in how many pictures on end each has seemed otherwise.
+	PlayerStand stand;
+	uint32_t stand_for;
+	bool dark;
+	uint32_t dark_for;
+	bool hidden;
+	uint32_t hidden_for;
+	// The way up by the accelerometer, smoothed; as it was when the room was last learnt anew; and when it last had turned.
+	Vec up, learnt_up, held_up;
 } Player;
 
 void player_start(Player *player);

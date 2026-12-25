@@ -13,6 +13,7 @@ void draw_start(DrawList *list)
 	list->picture = NULL;
 	list->picture_first = 0;
 	list->picture_last = 0;
+	list->small = NULL;
 	list->dropped = 0;
 	list->alpha = 1.0f;
 	list->dx = 0.0f;
@@ -477,6 +478,23 @@ void draw_picture(DrawList *list, const uint32_t *picture, uint32_t first, uint3
 	list->picture_last = last;
 	for (uint32_t kind = DRAW_RED; kind <= DRAW_BLUE; kind++)
 		list->commands[list->command_count++] = (DrawCommand){ .kind = (DrawKind)kind, .first = from, .count = count, .argb = argb };
+}
+
+void draw_small(DrawList *list, const uint32_t *small, float x, float y, float width, float height, float share)
+{
+	const uint32_t argb = argb_fade(0xFFFFFFFF, share * list->alpha);
+	if (argb >> 24 == 0)
+		return;
+	if (list->small || list->command_count + 3 > DRAW_COMMANDS_MAX || list->letter_count + 6 > DRAW_LETTERS_MAX) {
+		list->dropped += 2;
+		return;
+	}
+	const uint32_t from = list->letter_count;
+	draw_picture_strip(list, (const DrawLetter[2]){ { x, y, 0.0f, 0.0f }, { x + width, y, 1.0f, 0.0f } },
+		(const DrawLetter[2]){ { x, y + height, 0.0f, 1.0f }, { x + width, y + height, 1.0f, 1.0f } }, 2);
+	list->small = small;
+	for (uint32_t kind = DRAW_SMALL_RED; kind <= DRAW_SMALL_BLUE; kind++)
+		list->commands[list->command_count++] = (DrawCommand){ .kind = (DrawKind)kind, .first = from, .count = 6, .argb = argb };
 }
 
 static void add_letters(DrawList *list, FontFace face, float x, float y, float scale, uint32_t argb, const char *utf8,

@@ -73,6 +73,10 @@ typedef struct {
 	bool pale;
 } MirrorView;
 
+// The bones between the joints: the two joints of each (src/follow.h).
+enum { MIRROR_BONES = 17 };
+extern const uint8_t mirror_bones[MIRROR_BONES][2];
+
 void mirror_place(const MirrorView *view, Vec at, float *x, float *y);
 // The skin in a colour, or in the player's own. It is drawn in coarser pieces where it would take more than about
 // `triangles_most`.

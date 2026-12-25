@@ -27,6 +27,8 @@ enum {
 	START_MS = 20000,
 	ANSWER_MS = 5000,
 	STOP_MS = 10000,
+	// A call that has kept the thread for longer than any of these isn't coming back.
+	HANGS_SECONDS = 25,
 	// How often the sensor's state is asked for until it is the one that is waited for, and how long that is waited for:
 	// to be ready, and to send once it is started.
 	STATE_MS = 250,
@@ -53,6 +55,8 @@ enum {
 	FAILED_MOST = 2 * SLOTS,
 	// The picture whose number and time are logged beside the first one's.
 	LATER_PICTURE = 100,
+	// Once so many depth pictures have come since a start, that has gone well.
+	PROVEN_PICTURES = 300,
 
 	// The colour pictures that are kept: one is lent, one is written, and the two streams aren't in step.
 	COPIES = 4,
@@ -163,13 +167,22 @@ static volatile uint32_t called_on = UINT32_MAX;
 static volatile uint32_t called_at = UINT32_MAX;
 static volatile uint32_t called_inside = UINT32_MAX;
 
-// The request that is being made, for as long as the kernel has the thread; NULL otherwise.
+// The request that is being made, for as long as the kernel has the thread, NULL otherwise; and since when, in whole seconds.
 static const char *asking;
+static uint32_t asking_since;
+
+// Whom to tell of what might stop the console, before it and after it (camera_marks).
+static bool (*tell_before)(void);
+static void (*tell_after)(void);
 
 // The camera's thread's own.
 static CameraStep step;
 static bool told;
 static bool started;
+// Something is under way that might stop the console: a start until its pictures have come for a while, or a stop. The other
+// threads read it. And whether the kernel has come back from the first question of all.
+static uint32_t trying;
+static bool came_back;
 static bool stuck;
 // What a start or a stop that was given up may still come to, or NULL; which it was, and when.
 static const Outcome *given_up;
@@ -261,10 +274,16 @@ static bool called_off(void)
 	return __atomic_load_n(&stop, __ATOMIC_ACQUIRE) || __atomic_load_n(&goal, __ATOMIC_ACQUIRE) == CAMERA_OFF;
 }
 
+static void says_what(const char *what)
+{
+	__atomic_store_n(&asking_since, (uint32_t)clock_seconds(), __ATOMIC_RELAXED);
+	__atomic_store_n(&asking, what, __ATOMIC_RELEASE);
+}
+
 // Every request goes through here, so that the link can tell which one the kernel hasn't come back from.
 static NTSTATUS send(void *with, const char *what)
 {
-	__atomic_store_n(&asking, what, __ATOMIC_RELEASE);
+	says_what(what);
 	const NTSTATUS status = request(with);
 	__atomic_store_n(&asking, NULL, __ATOMIC_RELEASE);
 	return status;
@@ -284,6 +303,26 @@ static PscamHeader header(uint32_t code, Outcome *outcome)
 		.routine = (uint32_t)(uintptr_t)on_finished };
 }
 
+// Has the mark made for what might stop the console, if it isn't there yet; false if it can't be.
+static bool begin_trying(void)
+{
+	if (trying)
+		return true;
+	if (tell_before && !tell_before()) {
+		app_log("camera: that something is tried couldn't be marked");
+		return false;
+	}
+	__atomic_store_n(&trying, 1, __ATOMIC_RELEASE);
+	return true;
+}
+
+static void end_trying(void)
+{
+	if (trying && tell_after)
+		tell_after();
+	__atomic_store_n(&trying, 0, __ATOMIC_RELEASE);
+}
+
 // How far a block holds anything, bytes: where the driver stopped writing, or a little before.
 static uint32_t written(const Block *in)
 {
@@ -301,6 +340,11 @@ static bool look_at_sensor(bool say)
 	static _Alignas(CACHE_LINE) Block with;
 	if (looked == STATUS_PENDING)
 		return false;
+	// The first of a run is the app's first use of the kernel's call. A console that stops at it would do so at every launch, so
+	// it is marked as a start is; after it the call is known to come back.
+	const bool first = !came_back && !trying;
+	if (first && !begin_trying())
+		return false;
 	memset(&with, 0, sizeof with);
 	with.state.code = PSCAM_STATE;
 	// None of its answers: a driver that writes nothing isn't to be taken for one that says 0.
@@ -308,6 +352,9 @@ static bool look_at_sensor(bool say)
 	if (say)
 		app_log("camera: asking: the state");
 	looked = send(&with, "the state");
+	came_back = true;
+	if (first && looked != STATUS_PENDING)
+		end_trying();
 	const bool answered = looked == STATUS_SUCCESS || says_gone(looked);
 	const uint32_t before = device;
 	device = looked == STATUS_SUCCESS && with.state.state != UINT32_MAX ? with.state.state : PSCAM_ABSENT;
@@ -380,9 +427,13 @@ static NTSTATUS ask(Block *with, const char *what, const Outcome *later, uint32_
 // Says so while it has the thread, as send() does.
 static uint32_t say(uint32_t what, void *with)
 {
-	__atomic_store_n(&asking, "xam", __ATOMIC_RELEASE);
+	const bool alone = !trying;
+	(void)begin_trying();
+	says_what("xam");
 	const uint32_t answer = message(XAM_APP, what, with, 0);
 	__atomic_store_n(&asking, NULL, __ATOMIC_RELEASE);
+	if (alone)
+		end_trying();
 	return answer;
 }
 
@@ -556,6 +607,14 @@ static void answer_aside(void)
 		if (what != CAMERA_ASK_NOTHING)
 			app_log("camera: %s isn't asked, as a request wasn't finished: start the app again", ask_names[what]);
 		return;
+	}
+	// The first question of a run is how the sensor is, as only that one is marked.
+	if (what > CAMERA_ASK_TITLE && !came_back) {
+		(void)look_at_sensor(true);
+		if (!came_back || stuck) {
+			app_log("camera: %s isn't asked, as the state couldn't be", ask_names[what]);
+			return;
+		}
 	}
 	switch (what) {
 	case CAMERA_ASK_TITLE:
@@ -839,6 +898,8 @@ static bool look_after(void)
 {
 	if ((step >= CAMERA_DEPTH && !gather(&depth)) || (step >= CAMERA_COLOUR && !gather(&colour)))
 		return false;
+	if (step >= CAMERA_DEPTH && depth.seen.pictures >= PROVEN_PICTURES)
+		end_trying();
 	const double now = clock_seconds();
 	if (now >= look_at) {
 		if (look_at == 0.0)
@@ -897,11 +958,15 @@ static void end_pictures(void)
 		if (look_at_sensor(true) && device == PSCAM_STREAMING && !leave) {
 			static _Alignas(CACHE_LINE) Block with;
 			static Outcome outcome;
+			const bool proven = !trying;
 			memset(&with, 0, sizeof with);
 			with.header = header(PSCAM_STOP, &outcome);
+			(void)begin_trying();
 			(void)ask(&with, "stop", &outcome, STOP_MS);
 			if (!stuck)
 				(void)look_at_sensor(true);
+			if (!stuck && proven)
+				end_trying();
 			if (out > 0)
 				app_log("camera: %u of them haven't after it", (unsigned)wait_for_requests(BACK_AFTER_MS));
 		}
@@ -912,6 +977,8 @@ static void end_pictures(void)
 			(unsigned)colour.seen.lost, (unsigned)depth.seen.failed, (unsigned)colour.seen.failed);
 	}
 	started = false;
+	if (!stuck && device != PSCAM_STREAMING && waiting(&depth) + waiting(&colour) == 0)
+		end_trying();
 }
 
 // The thread ---------------------------------------------------------------------------------------------------------
@@ -922,6 +989,9 @@ static bool take_step(CameraStep next)
 	case CAMERA_STATE:
 		return wait_for_sensor(PSCAM_READY, PSCAM_STREAMING, READY_MS, false);
 	case CAMERA_TITLE:
+		// From here on it is more than asking.
+		if (!begin_trying())
+			return false;
 		tell_xam();
 		return true;
 	case CAMERA_START:
@@ -948,7 +1018,7 @@ static void begin_again(CameraStep failed, CameraStep wanted)
 	step = CAMERA_OFF;
 	if (stuck || called_off())
 		return;
-	if (failed == CAMERA_STATE && (looked == STATUS_SUCCESS || says_gone(looked))) {
+	if (failed == CAMERA_STATE && came_back && (looked == STATUS_SUCCESS || says_gone(looked))) {
 		if (!quiet)
 			app_log("camera: looking for the sensor every %u s", (unsigned)AGAIN_SECONDS);
 		quiet = true;
@@ -999,6 +1069,7 @@ static void publish(CameraStep wanted)
 	pthread_mutex_lock(&lock);
 	shared.known = request != NULL;
 	shared.step = step;
+	shared.taking = step;
 	shared.goal = wanted;
 	shared.keep = __atomic_load_n(&keep, __ATOMIC_ACQUIRE);
 	shared.told = told;
@@ -1049,6 +1120,9 @@ static void *work(void *context)
 		}
 		if (wanted > step && !stuck && clock_seconds() >= again_at) {
 			const CameraStep next = (CameraStep)(step + 1);
+			pthread_mutex_lock(&lock);
+			shared.taking = next;
+			pthread_mutex_unlock(&lock);
 			if (take_step(next)) {
 				step = next;
 				quiet = false;
@@ -1104,6 +1178,12 @@ static bool make_event(void)
 		return false;
 	}
 	return true;
+}
+
+void camera_marks(bool (*before)(void), void (*after)(void))
+{
+	tell_before = before;
+	tell_after = after;
 }
 
 void camera_open(void)
@@ -1223,6 +1303,13 @@ void camera_read(CameraState *state)
 	pthread_mutex_lock(&lock);
 	*state = shared;
 	pthread_mutex_unlock(&lock);
+	// Not what its thread has taken up yet, and not what it was at when it last came round.
+	state->goal = (CameraStep)__atomic_load_n(&goal, __ATOMIC_ACQUIRE);
+	state->trying = __atomic_load_n(&trying, __ATOMIC_ACQUIRE);
+	const bool asks = __atomic_load_n(&asking, __ATOMIC_ACQUIRE) != NULL;
+	const uint32_t since = __atomic_load_n(&asking_since, __ATOMIC_ACQUIRE);
+	// A request made since the first of these was read may be younger than the clock.
+	state->hangs = asks && (int32_t)((uint32_t)clock_seconds() - since) > HANGS_SECONDS;
 }
 
 static size_t describe_stream(char *text, size_t bytes, size_t used, const char *name, const CameraStream *stream)
@@ -1239,10 +1326,12 @@ size_t camera_describe(char *text, size_t bytes)
 	camera_read(&now);
 	const char *const what = __atomic_load_n(&asking, __ATOMIC_ACQUIRE);
 	size_t used = put(text, bytes,
-		"\"known\":%s,\"step\":\"%s\",\"goal\":\"%s\",\"asking\":\"%s\",\"keep\":%s,\"told\":%s,\"stuck\":%s,\"late\":%s,"
+		"\"known\":%s,\"step\":\"%s\",\"taking\":\"%s\",\"goal\":\"%s\",\"asking\":\"%s\",\"hangs\":%s,\"trying\":%s,\"keep\":%s,"
+		"\"told\":%s,\"stuck\":%s,\"late\":%s,"
 		"\"state\":%d,\"result\":\"%08X\",\"out\":%u,\"own_table\":%s,\"turned\":%s,\"said\":%u,\"work_us\":%u",
-		now.known ? "true" : "false", step_names[now.step], step_names[now.goal], what ? what : "",
-		now.keep ? "true" : "false", now.told ? "true" : "false", now.stuck ? "true" : "false", now.late ? "true" : "false",
+		now.known ? "true" : "false", step_names[now.step], step_names[now.taking], step_names[now.goal], what ? what : "",
+		now.hangs ? "true" : "false", now.trying ? "true" : "false", now.keep ? "true" : "false", now.told ? "true" : "false",
+		now.stuck ? "true" : "false", now.late ? "true" : "false",
 		(int)now.state, (unsigned)now.result, (unsigned)now.out, now.own_table ? "true" : "false", now.turned ? "true" : "false",
 		(unsigned)now.said, (unsigned)now.work_us);
 	used = describe_stream(text, bytes, used, "depth", &now.depth);

@@ -123,8 +123,9 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
     (two claps in a microphone's sound).
   - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
   - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, `reps.c`
-    counts by those how often they have done an exercise, and `mirror.c` makes a picture of the player's skin; `player.c`
-    joins them into the `PlayerView` that the coach gets.
+    counts by those how often they have done an exercise, and `mirror.c` makes a picture of the player's skin; `sight.c` makes one
+    of all that the sensor sees, for the corner of a workout's screen: how far off everything is, and which part of the player is
+    which. `player.c` joins them into the `PlayerView` that the coach gets.
   - `align.c` finds how the sensor's colour lens lies to its depth camera's, and `skin.c` gives the mirror the player's own
     colours by that.
   - `scene.c` draws what a sensor would see of somebody in a room, and `film.c` has them do what the coach shows: for the
@@ -154,6 +155,9 @@ What to keep in mind:
   stands nearer, the floor is out of sight, black trousers say nothing. `sh tests/run.sh`'s `room_test` prints, for a story that
   fails, a line every third of a second and a picture of its worst moment. A room of the user's that goes wrong becomes a story.
   `tests/home_test.c` puts the player into a hundred homes furnished at random (`HOMES=300 sh tests/run.sh ...` for more).
+- **Whatever changes in `sight.c`** goes through `tests/sight_test.c`, which knows of somebody drawn which part of them each place
+  of the picture shows. It must claim no more than the tracker knows: what it only supposes is dotted, and what hasn't moved yet is
+  "something". It is made of distances alone, so it is in the frames that `shot` takes, too: the room's shape, but nobody's looks.
 - **Whatever changes in `align.c` or `skin.c`** goes through `tests/colour_test.c`: somebody drawn, red on the one side and blue
   on the other, in a green room, before sensors whose lenses lie otherwise. The coach shows the player in their own colours only
   once told to, `mac/live.sh do own-colours on`; with `drawn-colours on` somebody drawn has some to show, without the camera.
@@ -163,6 +167,11 @@ What to keep in mind:
   anyhow, one side only), and what mustn't count: standing, walking about, scratching, stretching, bending down.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
   steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
+- **The camera starts with the app** if the settings say so ("Kinect camera", off at first), by `lead.c`. The camera's thread
+  marks a run's first question to the kernel's call, and every start, stop and word to xam, on the disk before it makes it
+  (`camera_marks`, the file `camera.try`), and takes the mark away once the question has come back, 300 depth pictures have come or
+  the sensor is at rest. A run that finds one left turns the setting off and says why, so that a call which stops the console isn't
+  made again by every run. `do camera <step>` goes its own way beside the setting.
 - **The guard** (`guard_watch.h`) starts the app again after a crash or a frame that stands for 10 s, up to three times in a
   row, and goes back to `previous.xex` if a new build stops before it has run for 20 s. `guard_mark` before anything new
   that can take long tells it, and the log, where the drawing thread is.

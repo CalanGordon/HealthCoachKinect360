@@ -34,6 +34,7 @@ add_executable(app
 	src/font_data.S
 	src/guard.c
 	src/guard_watch.c
+	src/lead.c
 	src/link.c
 	src/link_proto.c
 	src/main.c
@@ -54,6 +55,7 @@ add_executable(app
 	src/session.c
 	src/sha256.c
 	src/shot.c
+	src/sight.c
 	src/skin.c
 	src/sound.c
 	src/stage.c
@@ -72,7 +74,7 @@ target_include_directories(app PRIVATE third_party/xsdk)
 # Kinect's does: no infinities and no errno to look out for there, which leaves the CPU's own instructions for square roots
 # and for the greater of two.
 set_source_files_properties(src/claps.c src/draw.c src/figure.c src/follow.c src/font.c src/mirror.c src/moves.c
-	src/outline.c src/scene.c src/screens.c src/stage.c src/synth.c src/ui.c
+	src/outline.c src/scene.c src/screens.c src/sight.c src/stage.c src/synth.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
 # So is making the Kinect's pictures small and looking up the player's colours, in whole numbers. None of this becomes vector
 # code by itself: xSDK's compiler has that switched off, as it would use instructions that this CPU lacks.

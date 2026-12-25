@@ -403,7 +403,7 @@ void mirror_draw(DrawList *list, const Mirror *mirror, const MirrorView *view, u
 		draw_own(list, mirror, view, skin.own * (float)skin.whole / 255.0f);
 }
 
-static const uint8_t bones[][2] = {
+const uint8_t mirror_bones[MIRROR_BONES][2] = {
 	{ JOINT_HEAD, JOINT_CHEST }, { JOINT_CHEST, JOINT_WAIST }, { JOINT_WAIST, JOINT_HIPS },
 	{ JOINT_CHEST, JOINT_SHOULDER }, { JOINT_SHOULDER, JOINT_ELBOW }, { JOINT_ELBOW, JOINT_HAND },
 	{ JOINT_CHEST, JOINT_SHOULDER + 1 }, { JOINT_SHOULDER + 1, JOINT_ELBOW + 1 }, { JOINT_ELBOW + 1, JOINT_HAND + 1 },
@@ -424,9 +424,9 @@ void mirror_draw_bones(DrawList *list, const Body *body, const MirrorView *view,
 	float y[JOINTS];
 	for (uint32_t i = 0; i < JOINTS; i++)
 		mirror_place(view, body->joint[i], &x[i], &y[i]);
-	for (uint32_t i = 0; i < sizeof bones / sizeof bones[0]; i++) {
-		const uint32_t from = bones[i][0];
-		const uint32_t to = bones[i][1];
+	for (uint32_t i = 0; i < MIRROR_BONES; i++) {
+		const uint32_t from = mirror_bones[i][0];
+		const uint32_t to = mirror_bones[i][1];
 		const float share = fminf(strong(body, from), strong(body, to));
 		draw_line(list, x[from], y[from], x[to], y[to], width, argb_fade(argb, 0.75f * share));
 	}

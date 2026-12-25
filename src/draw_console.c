@@ -28,7 +28,9 @@ typedef struct {
 	volatile uint32_t *memory;
 	uint32_t address;
 	// The list's picture: three times the same texels, of which each gives the shaders another part of the colours as its red.
+	// And its small one.
 	XsdkTexture part[3];
+	XsdkTexture small[3];
 	uint32_t fence;
 	bool used;
 } Block;
@@ -109,18 +111,28 @@ static bool make_blocks(void)
 	return true;
 }
 
+static bool make_picture(XsdkTexture part[3], uint32_t width, uint32_t height, uint32_t pitch)
+{
+	XsdkTexture whole;
+	if (!good(xsdk_texture_create(&whole, XSDK_FORMAT_A8R8G8B8, width, height, 1, false), "xsdk_texture_create for a picture"))
+		return false;
+	for (uint32_t k = 0; k < 3; k++) {
+		part[k] = whole;
+		const uint32_t channel = XSDK_CHANNEL_RED + k;
+		xsdk_texture_swizzle(&part[k], (const uint32_t[4]){ channel, channel, channel, XSDK_CHANNEL_ONE });
+	}
+	// Its rows are copied in one go, so they have to lie as the list's do.
+	if (whole.pitch != pitch)
+		app_log("draw: a picture's rows are %u dots apart, not %u", (unsigned)whole.pitch, (unsigned)pitch);
+	return whole.pitch == pitch;
+}
+
 static bool make_pictures(void)
 {
 	for (uint32_t i = 0; i < BLOCKS; i++) {
-		XsdkTexture whole;
-		if (!good(xsdk_texture_create(&whole, XSDK_FORMAT_A8R8G8B8, DRAW_PICTURE_WIDTH, DRAW_PICTURE_HEIGHT, 1, false),
-				"xsdk_texture_create for a picture"))
+		if (!make_picture(blocks[i].part, DRAW_PICTURE_WIDTH, DRAW_PICTURE_HEIGHT, DRAW_PICTURE_WIDTH) ||
+			!make_picture(blocks[i].small, DRAW_SMALL_WIDTH, DRAW_SMALL_HEIGHT, DRAW_SMALL_PITCH))
 			return false;
-		for (uint32_t k = 0; k < 3; k++) {
-			blocks[i].part[k] = whole;
-			const uint32_t channel = XSDK_CHANNEL_RED + k;
-			xsdk_texture_swizzle(&blocks[i].part[k], (const uint32_t[4]){ channel, channel, channel, XSDK_CHANNEL_ONE });
-		}
 	}
 	return true;
 }
@@ -132,6 +144,8 @@ static void release(void)
 			xsdk_gpu_free(blocks[i].memory);
 		if (blocks[i].part[0].texels)
 			xsdk_texture_free(&blocks[i].part[0]);
+		if (blocks[i].small[0].texels)
+			xsdk_texture_free(&blocks[i].small[0]);
 		blocks[i] = (Block){ .memory = NULL };
 	}
 	xsdk_shader_free(&letter_pixel);
@@ -165,7 +179,7 @@ bool draw_open(void)
 		over.write_mask = XSDK_WRITE_RED << k;
 		xsdk_gpu_blend_state(&part_blend[k], &over);
 	}
-	// Without them the player's own colours are only as fine as the skin's corners.
+	// Without them the player's own colours are only as fine as the skin's corners, and what the camera sees isn't shown.
 	pictures = make_pictures();
 	xsdk_gpu_depth_stencil_state(&depth_stencil, &(const XsdkDepthStencil){ .depth_test = false });
 	xsdk_gpu_raster_state(&raster, &(const XsdkRaster){ .cull = XSDK_CULL_NONE });
@@ -214,6 +228,11 @@ static void write_block(Block *block, const DrawList *list, uint32_t width, uint
 		memcpy((void *)&block->part[0].texels[first], &list->picture[first], bytes);
 		xsdk_gpu_invalidate(block->part[0].address + first * 4, bytes);
 	}
+	if (pictures && list->small) {
+		const uint32_t bytes = DRAW_SMALL_DOTS * 4;
+		memcpy((void *)block->small[0].texels, list->small, bytes);
+		xsdk_gpu_invalidate(block->small[0].address, bytes);
+	}
 }
 
 static float share(uint32_t argb, uint32_t shift)
@@ -261,10 +280,11 @@ void draw_play(const DrawList *list, uint32_t width, uint32_t height)
 				share(command->argb, 0) * alpha, alpha };
 			xsdk_gpu_set_pixel_constants(TEXT_FRAG_PUSH, colour, TEXT_FRAG_PUSH_REGISTERS);
 		} else if (letters) {
-			const uint32_t part = command->kind - DRAW_RED;
+			const bool small = command->kind >= DRAW_SMALL_RED;
+			const uint32_t part = command->kind - (small ? DRAW_SMALL_RED : DRAW_RED);
 			xsdk_gpu_set_blend(&part_blend[part]);
 			xsdk_gpu_set_blend_constants((const float[4]){ 0.0f, 0.0f, 0.0f, share(command->argb, 24) });
-			xsdk_gpu_set_texture(TEXT_FRAG_SAMPLER_0_0, &block->part[part], &sampler);
+			xsdk_gpu_set_texture(TEXT_FRAG_SAMPLER_0_0, small ? &block->small[part] : &block->part[part], &sampler);
 			xsdk_gpu_set_pixel_constants(TEXT_FRAG_PUSH, (const float[4]){ 1.0f, 1.0f, 1.0f, 1.0f }, TEXT_FRAG_PUSH_REGISTERS);
 		} else if (!set || kind != DRAW_SHAPES) {
 			xsdk_gpu_set_shaders(&shape_vertex, &shape_pixel);

@@ -55,6 +55,19 @@ typedef struct {
 	double began;
 } CoachClaps;
 
+// How far the Kinect's camera has come, for the words that stand where its picture isn't: it is off; it sends, but nobody asks for
+// its pictures; it is on its way back to being off; it has been asked for them, but none has come yet, or only the first ones, in
+// which there is nothing for some seconds; they came and have stopped; or it doesn't answer.
+typedef enum {
+	COACH_CAMERA_OFF,
+	COACH_CAMERA_IDLE,
+	COACH_CAMERA_STOPPING,
+	COACH_CAMERA_STARTING,
+	COACH_CAMERA_STOPPED,
+	COACH_CAMERA_SILENT,
+	COACH_CAMERAS,
+} CoachCamera;
+
 typedef struct {
 	// Seconds since the last frame; on a clock that only goes forward; and how many times as fast a workout runs, for
 	// trying one out.
@@ -69,9 +82,11 @@ typedef struct {
 	bool guide_open;
 	CoachKinect kinect;
 	CoachClaps claps;
-	// What the Kinect's cameras see, or NULL while no pictures come; and whether the player isn't to be seen in their own
-	// colours now, as this frame leaves the console.
+	// What the Kinect's cameras see, or NULL while no pictures come, and how far the camera is then; whether that is somebody drawn;
+	// and whether the player isn't to be seen in their own colours now, as this frame leaves the console.
 	const PlayerView *player;
+	CoachCamera camera;
+	bool drawn;
 	bool pale;
 	// Whether the live link is on, and in use.
 	bool link_on;
@@ -112,7 +127,7 @@ typedef struct {
 } CoachResume;
 
 typedef enum { MENU_CARRY_ON, MENU_SKIP, MENU_AGAIN, MENU_END, MENU_ITEMS } MenuItem;
-typedef enum { SETTING_MUSIC, SETTING_SOUNDS, SETTING_RUMBLE, SETTING_KINECT, SETTINGS } Setting;
+typedef enum { SETTING_MUSIC, SETTING_SOUNDS, SETTING_RUMBLE, SETTING_CAMERA, SETTING_VIEW, SETTING_KINECT, SETTINGS } Setting;
 
 enum {
 	COACH_MOVES_MAX = 16,
@@ -135,8 +150,9 @@ typedef struct {
 	uint32_t choice;
 	float choice_at;
 	Advice advice;
-	// Whether it asks if the user really wants to leave.
+	// Whether it asks if the user really wants to leave; and since when they have said so, on the coach's age, or 0.
 	bool leaving;
+	double leave_age;
 	// A workout's own page: which, how hard, what that comes to, each of its moves once, and the one being shown.
 	WorkoutId workout;
 	int level;
@@ -177,6 +193,11 @@ typedef struct {
 	float there_share;
 	float lying_share;
 	float raised_share;
+	// How much of the corner that shows what the Kinect sees there is, for which the countdown makes room; whether the Kinect's
+	// page shows the player as in a mirror instead; and whether the camera is off as it may have stopped the run before.
+	float view_share;
+	bool mirror_shown;
+	bool camera_blamed;
 	// How it went, and how it felt.
 	Done result;
 	Feel feel;
@@ -209,6 +230,8 @@ size_t coach_state(const Coach *coach, char *text, size_t bytes);
 const char *screen_name(Screen screen);
 // Whether the exercise under way has the player clap.
 bool coach_claps(const Coach *coach);
+// Whether what the Kinect sees is in a corner of the screen now, or on its way there or away.
+bool coach_shows_view(const Coach *coach);
 
 // The workout at a place in the home screen's list.
 WorkoutId coach_listed(uint32_t place);

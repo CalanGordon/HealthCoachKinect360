@@ -99,6 +99,34 @@ static uint32_t time_to_close(void)
 	return driver_ms() - begin;
 }
 
+// The mark that the app keeps on the disk while something is tried that might stop the console, how often it was made, and whether
+// it can't be.
+static bool marked;
+static uint32_t marks;
+static bool no_room;
+
+static bool mark(void)
+{
+	if (no_room)
+		return false;
+	marked = true;
+	marks++;
+	return true;
+}
+
+static void unmark(void)
+{
+	marked = false;
+}
+
+// From here on whatever might stop the console is wrong without it.
+static void open_marked(void)
+{
+	camera_marks(mark, unmark);
+	habits.marked = &marked;
+	camera_open();
+}
+
 // Whether a picture the link asked for is one whole picture: the one number everywhere.
 static bool is_whole(CameraLook what)
 {
@@ -1114,7 +1142,7 @@ static void never_returns_and_ends_at_once(void)
 	driver_wait(3000);
 	char text[1024];
 	(void)camera_describe(text, sizeof text);
-	EXPECT(strstr(text, "\"asking\":\"the table of distances\""));
+	EXPECT(strstr(text, "\"asking\":\"the table of distances\"") && strstr(text, "\"step\":\"start\",\"taking\":\"table\""));
 	const uint32_t took = time_to_close();
 	EXPECT(took >= 13900 && took < 14500);
 }
@@ -1165,6 +1193,169 @@ static void no_such_call(void)
 	camera_close();
 }
 
+// The mark for whatever might stop the console -------------------------------------------------------------------------
+
+// It is there while the kernel is asked for the first time, from before a start until pictures have come for ten seconds, and for as
+// long as a stop takes.
+static void marked_while_it_tries(void)
+{
+	open_marked();
+	driver_wait(1000);
+	// To ask how the sensor is is no risk once that has come back.
+	camera_go(CAMERA_STATE);
+	driver_wait(2000);
+	EXPECT(look().step == CAMERA_STATE && !marked && marks == 1 && !look().trying);
+	camera_go(CAMERA_OFF);
+	driver_wait(1000);
+	camera_go(CAMERA_STATE);
+	driver_wait(2000);
+	EXPECT(look().step == CAMERA_STATE && marks == 1 && seen.asked[PSCAM_STATE] > 1);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(8000);
+	EXPECT(marked && marks == 2 && look().trying && look().depth.pictures > 200 && look().depth.pictures < 300);
+	driver_wait(4000);
+	EXPECT(!marked && marks == 2 && !look().trying && look().depth.pictures > 300);
+	driver_wait(60000);
+	EXPECT(!marked && marks == 2);
+	EXPECT(time_to_rest(5000) < 700 && seen.asked[PSCAM_STOP] == 1 && !seen.told);
+	EXPECT(!marked && marks > 2);
+
+	// Stopped before it has proved good, it ends well all the same.
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(marked && look().depth.pictures < 300);
+	EXPECT(time_to_rest(5000) < 700 && !marked && driver_state() == PSCAM_READY);
+	// So does one that never came to pictures, and one that the app ends.
+	camera_go(CAMERA_TITLE);
+	driver_wait(1000);
+	EXPECT(marked && seen.told);
+	EXPECT(time_to_rest(1000) < 200 && !marked && !seen.told);
+	camera_go(CAMERA_COLOUR);
+	driver_wait(2000);
+	EXPECT(marked && look().step == CAMERA_COLOUR);
+	EXPECT(time_to_close() < 1000 && !marked && driver_state() == PSCAM_READY && !seen.told);
+}
+
+// The sensor is pulled out and put back: that is another start.
+static void marked_after_it_was_away(void)
+{
+	open_marked();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(15000);
+	EXPECT(!marked && marks == 2);
+	driver_sensor(PSCAM_ABSENT, 0);
+	driver_wait(60000);
+	EXPECT(!marked && marks == 2 && look().step == CAMERA_OFF);
+	driver_sensor(PSCAM_READY, 0);
+	for (uint32_t i = 0; i < 2000 && seen.asked[PSCAM_START] < 2; i++)
+		driver_wait(10);
+	EXPECT(marked && marks == 3 && seen.asked[PSCAM_START] == 2);
+	driver_wait(30000);
+	EXPECT(!marked && marks == 3 && look().step == CAMERA_DEPTH);
+	EXPECT(time_to_close() < 1000 && !marked);
+}
+
+// Whatever never comes to its end leaves it there, for the next run to find.
+static void mark_stays(uint32_t code, bool hangs)
+{
+	open_marked();
+	camera_go(CAMERA_DEPTH);
+	if (code == PSCAM_STOP) {
+		driver_wait(15000);
+		EXPECT(!marked && look().step == CAMERA_DEPTH);
+	}
+	(hangs ? habits.hangs : habits.never)[code] = true;
+	if (code == PSCAM_STOP)
+		(void)time_to_rest(1000);
+	driver_wait(20000);
+	EXPECT(!look().hangs);
+	driver_wait(20000);
+	EXPECT(marked && look().stuck != hangs && look().hangs == hangs && seen.asked[code] == 1);
+	(void)time_to_close();
+	EXPECT(marked);
+}
+
+// So is the first question of all if it is one beside the way: how the sensor is is asked before it.
+static void marked_beside_the_way(void)
+{
+	no_room = true;
+	open_marked();
+	EXPECT(camera_ask(CAMERA_ASK_VERSION));
+	driver_wait(1000);
+	EXPECT(marks == 0 && seen.asked[PSCAM_STATE] == 0 && seen.asked[PSCAM_VERSION] == 0 && !look().stuck);
+	no_room = false;
+	EXPECT(camera_ask(CAMERA_ASK_VERSION));
+	driver_wait(1000);
+	EXPECT(marks == 1 && !marked && seen.asked[PSCAM_STATE] == 1 && seen.asked[PSCAM_VERSION] == 1);
+	EXPECT(camera_ask(CAMERA_ASK_COUNTS));
+	driver_wait(1000);
+	EXPECT(marks == 1 && !marked && seen.asked[PSCAM_STATE] == 1 && seen.asked[PSCAM_COUNTS] == 1);
+	EXPECT(time_to_close() < 1000);
+}
+
+static void mark_stays_after_the_first_question(void)
+{
+	mark_stays(PSCAM_STATE, false);
+}
+
+static void mark_stays_after_a_first_question_that_hangs(void)
+{
+	mark_stays(PSCAM_STATE, true);
+}
+
+static void mark_stays_after_a_start(void)
+{
+	mark_stays(PSCAM_START, false);
+}
+
+static void mark_stays_after_a_start_that_hangs(void)
+{
+	mark_stays(PSCAM_START, true);
+}
+
+static void mark_stays_after_a_stop(void)
+{
+	mark_stays(PSCAM_STOP, false);
+}
+
+static void mark_stays_after_a_stop_that_hangs(void)
+{
+	mark_stays(PSCAM_STOP, true);
+}
+
+// So does a picture that is asked for and never comes back, as the sensor isn't stopped then.
+static void mark_stays_with_requests_out(void)
+{
+	habits.keeps = true;
+	habits.silent = true;
+	open_marked();
+	camera_go(CAMERA_DEPTH);
+	driver_wait(3000);
+	EXPECT(marked && look().out == 4);
+	(void)time_to_close();
+	EXPECT(marked && seen.asked[PSCAM_STOP] == 0 && driver_out() == 4);
+}
+
+// Where it can't be made nothing is asked or started, and it is tried again by and by.
+static void no_mark_no_start(void)
+{
+	no_room = true;
+	open_marked();
+	camera_keep(true);
+	camera_go(CAMERA_DEPTH);
+	driver_wait(60000);
+	EXPECT(seen.asked[PSCAM_STATE] == 0 && seen.ordered == 0 && driver_state() == PSCAM_READY && !look().stuck);
+	no_room = false;
+	driver_wait(120000);
+	EXPECT(look().step == CAMERA_DEPTH && look().depth.pictures > 300 && !marked && marks == 2);
+	// A stop is made in any case.
+	no_room = true;
+	EXPECT(seen.wrong == 0);
+	habits.marked = NULL;
+	EXPECT(time_to_rest(5000) < 700 && seen.asked[PSCAM_STOP] == 1 && !seen.told);
+}
+
 // Anything at all in any order -----------------------------------------------------------------------------------------
 
 static uint32_t chance(uint32_t *seed, uint32_t of)
@@ -1178,7 +1369,7 @@ static void anything(uint32_t seed)
 	habits.keeps = chance(&seed, 2);
 	habits.start_ms = 50 + chance(&seed, 3000);
 	habits.no_depth_ms = chance(&seed, 2) ? 5000 : 0;
-	camera_open();
+	open_marked();
 	while (driver_ms() < 40000) {
 		switch (chance(&seed, 10)) {
 		case 0:
@@ -1225,6 +1416,7 @@ static void anything(uint32_t seed)
 	EXPECT(look().step == CAMERA_COLOUR && look().depth.gap_us != 0 && look().colour.gap_us != 0 && look().depth.lost == 0);
 	EXPECT(small_is(driver_mm(seen.last_raw)));
 	EXPECT(time_to_close() < 5000 && driver_out() == 0 && driver_state() == PSCAM_READY && !seen.told);
+	EXPECT(!marked && marks > 0);
 }
 
 static void anything_1(void)
@@ -1331,6 +1523,17 @@ static Story stories[] = {
 	{ .name = "a question asked beside it never returns", .run = question_never_returns },
 	{ .name = "xam never answers", .run = xam_never_answers },
 	{ .name = "the kernel has no such call", .run = no_such_call },
+	{ .name = "what might stop the console is marked", .run = marked_while_it_tries },
+	{ .name = "the same after the sensor was away", .run = marked_after_it_was_away },
+	{ .name = "the first question of all may be one beside the way", .run = marked_beside_the_way },
+	{ .name = "a first question that is put off leaves its mark", .run = mark_stays_after_the_first_question },
+	{ .name = "a first question that never returns leaves its mark", .run = mark_stays_after_a_first_question_that_hangs },
+	{ .name = "a start that never ends leaves its mark", .run = mark_stays_after_a_start },
+	{ .name = "a start that never returns leaves its mark", .run = mark_stays_after_a_start_that_hangs },
+	{ .name = "a stop that never ends leaves its mark", .run = mark_stays_after_a_stop },
+	{ .name = "a stop that never returns leaves its mark", .run = mark_stays_after_a_stop_that_hangs },
+	{ .name = "requests that stay out leave the mark", .run = mark_stays_with_requests_out },
+	{ .name = "without a mark there is no start", .run = no_mark_no_start },
 	{ .name = "anything at all, 1", .run = anything_1 },
 	{ .name = "anything at all, 2", .run = anything_2 },
 	{ .name = "anything at all, 3", .run = anything_3 },

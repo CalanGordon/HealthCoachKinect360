@@ -178,7 +178,7 @@ int main(void)
 	// Somebody drawn does squats, and is counted.
 	const double began = clock_seconds();
 	check(player_watch_command("drawn", "on"), "somebody is drawn");
-	PlayerTask task = { .move = MOVE_SQUAT, .side = LEFT, .turn = 1, .counting = true };
+	PlayerTask task = { .move = MOVE_SQUAT, .side = LEFT, .turn = 1, .counting = true, .sight = true };
 	player_watch_set(&task);
 	const PlayerView *view = NULL;
 	uint32_t looks = 0;
@@ -213,8 +213,10 @@ int main(void)
 	const uint32_t done = view ? view->count : 0;
 	check(looks > 80 && changed == 0 && forward && last >= 240, "what the coach looks at stands still");
 	size_t length = player_watch_describe(text, sizeof text);
-	check(length < 800 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
+	check(length < 840 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
 		"it says how it goes");
+	check(view && view->sight.found == SIGHT_PERSON && strstr(text, "\"sight\":\"person\",\"parts\":\"SSSSSS\""),
+		"and that all of them is seen");
 	printf("%s\n", text);
 	(void)player_watch_command("drawn", "off");
 	(void)xsdk_thread_sleep(100);
@@ -243,7 +245,7 @@ int main(void)
 	check(view && view->stand == PLAYER_WELL && view->body.found && view->turn == 2 && view->count == 0, "somebody before the camera is seen");
 	check(view && fabsf(view->away - film.scene.away) < 0.15f, "and where they are");
 	length = player_watch_describe(text, sizeof text);
-	check(length < 800 && strstr(text, "\"from\":\"camera\""), "it says that they are the camera's");
+	check(length < 840 && strstr(text, "\"from\":\"camera\""), "it says that they are the camera's");
 	check(!player_watch_drawn() && view && view->mirror.own == 0.0f, "and shows them as ever");
 
 	// In their own colours, if somebody asks for that.
@@ -285,8 +287,8 @@ int main(void)
 	uint32_t good;
 	uint32_t bad;
 	app_check_counts(&good, &bad);
-	// Their joints, and the lens they are seen through.
-	check(bad == 0 && good == 2, "what the app checks of itself is right as well");
+	// Their joints, what their parts are marked as, and the lens they are seen through.
+	check(bad == 0 && good == 3, "what the app checks of itself is right as well");
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;
 }

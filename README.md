@@ -14,10 +14,12 @@ Microsoft XDK and no leaked SDK material, here or in xSDK.
 - **The Kinect, on a console so far:** whether the sensor is there, and its accelerometer, which can feel you land from a
   jump if your floor passes the shake on (Settings, Kinect check).
 - **The Kinect, built and waiting:** the app finds you in the depth camera's pictures without Microsoft's library, follows
-  your joints, counts what you do and shows you beside the coach, in your own colours if you like. Two claps pause a workout
-  and carry on, and the motor turns the sensor's head. So far all of this has only seen people drawn for its tests, and it
-  stays switched off until it has been tried on a real console, step by step. How a game asks the console's kernel for the
-  pictures was worked out in public in October 2026, by the people who teach Xenia to run Kinect games.
+  your joints, counts what you do and shows you beside the coach, in your own colours if you like. A corner of the screen
+  shows what the sensor sees: near and far, whether somebody is there and how far off, and their head, body, arms and legs,
+  each in a colour of its own (Y hides it). Two claps pause a workout and carry on, and the motor turns the sensor's head. So
+  far all of this has only seen people drawn for its tests, and it stays switched off until it has been tried on a real
+  console, step by step. How a game asks the console's kernel for the pictures was worked out in public in October 2026, by
+  the people who teach Xenia to run Kinect games.
 - **A live link** for its owner's Mac: read the state and the log, take a picture of the screen, press buttons, and send a
   new build that starts by itself (below).
 
@@ -35,6 +37,7 @@ runs unsigned code, such as `Hdd1:\Apps\HealthCoachKinect360\`, and start it fro
 | Up, down | choose; on a workout's page, look through its exercises |
 | Left, right | the level; while working out, start the exercise again or skip it |
 | X, Y, Start | progress, pulse, settings |
+| Y, on a workout's page and during it | shows or hides what the Kinect sees |
 
 ## The live link
 

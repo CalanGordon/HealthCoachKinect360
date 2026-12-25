@@ -113,6 +113,8 @@ static bool filmed;
 static Film film;
 static Player player;
 static PlayerView view;
+// Whether the pictures say nothing, as a sensor's first ones do, or with something over its lens.
+static bool dark;
 // And in their own colours, if `coloured`.
 static bool coloured;
 static SceneEye eye;
@@ -127,6 +129,8 @@ static void see(const CoachOutput *output)
 	player_set(&player, &output->task);
 	film_show(&film, output->task.move, output->task.side);
 	film_next(&film, 1.0 / 30.0, mm, &placed);
+	if (dark)
+		memset(mm, 0, sizeof mm);
 	player_take(&player, mm, scene_up(&film.scene), 1.0f / 30.0f, &view);
 	if (coloured)
 		scene_colours(&film.scene, &placed, &eye, false, colours);
@@ -211,6 +215,8 @@ static void screens(void)
 	shoot("screen-03-home-other");
 	press(PAD_B, 0.5);
 	shoot("screen-04-leaving");
+	press(PAD_A, 0.5);
+	shoot("screen-04-leaving-soon");
 	press(PAD_B, 0.5);
 	order("open", "full-body", 1.0);
 	press(PAD_DOWN, 0.2);
@@ -364,6 +370,150 @@ static void seen(void)
 	shoot("seen-16-kinect-looks-up");
 }
 
+// Somebody else, who stands there, or walks across the room, so tall, so far off and so far to the player's right.
+static void place_other(bool walks, float tall, float away, float aside)
+{
+	static Skeleton other;
+	Pose pose;
+	Skeleton figure;
+	Scene there = film.scene;
+	if (walks)
+		move_pose(MOVE_MARCH, 0.3f, LEFT, &pose);
+	else
+		pose_stand(&pose);
+	figure_solve(&pose, &figure);
+	there.away = away;
+	there.aside = aside;
+	there.turned = walks ? 1.5708f : 0.0f;
+	there.tall = tall;
+	scene_place(&there, &figure, &other);
+	film.scene.other = &other;
+	film.scene.other_tall = tall;
+}
+
+// What the Kinect sees, in its corner and on its own page, in all that can become of it.
+static void viewed(void)
+{
+	input.pad_connected = true;
+	film_start(&film);
+	order("open", "full-body", 3.0);
+	shoot("view-01-detail");
+	press(PAD_Y, 1.0);
+	shoot("view-02-detail-without");
+	order("start", "full-body", 0.5);
+	order("step", "5", 8.0);
+	shoot("view-03-squats-without");
+	press(PAD_Y, 1.0);
+	press(PAD_A, 0.8);
+	shoot("view-04-paused");
+	press(PAD_A, 0.5);
+	step_to(1.15f, 2.7f);
+	pass(0.6);
+	shoot("view-05-aside");
+	step_to(0.05f, 2.7f);
+	place_other(false, 0.95f, 3.1f, 0.95f);
+	pass(1.5);
+	shoot("view-06-somebody-else");
+	for (int i = 0; i <= 30; i++) {
+		place_other(true, 0.97f, 1.5f, -1.5f + 1.45f * (float)i / 30.0f);
+		pass(1.0 / 30.0);
+	}
+	pass(0.5);
+	shoot("view-07-in-the-way");
+	film.scene.other = NULL;
+	pass(1.5);
+	film.scene.nobody = true;
+	pass(1.5);
+	shoot("view-08-nobody");
+	film.scene.nobody = false;
+	order("screen", "settings", 0.5);
+	while (coach.setting != SETTING_VIEW)
+		press(PAD_DOWN, 0.1);
+	pass(2.0);
+	shoot("view-09-settings");
+	order("screen", "home", 1.0);
+	shoot("view-10-home");
+	order("screen", "kinect", 1.0);
+	shoot("view-11-kinect");
+	press(PAD_A, 0.6);
+	shoot("view-12-kinect-mirror");
+	input.link_on = !input.link_on;
+	press(PAD_A, 0.6);
+	shoot("view-28-kinect-no-link");
+	input.link_on = !input.link_on;
+	press(PAD_A, 0.3);
+	press(PAD_A, 0.3);
+	step_to(0.05f, 1.3f);
+	pass(1.0);
+	shoot("view-13-kinect-near");
+	step_to(0.05f, 2.7f);
+	// In a room as people have them: a bookcase, a table, a chair, a box on the floor, and the wall farther off.
+	static const SceneBox things[] = { { { -2.2f, 0.0f, 3.2f }, { -1.3f, 2.0f, 3.6f } }, { { 0.9f, 0.0f, 3.0f }, { 2.0f, 0.75f, 3.7f } },
+		{ { -1.15f, 0.0f, 2.3f }, { -0.7f, 0.45f, 2.8f } }, { { 1.2f, 0.75f, 3.3f }, { 1.6f, 1.25f, 3.5f } },
+		{ { 0.75f, 0.0f, 1.9f }, { 1.05f, 0.3f, 2.2f } } };
+	film_start(&film);
+	film.scene.wall = 4.8f;
+	film.scene.boxes = sizeof things / sizeof things[0];
+	memcpy(film.scene.box, things, sizeof things);
+	player_start(&player);
+	pass(3.0);
+	shoot("view-19-kinect-furnished");
+	order("start", "full-body", 0.5);
+	order("step", "3", 5.0);
+	shoot("view-20-arms-furnished");
+	order("step", "9", 6.0);
+	shoot("view-21-lunges-furnished");
+	film_start(&film);
+	// The first pictures after the camera's start, in which there is nothing; and something over the lens.
+	player_start(&player);
+	dark = true;
+	input.camera = COACH_CAMERA_STARTING;
+	pass(1.0);
+	shoot("view-22-first-pictures");
+	order("screen", "kinect", 1.0);
+	shoot("view-23-kinect-first-pictures");
+	input.camera = COACH_CAMERA_STOPPED;
+	order("start", "full-body", 0.5);
+	order("step", "5", 2.0);
+	shoot("view-24-covered");
+	dark = false;
+	player_start(&player);
+	// While no picture comes, for one reason or another.
+	filmed = false;
+	input.player = NULL;
+	order("start", "full-body", 0.5);
+	order("step", "5", 5.0);
+	static const char *const names[COACH_CAMERAS] = {
+		[COACH_CAMERA_OFF] = "view-14-camera-off",
+		[COACH_CAMERA_IDLE] = "view-25-camera-idle",
+		[COACH_CAMERA_STOPPING] = "view-29-camera-stopping",
+		[COACH_CAMERA_STARTING] = "view-15-camera-starting",
+		[COACH_CAMERA_STOPPED] = "view-16-camera-stopped",
+		[COACH_CAMERA_SILENT] = "view-17-camera-silent",
+	};
+	for (uint32_t i = 0; i < COACH_CAMERAS; i++) {
+		input.camera = (CoachCamera)i;
+		pass(0.1);
+		shoot(names[i]);
+	}
+	input.camera = COACH_CAMERA_OFF;
+	input.kinect.plugged = false;
+	pass(0.1);
+	shoot("view-18-not-plugged-in");
+	input.kinect.plugged = true;
+	// It is off as it may have stopped the console.
+	coach.camera_blamed = true;
+	pass(0.1);
+	shoot("view-26-camera-blamed");
+	order("screen", "settings", 0.5);
+	while (coach.setting != SETTING_CAMERA)
+		press(PAD_DOWN, 0.1);
+	pass(1.0);
+	shoot("view-27-settings-blamed");
+	coach.camera_blamed = false;
+	filmed = true;
+}
+
 // Lets the colours come up, as the lens is known, and go again.
 static void shoot_coloured(const char *name)
 {
@@ -384,7 +534,8 @@ static void in_colour(void)
 	skin.lens = eye.lens;
 	skin.next = eye.lens;
 	skin.found = true;
-	order("screen", "kinect", 4.0);
+	order("screen", "kinect", 0.5);
+	press(PAD_A, 3.5);
 	shoot_coloured("own-01-kinect");
 	order("start", "full-body", 0.5);
 	order("step", "5", 8.0);
@@ -399,7 +550,8 @@ static void in_colour(void)
 	step_to(0.05f, 2.7f);
 	// In what people do wear.
 	static const char *const names[DRESSES] = { NULL, "own-06-grey", "own-07-light", "own-08-black" };
-	order("screen", "kinect", 1.0);
+	order("screen", "kinect", 0.5);
+	press(PAD_A, 0.5);
 	for (uint32_t i = 1; i < DRESSES; i++) {
 		eye.dress = (SceneDress)i;
 		eye.light = 0.7f;
@@ -442,5 +594,6 @@ int main(int argc, char **argv)
 	heard();
 	seen();
 	in_colour();
+	viewed();
 	return 0;
 }
