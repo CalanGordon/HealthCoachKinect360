@@ -32,6 +32,8 @@ static const float RESTS_LEAST = 0.5f;
 // below them together for them to fit it, radians.
 static const float TALL_USUAL = 1.75f;
 static const float FITS_WITH = 0.035f;
+// Whoever reaches no higher than this share of how tall they are isn't standing up.
+static const float DOWN_BELOW = 0.9f;
 // A step back is asked for, rather than another tilt, where one as long as this puts it right, metres.
 static const float STEP = 0.4f;
 
@@ -192,11 +194,13 @@ static bool settles(uint32_t *pictures, bool otherwise, uint32_t least)
 
 static void settle_stand(Player *player)
 {
-	// Somebody at the picture's edge seems now this and now that; the tenth picture decides.
+	// Somebody at the picture's edge seems now this and now that; the tenth picture decides. Whoever is cut off on their feet fits the picture
+	// while they are down in a squat, but not for long.
 	const PlayerStand seems = look_where(&player->outline, &player->follower);
-	const bool cut = is_cut(seems) && is_cut(player->stand);
-	const bool other = settles(&player->stand_for, seems != player->stand && !cut, SEEMS_LEAST);
-	const bool asked = settles(&player->asked_for, seems != player->stand && cut, ASKED_LEAST);
+	const bool down = player->outline.top < DOWN_BELOW * TALL_USUAL * player->follower.body.size;
+	const bool still_cut = is_cut(player->stand) && (is_cut(seems) || (seems == PLAYER_WELL && down));
+	const bool other = settles(&player->stand_for, seems != player->stand && !still_cut, SEEMS_LEAST);
+	const bool asked = settles(&player->asked_for, seems != player->stand && still_cut, ASKED_LEAST);
 	if (other || asked)
 		player->stand = seems;
 	if (settles(&player->hidden_for, follow_hidden(&player->follower, &player->outline) != player->hidden, SEEMS_LEAST))

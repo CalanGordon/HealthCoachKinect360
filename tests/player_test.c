@@ -205,7 +205,7 @@ static void test_arms_up(void)
 	}
 }
 
-// Whoever is cut off at one edge or the other as they go down and up is asked one thing, not now this and now that.
+// Whoever is cut off at one edge or the other as they go down and up is asked one thing, not now this and now that, nor now this and now nothing.
 static void test_one_hint(void)
 {
 	static const struct {
@@ -214,6 +214,7 @@ static void test_one_hint(void)
 	} places[] = {
 		{ MOVE_SIDE_REACH, 2.4f, 0.9f, -0.105f }, { MOVE_JACKS, 2.4f, 0.9f, -0.105f }, { MOVE_LUNGE, 2.2f, 0.9f, -0.105f },
 		{ MOVE_SQUAT, 1.8f, 0.6f, 0.025f }, { MOVE_SQUAT, 1.9f, 0.6f, -0.12f }, { MOVE_SQUAT, 2.0f, 1.2f, 0.10f },
+		{ MOVE_SQUAT, 2.3f, 0.6f, 0.025f }, { MOVE_LUNGE, 2.0f, 0.6f, 0.025f },
 	};
 	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++) {
 		start();
@@ -224,21 +225,25 @@ static void test_one_hint(void)
 		run(150);
 		ask(places[i].move, LEFT, true, true);
 		film_show(&film, places[i].move, LEFT);
-		// What is asked of them in the course of it, and how often that is another thing than the last.
+		// What is asked of them in the course of it, how often that is another thing than the last, and how often nothing any more.
 		PlayerStand asked = view.stand;
 		uint32_t others = 0;
+		uint32_t gone = 0;
+		bool well = view.stand == PLAYER_WELL;
 		for (uint32_t n = 0; n < 600; n++) {
 			run(1);
-			if (view.stand == PLAYER_WELL || view.stand == PLAYER_NOBODY)
+			gone += view.stand == PLAYER_WELL && !well;
+			well = view.stand == PLAYER_WELL;
+			if (well || view.stand == PLAYER_NOBODY)
 				continue;
 			others += asked != view.stand && asked != PLAYER_WELL;
 			asked = view.stand;
 		}
 		char what[200];
-		(void)put(what, sizeof what, "%s, %.1f m off, the lens %.1f m high: they are asked something else %u times in 20 s, %s at last",
-			move_get(places[i].move)->name, (double)places[i].away, (double)places[i].high, (unsigned)others, player_stand_name(asked));
+		(void)put(what, sizeof what, "%s, %.1f m off, the lens %.1f m high: in 20 s they are asked something else %u times, and nothing any more %u times; %s at last",
+			move_get(places[i].move)->name, (double)places[i].away, (double)places[i].high, (unsigned)others, (unsigned)gone, player_stand_name(asked));
 		printf("%s\n", what);
-		check(others <= 1, what);
+		check(others <= 1 && gone <= 1, what);
 	}
 }
 
