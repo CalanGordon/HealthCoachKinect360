@@ -431,8 +431,8 @@ void mirror_draw_bones(DrawList *list, const Body *body, const MirrorView *view,
 		draw_line(list, x[from], y[from], x[to], y[to], width, argb_fade(argb, 0.75f * share));
 	}
 	for (uint32_t i = 0; i < JOINTS; i++) {
-		// The spine's own are in the bones already.
-		if (i == JOINT_WAIST || i == JOINT_HIPS || i == JOINT_CHEST)
+		// The spine's own are in the bones already, and so are the toes.
+		if (i == JOINT_WAIST || i == JOINT_HIPS || i == JOINT_CHEST || i >= JOINT_TOE)
 			continue;
 		const float r = i == JOINT_HEAD ? width * 1.9f : width * 1.15f;
 		draw_disc(list, x[i], y[i], r, argb_fade(argb, strong(body, i)));

@@ -15,8 +15,9 @@
 // Angles are in degrees, heights and lengths in metres as on a person of 1.75 m. Of two limbs `BOTH` is the one that has it less, so
 // that the other has it as well, and `ONE` is the one that has it more.
 typedef enum {
-	// How far the thighs are from hanging straight down: 0 for whoever stands, 90 for level.
-	SIGN_THIGH_BOTH,
+	// How far the thighs are from hanging straight down, 0 for whoever stands, 90 for level: both on average, or what the hips' height
+	// tells of them if that is more; and the one that is farther.
+	SIGN_THIGHS,
 	SIGN_THIGH_ONE,
 	// How far the knees are bent: 0 for straight.
 	SIGN_KNEE_BOTH,
@@ -62,6 +63,8 @@ typedef enum {
 	WANT_NOT_ABOVE,
 	WANT_NOT_BELOW,
 	WANT_ABOUT,
+	// A height: where it is at rest it mustn't be so much lower than the coach's.
+	WANT_RESTS,
 } WantKind;
 
 typedef struct {
@@ -78,6 +81,7 @@ enum { WANTS_MAX = 4 };
 typedef struct {
 	const Want *wants;
 	uint32_t count;
+	bool mat;
 	float rest[WANTS_MAX];
 	float there[2][WANTS_MAX];
 } Form;
@@ -93,6 +97,8 @@ const Want *form_wants(MoveId move, uint32_t *count);
 // A sign, by joints that belong to a person of so much of 1.75 m; and what it is called in the log.
 float form_sign(Sign sign, const Vec joint[JOINTS], float size);
 const char *form_sign_name(Sign sign);
+// Whether joints lie so that they can't be anybody's, the trunk folded up under the head: the tracker has lost its way.
+bool form_broken(const Vec joint[JOINTS]);
 // Whether a sign is a height above the floor.
 bool form_is_height(Sign sign);
 

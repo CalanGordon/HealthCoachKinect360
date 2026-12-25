@@ -170,6 +170,7 @@ void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, floa
 	// Whoever isn't in this one picture, or has only just gone, is where they last were.
 	view->away = player->stand == PLAYER_NOBODY ? 0.0f : -player->outline.middle.z;
 	view->body = player->follower.body;
+	view->known = follow_fits(&player->follower) && !form_broken(view->body.joint);
 	view->turn = player->task.turn;
 	view->counts = player->reps.counts;
 	view->count = player->reps.count;

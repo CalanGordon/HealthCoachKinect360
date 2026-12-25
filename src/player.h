@@ -57,6 +57,8 @@ typedef struct {
 	// Metres from the sensor to their middle.
 	float away;
 	Body body;
+	// Whether that is a body as far as can be told: it fits what is seen of them, and isn't folded up as nobody can be. Else it isn't shown.
+	bool known;
 	// The turn that was counted; whether its exercise has repetitions; how many there were; how far along the way from the
 	// one end of it to the other they are, and how unlike the coach's poses, metres (src/reps.h).
 	uint32_t turn;

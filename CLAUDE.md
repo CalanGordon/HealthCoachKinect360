@@ -172,9 +172,12 @@ What to keep in mind:
   walking about, scratching; and that what is said fits what was wrong. Its log has each list beside the coach's own numbers. Then
   through `tests/count_test.c`, with the whole tracker between: squats, dips and bows before sensors placed as in homes, and every
   exercise done fully, not quite, and barely (`COUNTS=all sh tests/run.sh ...` for more places and a line for each). What real
-  people's signs come to is in the console's log, a line for each try at a strength exercise and on the Kinect's page: `player: squat 3:
-  bowed 0, leans 21, thighs 84%, hips 79%`, or `player: no squat: ...` with what was said. `count_test trace 0 squat 1.0` prints what
-  the counting makes of each picture of a film.
+  people's signs come to is in the console's log, a line for each try at any exercise but a cardio one and on the Kinect's page:
+  `player: squat 3: bowed 0, leans 21, thighs 84%, hips 79%`, or `player: no squat: ...` with what was said. `count_test trace 0
+  squat 1.0` prints what the counting makes of each picture of a film.
+- **People aren't drawn ones:** in wide clothes, or with the legs close together, the tracker has taken a belly for thighs and folded
+  the trunk up over it. So a squat goes by both thighs together and by the hips (`SIGN_THIGHS`), a height at rest is never far from the
+  coach's (`form_rest`), and a figure that nobody can be (`form_broken`) neither counts nor is shown.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
   steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
 - **The camera starts with the app** if the settings say so ("Kinect camera", off at first), by `lead.c`. The camera's thread

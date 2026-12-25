@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "form.h"
+
 _Static_assert((int)DRAW_SMALL_WIDTH == (int)DEPTH_COLUMNS && (int)DRAW_SMALL_HEIGHT == (int)DEPTH_ROWS, "a dot for each place");
 
 enum {
@@ -320,12 +322,13 @@ void sight_make(SightMaker *maker, const uint16_t mm[OUTLINE_PLACES], const Outl
 	// Somebody whom it has followed since before anybody looked has fitted all the while.
 	if (maker->found == SIGHT_OFF)
 		maker->fitted = follower->settled < FITTED_LEAST ? follower->settled : FITTED_LEAST;
-	if (follow_fits(follower))
+	const bool broken = form_broken(follower->body.joint);
+	if (follow_fits(follower) && !broken)
 		maker->fitted += maker->fitted < FITTED_MOST;
 	else
 		maker->fitted -= maker->fitted < UNFITTED ? maker->fitted : UNFITTED;
-	// The figure fits a coat on its stand, too, but that has no arms.
-	const bool named = maker->person && maker->fitted >= FITTED_LEAST;
+	// The figure fits a coat on its stand, too, but that has no arms. And one that has folded up isn't shown for a moment.
+	const bool named = maker->person && maker->fitted >= FITTED_LEAST && !broken;
 
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)
 		settle_place(maker, place, mm[place], mm[place] ? look_at(outline, follower, place, named) : SPOT_SILENT);

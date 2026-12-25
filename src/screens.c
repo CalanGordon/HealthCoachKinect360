@@ -580,7 +580,8 @@ static const char *stand_hint(PlayerStand stand)
 	}
 }
 
-// The same beside the coach, where the corner may be hidden. It takes the count's place, so nothing is said of whoever only walks past.
+// The same beside the coach, where the corner may be hidden. It stands under the count, or in its place while nobody is there to be
+// counted, so nothing is said of whoever only walks past.
 static const char *hint_beside(const Coach *coach)
 {
 	const PlayerView *const seen = coach->input.player;
@@ -627,8 +628,9 @@ static void draw_mirror(const Coach *coach, DrawList *list, const MirrorView *vi
 	if (seen->body.found)
 		mirror_draw_shadow(list, &seen->body, &at);
 	mirror_draw(list, &seen->mirror, &at, argb_mix(skin, UI_TEXT, 0.5f * fresh_rep(coach)), triangles_most);
-	if (seen->body.found)
-		mirror_draw_bones(list, &seen->body, &at, width, argb_fade(UI_TEXT, 1.0f - 0.65f * own_colours(coach)));
+	const float bones = ui_ease(coach->known_share) * (1.0f - 0.65f * own_colours(coach));
+	if (seen->body.found && bones > 0.0f)
+		mirror_draw_bones(list, &seen->body, &at, width, argb_fade(UI_TEXT, bones));
 }
 
 // The middle between the coach and the ring, where a player who stands is.
@@ -658,15 +660,17 @@ static void draw_beside_light(const Coach *coach, DrawList *list)
 	list->alpha = alpha;
 }
 
-// How often the player has done it, or for how long; and under that what the number is, or what was missing.
-static void draw_tally(const Coach *coach, DrawList *list, uint32_t number, float fresh, const char *what)
+// How often the player has done it, or for how long; and under that what was missing, else what to do to be seen well, else what the
+// number is.
+static void draw_tally(const Coach *coach, DrawList *list, uint32_t number, float fresh, const char *what, const char *hint)
 {
 	char text[16];
 	(void)put(text, sizeof text, "%u", (unsigned)number);
 	draw_text_scaled(list, FONT_TITLE, BESIDE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
 	float share;
 	const char *const say = coach_says(coach, &share);
-	(void)draw_text(list, FONT_SMALL, BESIDE, 176.0f, DRAW_CENTRE, argb_fade(UI_SOFT, 1.0f - share), what);
+	const uint32_t argb = argb_fade(hint ? UI_WARN : UI_SOFT, 1.0f - share);
+	(void)draw_text(list, FONT_SMALL, BESIDE, 176.0f, DRAW_CENTRE, argb, hint ? hint : what);
 	if (!say)
 		return;
 	// Large enough for whoever is in the middle of it, and clear of the ring.
@@ -686,15 +690,17 @@ static void draw_beside(const Coach *coach, DrawList *list)
 	const MirrorView view = beside(coach);
 	draw_mirror(coach, list, &view, beside_skin(coach), 3.5f, TRIANGLES_MOST);
 	const char *const hint = hint_beside(coach);
+	// Whoever stands too near, or before a sensor that looks too high, is counted all the same.
+	const bool there = !still_starting(coach) && !seen->dark && seen->stand != PLAYER_NOBODY;
 	// What is seen may still be of the move before, for a picture or two.
 	const bool counted = (seen->counts && move->reps > 0) || coach->reps > 0;
-	if (hint) {
-		(void)draw_text(list, FONT_SMALL, BESIDE, 150.0f, DRAW_CENTRE, still_starting(coach) ? UI_SOFT : UI_WARN, hint);
-	} else if (counted && (step->kind == STEP_WORK || coach->reps > 0)) {
+	if (there && counted && (step->kind == STEP_WORK || coach->reps > 0)) {
 		const float fresh = expf(-6.0f * (float)(coach->age - coach->rep_age));
-		draw_tally(coach, list, coach->reps, fresh, "counted");
-	} else if (move->reps == 0 && step->kind == STEP_WORK && seen->holds) {
-		draw_tally(coach, list, (uint32_t)coach->held, 0.0f, move_moves(step->move) ? "seconds done" : "seconds held");
+		draw_tally(coach, list, coach->reps, fresh, "counted", hint);
+	} else if (there && move->reps == 0 && step->kind == STEP_WORK && seen->holds) {
+		draw_tally(coach, list, (uint32_t)coach->held, 0.0f, move_moves(step->move) ? "seconds done" : "seconds held", hint);
+	} else if (hint) {
+		(void)draw_text(list, FONT_SMALL, BESIDE, 150.0f, DRAW_CENTRE, still_starting(coach) ? UI_SOFT : UI_WARN, hint);
 	} else if (move->reps == 0 && step->kind == STEP_WORK) {
 		(void)draw_text(list, FONT_SMALL, view.x, 150.0f, DRAW_CENTRE, UI_SOFT, "You");
 	}

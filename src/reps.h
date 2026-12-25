@@ -32,10 +32,12 @@ typedef struct {
 	// Of each thing that must go somewhere, shares of the coach's way: the least that it has been of late, the most it has been in this
 	// try, and the most that it has risen in it from that least.
 	float low[WANTS_MAX], most[WANTS_MAX], rise[WANTS_MAX];
-	// At the farthest: what was that mustn't be, or WANTS_MAX; what each thing was, and whether it could be seen.
+	// At the farthest: what was that mustn't be, or WANTS_MAX; what each thing was, and whether it could be seen; and how unlike the coach's
+	// poses they were.
 	uint32_t wrong;
 	float sign[WANTS_MAX];
 	bool saw[WANTS_MAX];
+	float unlike;
 } Try;
 
 typedef struct {
@@ -102,9 +104,10 @@ typedef struct {
 	// The try under way, and where `at` was before it.
 	Try try_;
 	float try_from;
-	// How many tries weren't one; what the last of them lacked, WANTS_MAX if one has been counted since; how many there have been
-	// since one was; and how far each thing came in the last try, be it counted or not: hundredths of the coach's way for what must go
-	// somewhere, else the sign itself; TOLD_UNSEEN if it wasn't seen.
+	// How many tries there have been, and how many weren't one; what the last of these lacked, WANTS_MAX if one has been counted since;
+	// how many there have been since one was; and how far each thing came in the last try, be it counted or not: hundredths of the coach's
+	// way for what must go somewhere, else the sign itself; TOLD_UNSEEN if it wasn't seen.
+	uint32_t tries;
 	uint32_t misses;
 	uint32_t missed;
 	uint32_t missed_on_end;

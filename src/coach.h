@@ -192,11 +192,13 @@ typedef struct {
 	const char *say;
 	double say_until;
 	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; how much of the light
-	// behind them, which comes once it is sure that they are there and fades after them; how far the picture has gone over to where
+	// behind them, which comes once it is sure that they are there and fades after them, and how much of their bones, which are there only
+	// while they are somebody's as far as can be told; how far the picture has gone over to where
 	// it is for a move that both lie down for, and farther up for one that the coach reaches up in.
 	float seen_share;
 	Vec seen_at;
 	float there_share;
+	float known_share;
 	float lying_share;
 	float raised_share;
 	// How much of the corner that shows what the Kinect sees there is, for which the countdown makes room; whether the Kinect's

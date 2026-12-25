@@ -108,6 +108,8 @@ static float unlike;
 // What they were told last; and how many were counted of which the log would say that something hadn't come far enough.
 static const char *said;
 static uint32_t told_short;
+// How many tries weren't one.
+static uint32_t misses;
 
 // The joints as the tracker has them, a centimetre or so off and swimming a little.
 static void take(Reps *reps, const Vec joint[JOINTS])
@@ -129,6 +131,7 @@ static void take(Reps *reps, const Vec joint[JOINTS])
 	least = fminf(least, reps->at);
 	most = fmaxf(most, reps->at);
 	unlike = fmaxf(unlike, reps->unlike);
+	misses = reps->misses;
 }
 
 // Somebody new, whose joints swim in a way of their own that no other test has a part in.
@@ -141,6 +144,7 @@ static void begin(Reps *reps, MoveId move, uint32_t number)
 	unlike = 0.0f;
 	said = NULL;
 	told_short = 0;
+	misses = 0;
 }
 
 // How many of `rounds` rounds are counted, as repetitions.
@@ -192,16 +196,11 @@ static uint32_t play(MoveId move, const Way *way, uint32_t rounds, float *reach)
 	return reps.count;
 }
 
-// Whether half as far as the coach is no repetition: of what goes out and back, wherever more than that is asked for.
+// Whether half as far as the coach is no repetition: of strength that goes out and back, whatever its list says; but of calf raises,
+// whose whole way is a hand's breadth, it is one.
 static bool strict(MoveId move)
 {
-	uint32_t count;
-	const Want *const wants = form_wants(move, &count);
-	for (uint32_t i = 0; i < count; i++) {
-		if (!swaps(move) && wants[i].kind == WANT_GOES && wants[i].much > 0.5f)
-			return true;
-	}
-	return false;
+	return move_get(move)->kind == KIND_STRENGTH && !swaps(move) && move != MOVE_CALF_RAISE;
 }
 
 static void test_ways(void)
@@ -236,13 +235,16 @@ static void test_ways(void)
 		const uint32_t done = ROUNDS * coach->reps;
 		uint32_t counted[WAYS];
 		uint32_t shorts = 0;
-		char how[WAYS][60];
+		uint32_t missed[WAYS];
+		char how[WAYS][80];
 		for (uint32_t i = 0; i < WAYS; i++) {
 			const bool sensible = (ways[i].arms == ARMS_AS_COACH || (!coach->mat && move != MOVE_BOXING)) &&
 				(!ways[i].other_side || coach->sided);
 			counted[i] = sensible ? play(move, &ways[i], ROUNDS, NULL) : done;
 			shorts += sensible ? told_short : 0;
-			(void)put(how[i], sizeof how[i], "%.2f to %.2f of the way, unlike %.2f", (double)least, (double)most, (double)unlike);
+			missed[i] = sensible ? misses : 0;
+			(void)put(how[i], sizeof how[i], "%u told as none, %.2f to %.2f of the way, unlike %.2f", (unsigned)missed[i], (double)least,
+				(double)most, (double)unlike);
 			printf(sensible ? "%5u" : "    -", (unsigned)counted[i]);
 		}
 		printf("  of %u\n", (unsigned)done);
@@ -257,7 +259,7 @@ static void test_ways(void)
 			const uint32_t slack = swaps(move) ? 1 : 0;
 			const bool wrong = (ways[i].depth == 0.5f && strict(move)) ||
 				(move == MOVE_JACKS && (ways[i].arms == ARMS_HANG || ways[i].arms == ARMS_ON_HIPS));
-			check(wrong ? counted[i] == 0 : counted[i] + slack >= done && counted[i] <= done + slack, what);
+			check(wrong ? counted[i] == 0 : counted[i] + slack >= done && counted[i] <= done + slack && missed[i] == 0, what);
 		}
 	}
 }
@@ -514,12 +516,23 @@ static void test_short(void)
 	}
 }
 
+// The least share of the coach's way that a list asks for, or 0 if it has only limits.
+static float asked_least(const Form *form)
+{
+	float least = 0.0f;
+	for (uint32_t i = 0; i < form->count; i++) {
+		if (form->wants[i].kind == WANT_GOES && (least == 0.0f || form->wants[i].much < least))
+			least = form->wants[i].much;
+	}
+	return least;
+}
+
 // Held as the coach holds it, or only kept up as they do, all of the time counts but for the first moments; and none for whoever only
-// stands or lies there.
+// stands or lies there, or goes half as far from there as is asked for.
 static void test_holds(void)
 {
 	const float seconds = 30.0f;
-	printf("\nheld of 30 s as the coach does, and by whoever only stands or lies there\n");
+	printf("\nheld of 30 s as the coach does, and by whoever only stands or lies there, or goes half as far as is asked for\n");
 	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
 		const MoveId move = (MoveId)id;
 		const Move *const coach = move_get(move);
@@ -536,26 +549,90 @@ static void test_holds(void)
 		}
 		const float held = reps.held;
 		const char *const said_then = said;
-		begin(&reps, move, 1);
+		const float asked = asked_least(&reps.form);
+		float idly[2];
+		const char *said_idly[2];
+		for (uint32_t k = 0; k < 2; k++) {
+			begin(&reps, move, 1);
+			for (float now = 0.0f; now < seconds; now += PICTURE_SECONDS) {
+				Pose pose;
+				Skeleton rest;
+				Skeleton there;
+				Vec from[JOINTS];
+				Vec joint[JOINTS];
+				pose_stand(&pose);
+				if (move == MOVE_COBRA)
+					move_pose(MOVE_COBRA, 0.0f, LEFT, &pose);
+				else if (coach->mat)
+					move_pose(MOVE_SUPERMAN, 0.0f, LEFT, &pose);
+				figure_solve(&pose, &rest);
+				solve_at(move, now / coach->seconds, LEFT, &there);
+				follow_joints(&rest, from);
+				follow_joints(&there, joint);
+				for (uint32_t i = 0; i < JOINTS; i++)
+					joint[i] = vec_mix(from[i], joint[i], k ? 0.5f * asked : 0.0f);
+				take(&reps, joint);
+			}
+			idly[k] = reps.held;
+			said_idly[k] = said;
+		}
+		char what[240];
+		(void)put(what, sizeof what, "%s: %.1f s, \"%s\"; %.1f s, \"%s\"; and %.1f s, \"%s\"", coach->name, (double)held,
+			said_then ? said_then : "", (double)idly[0], said_idly[0] ? said_idly[0] : "", (double)idly[1], said_idly[1] ? said_idly[1] : "");
+		printf("%s\n", what);
+		check(held > seconds - 1.0f - 0.45f * coach->seconds && idly[0] == 0.0f && said_idly[0], what);
+		check(idly[1] == 0.0f && said_idly[1], what);
+		if (!coach->mat)
+			continue;
+		// Nor for whoever hasn't gone down to the mat at all.
+		begin(&reps, move, 2);
 		for (float now = 0.0f; now < seconds; now += PICTURE_SECONDS) {
 			Pose pose;
 			Skeleton made;
 			Vec joint[JOINTS];
 			pose_stand(&pose);
-			if (move == MOVE_COBRA)
-				move_pose(MOVE_COBRA, 0.0f, LEFT, &pose);
-			else if (coach->mat)
-				move_pose(MOVE_SUPERMAN, 0.0f, LEFT, &pose);
 			figure_solve(&pose, &made);
 			follow_joints(&made, joint);
 			take(&reps, joint);
 		}
-		char what[240];
-		(void)put(what, sizeof what, "%s: %.1f s, \"%s\"; and %.1f s, \"%s\"", coach->name, (double)held, said_then ? said_then : "",
-			(double)reps.held, said ? said : "");
+		(void)put(what, sizeof what, "%s, by whoever stands there: %.1f s, \"%s\"", coach->name, (double)reps.held, said ? said : "");
 		printf("%s\n", what);
-		check(held > seconds - 1.0f - 0.45f * coach->seconds && reps.held == 0.0f && said, what);
+		check(reps.held == 0.0f && said, what);
 	}
+}
+
+// Whom the tracker has folded up is told from all that the coach does; and while they are, nothing is counted, held or said.
+static void test_broken(void)
+{
+	float most_bent = 0.0f;
+	uint32_t broken = 0;
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		for (float t = 0.0f; t < 1.0f; t += 0.02f) {
+			Skeleton now;
+			Vec joint[JOINTS];
+			solve_at((MoveId)id, t, LEFT, &now);
+			follow_joints(&now, joint);
+			broken += form_broken(joint);
+			const Vec trunk = vec_unit(vec_sub(joint[JOINT_CHEST], joint[JOINT_HIPS]), vec(0.0f, 1.0f, 0.0f));
+			const Vec neck = vec_unit(vec_sub(joint[JOINT_HEAD], joint[JOINT_CHEST]), vec(0.0f, 1.0f, 0.0f));
+			most_bent = fmaxf(most_bent, acosf(fminf(fmaxf(vec_dot(trunk, neck), -1.0f), 1.0f)) * 57.29578f);
+		}
+	}
+	printf("the coach's neck bends by %.0f degrees at most\n", (double)most_bent);
+	check(broken == 0, "nothing that the coach does is taken for somebody folded up");
+	static Reps reps;
+	begin(&reps, MOVE_SQUAT, 9);
+	const Move *const coach = move_get(MOVE_SQUAT);
+	for (float t = 0.0f; t < 10.0f; t += PICTURE_SECONDS / coach->seconds) {
+		Skeleton now;
+		Vec joint[JOINTS];
+		solve_at(MOVE_SQUAT, t - floorf(t), LEFT, &now);
+		follow_joints(&now, joint);
+		// The hips up beside the chest, and before it.
+		joint[JOINT_HIPS] = vec_add(joint[JOINT_CHEST], vec(0.0f, 0.05f, 0.25f));
+		take(&reps, joint);
+	}
+	check(reps.count == 0 && reps.misses == 0 && !said, "nothing is counted or said of somebody folded up");
 }
 
 // Each list, and how the coach comes by it: the sign at rest, and at the end that it is told for.
@@ -628,6 +705,43 @@ static void idle_at(Idle idle, float seconds, Vec joint[JOINTS])
 		figure_solve(&pose, &skeleton);
 	}
 	follow_joints(&skeleton, joint);
+}
+
+// The coach goes on all through the pause before, and whoever keeps up with her is somewhere on the way as the counting begins. What
+// they do is right: each one that they begin from then on counts, and nothing is said.
+static void test_under_way(void)
+{
+	enum { STARTS = 24, ROUNDS = 5 };
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		const MoveId move = (MoveId)id;
+		const Move *const coach = move_get(move);
+		if (!coach->reps || coach->mat)
+			continue;
+		static Reps reps;
+		uint32_t fewest = 1000;
+		uint32_t told = 0;
+		for (uint32_t from = 0; from < STARTS; from++) {
+			begin(&reps, move, from);
+			for (float t = (float)from / STARTS; t < ROUNDS + 0.2f; t += PICTURE_SECONDS / coach->seconds) {
+				Skeleton now;
+				Vec joint[JOINTS];
+				solve_at(move, t - floorf(t), LEFT, &now);
+				follow_joints(&now, joint);
+				const uint32_t before = reps.misses;
+				take(&reps, joint);
+				if (reps.misses > before)
+					printf("%s, begun at %.2f: at %.2f, try %u, \"%s\": %.0f %.0f %.0f %.0f\n", coach->name,
+						(double)from / STARTS, (double)t, (unsigned)reps.tries, reps_say(&reps), (double)reps.told[0],
+						(double)reps.told[1], (double)reps.told[2], (double)reps.told[3]);
+			}
+			fewest = reps.count < fewest ? reps.count : fewest;
+			told += reps.misses;
+		}
+		char what[160];
+		(void)put(what, sizeof what, "%s, under way as it begins: at least %u counted of %u, %u tries said not to be one", coach->name,
+			(unsigned)fewest, (unsigned)((ROUNDS - 1) * coach->reps), (unsigned)told);
+		check(fewest + (coach->reps > 1) >= (ROUNDS - 1) * coach->reps && told == 0, what);
+	}
 }
 
 static void test_idling(void)
@@ -845,6 +959,8 @@ int main(void)
 	test_short();
 	test_holds();
 	test_beginning();
+	test_under_way();
+	test_broken();
 	test_idling();
 	test_one_side_only();
 	test_stretched_out();

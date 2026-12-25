@@ -7,6 +7,21 @@
 static const float SEEN_LEAST = 0.25f;
 // How high somebody is at rest is forgotten little by little, in about so many seconds: what is found of the floor isn't always the same.
 static const float REST_FORGET = 12.0f;
+// And it is no farther than this, metres on a person of 1.75 m, from where the coach is: above, as whoever is found that much too high for
+// a moment would come down by it again without doing a thing; or below, as their legs may be shorter. Until they have been seen at rest it
+// is nearer: they may have gone some of the way before anybody looked. On the mat the floor is less sure.
+static const float REST_OVER = 0.05f;
+static const float REST_UNDER = 0.10f;
+static const float REST_AT_FIRST = 0.05f;
+static const float REST_LYING = 0.14f;
+// Nobody's neck bends by more than this, degrees, and the coach's by half of it: whoever is found so has been folded up by the tracker.
+static const float NECK_MOST = 80.0f;
+// So much of what the hips have come down by, against the coach's squat, is told of the thighs as well: legs that are close together
+// hide each other, and then the hips know better.
+static const float HIPS_TELL = 0.66f;
+// How high the hips are, metres, as the coach stands and at the bottom of her squat.
+static const float HIPS_STAND = 0.945f;
+static const float HIPS_SQUAT = 0.510f;
 
 // The lists. What must be gone is told in shares of the coach's way: for strength whoever goes half as far hasn't done one, and
 // whoever goes 7 tenths as far has; for all else half is enough. On the mat the tracker makes a way out to be shorter than it is, by
@@ -25,14 +40,15 @@ static const Want wants[MOVES][WANTS_MAX] = {
 	// Whoever bows has their top half as far forward as the coach has or farther, but their legs straight and their hips up.
 	[MOVE_SQUAT] = { { WANT_NOT_ABOVE, SIGN_BOWED, 14.0f, "Bend your knees, not your back" },
 		{ WANT_NOT_ABOVE, SIGN_LEAN, 32.0f, "Keep your chest up" },
-		{ WANT_GOES, SIGN_THIGH_BOTH, 0.58f, "Go a little lower" },
+		{ WANT_GOES, SIGN_THIGHS, 0.58f, "Go a little lower" },
 		{ WANT_GOES, SIGN_HIPS_HIGH, 0.52f, "Go a little lower" } },
 	[MOVE_LUNGE] = { { WANT_NOT_ABOVE, SIGN_LEAN, 30.0f, "Keep your back upright" },
 		{ WANT_GOES, SIGN_FEET_LONG, 0.45f, "Step farther back" },
 		{ WANT_GOES, SIGN_HIPS_HIGH, 0.52f, "Lower your back knee more" } },
 	[MOVE_PUSH_UP] = { { WANT_ABOUT, SIGN_FOLD, 32.0f, "Keep your body in one line" },
 		{ WANT_GOES, SIGN_CHEST_HIGH, 0.56f, "Go a little lower" } },
-	[MOVE_KNEE_PUSH_UP] = { { WANT_GOES, SIGN_CHEST_HIGH, 0.56f, "Go a little lower" } },
+	[MOVE_KNEE_PUSH_UP] = { { WANT_RESTS, SIGN_HIPS_HIGH, 0.12f, "Lift your hips, too" },
+		{ WANT_GOES, SIGN_CHEST_HIGH, 0.56f, "Go a little lower" } },
 	[MOVE_BRIDGE] = { { WANT_GOES, SIGN_HIPS_HIGH, 0.56f, "Push your hips up higher" } },
 	[MOVE_CALF_RAISE] = { { WANT_GOES, SIGN_FEET_HIGH, 0.35f, "Higher onto your toes" } },
 	[MOVE_SIDE_LEG] = { { WANT_NOT_ABOVE, SIGN_LEAN_ASIDE, 15.0f, "Stand tall, don't lean" },
@@ -48,20 +64,26 @@ static const Want wants[MOVES][WANTS_MAX] = {
 
 	// Held, or gone through slowly without a count: measured from somebody who stands, or from how the coach begins on the mat.
 	[MOVE_WALL_SIT] = { { WANT_NOT_ABOVE, SIGN_LEAN, 25.0f, "Back flat on the wall" },
-		{ WANT_GOES, SIGN_THIGH_BOTH, 0.72f, "Slide a little lower" } },
-	[MOVE_PLANK] = { { WANT_NOT_BELOW, SIGN_HIPS_HIGH, 0.11f, "Lift your hips" },
+		{ WANT_GOES, SIGN_THIGHS, 0.72f, "Slide a little lower" } },
+	// Whoever stands there has their hips high and their body in one line as well.
+	[MOVE_PLANK] = { { WANT_ABOUT, SIGN_LEAN, 35.0f, "Down onto the mat" },
+		{ WANT_NOT_BELOW, SIGN_HIPS_HIGH, 0.11f, "Lift your hips" },
 		{ WANT_ABOUT, SIGN_FOLD, 28.0f, "Keep your body in one line" } },
-	[MOVE_SIDE_PLANK] = { { WANT_NOT_BELOW, SIGN_HIPS_HIGH, 0.12f, "Lift your hips" },
+	[MOVE_SIDE_PLANK] = { { WANT_ABOUT, SIGN_LEAN, 35.0f, "Down onto the mat" },
+		{ WANT_NOT_BELOW, SIGN_HIPS_HIGH, 0.12f, "Lift your hips" },
 		{ WANT_ABOUT, SIGN_FOLD, 30.0f, "Keep your body in one line" } },
 	[MOVE_ARM_CIRCLES] = { { WANT_GOES, SIGN_ARM_BOTH, 0.60f, "Arms up to your shoulders" } },
 	[MOVE_TWIST] = { { WANT_GOES, SIGN_TURN, 0.45f, "Turn a little farther" } },
-	[MOVE_NECK] = { { WANT_GOES, SIGN_HEAD_ASIDE, 0.50f, "Tip your head a little more" } },
-	[MOVE_CHEST] = { { WANT_GOES, SIGN_HANDS_WIDE, 0.60f, "Open your arms wider" } },
+	[MOVE_NECK] = { { WANT_NOT_ABOVE, SIGN_LEAN_ASIDE, 7.0f, "Keep your shoulders level" },
+		{ WANT_GOES, SIGN_HEAD_ASIDE, 0.50f, "Tip your head a little more" } },
+	[MOVE_CHEST] = { { WANT_GOES, SIGN_HANDS_WIDE, 0.60f, "Open your arms wider" },
+		{ WANT_GOES, SIGN_ARM_BOTH, 0.60f, "Arms up to your shoulders" } },
 	[MOVE_SIDE_REACH] = { { WANT_GOES, SIGN_ARM_ONE, 0.60f, "Reach over your head" },
 		{ WANT_GOES, SIGN_LEAN_ASIDE, 0.45f, "Lean farther to the side" } },
 	[MOVE_FOLD] = { { WANT_GOES, SIGN_LEAN, 0.50f, "Hang down lower" } },
 	[MOVE_QUAD] = { { WANT_GOES, SIGN_FOOT_HIGHER, 0.55f, "Heel up to your seat" } },
-	[MOVE_COBRA] = { { WANT_GOES, SIGN_RISE, 0.45f, "Press your chest up" } },
+	[MOVE_COBRA] = { { WANT_NOT_ABOVE, SIGN_HIPS_HIGH, 0.12f, "Hips down on the mat" },
+		{ WANT_GOES, SIGN_RISE, 0.45f, "Press your chest up" } },
 };
 
 const Want *form_wants(MoveId move, uint32_t *count)
@@ -137,20 +159,26 @@ static float limb_sign(Sign sign, const Vec joint[JOINTS])
 		const Vec hip = joint[JOINT_HIP + side];
 		const Vec knee = joint[JOINT_KNEE + side];
 		const Vec ankle = joint[JOINT_ANKLE + side];
-		two[side] = sign == SIGN_THIGH_BOTH || sign == SIGN_THIGH_ONE ? from_down(hip, knee)
+		two[side] = sign == SIGN_THIGH_ONE ? from_down(hip, knee)
 			: sign == SIGN_KNEE_BOTH || sign == SIGN_KNEE_ONE ? bent(hip, knee, ankle)
 			: sign == SIGN_ARM_BOTH || sign == SIGN_ARM_ONE ? from_down(shoulder, elbow)
 			: sign == SIGN_DRAWN_UP ? bent(joint[JOINT_CHEST], joint[JOINT_HIPS], vec_add(joint[JOINT_HIPS], vec_sub(knee, hip)))
 			: sign == SIGN_REACH ? vec_length(vec_sub(hand, shoulder)) : 0.0f;
 	}
-	return of_two(two, sign == SIGN_THIGH_BOTH || sign == SIGN_KNEE_BOTH || sign == SIGN_ARM_BOTH);
+	return of_two(two, sign == SIGN_KNEE_BOTH || sign == SIGN_ARM_BOTH);
 }
 
-// How far both thighs are from hanging straight down, on average.
-static float thighs_of(const Vec joint[JOINTS])
+// How far both thighs are from hanging straight down.
+static float thighs_of(const Vec joint[JOINTS], float per)
 {
-	return 0.5f * (from_down(joint[JOINT_HIP + LEFT], joint[JOINT_KNEE + LEFT]) +
+	const float found = 0.5f * (from_down(joint[JOINT_HIP + LEFT], joint[JOINT_KNEE + LEFT]) +
 		from_down(joint[JOINT_HIP + RIGHT], joint[JOINT_KNEE + RIGHT]));
+	return fmaxf(found, HIPS_TELL * 90.0f * (HIPS_STAND - joint[JOINT_HIPS].y * per) / (HIPS_STAND - HIPS_SQUAT));
+}
+
+bool form_broken(const Vec joint[JOINTS])
+{
+	return bent(joint[JOINT_HIPS], joint[JOINT_CHEST], joint[JOINT_HEAD]) > NECK_MOST;
 }
 
 static float leg_out(const Vec joint[JOINTS], Vec across)
@@ -186,10 +214,12 @@ float form_sign(Sign sign, const Vec joint[JOINTS], float size)
 	const Vec across = hips_across(joint);
 	const Vec feet = vec_sub(joint[JOINT_ANKLE + RIGHT], joint[JOINT_ANKLE + LEFT]);
 	switch (sign) {
+	case SIGN_THIGHS:
+		return thighs_of(joint, per);
 	case SIGN_LEAN:
 		return 180.0f - from_down(hips, chest);
 	case SIGN_BOWED:
-		return fmaxf(180.0f - from_down(hips, chest) - thighs_of(joint), 0.0f);
+		return fmaxf(180.0f - from_down(hips, chest) - thighs_of(joint, per), 0.0f);
 	case SIGN_LEAN_ASIDE:
 		return aside(hips, chest, across);
 	case SIGN_HEAD_ASIDE:
@@ -235,7 +265,7 @@ static float seen_of(Sign sign, const float seen[JOINTS])
 		const float hand = seen[JOINT_HAND + side];
 		two[side] = 1.0f;
 		switch (sign) {
-		case SIGN_THIGH_BOTH:
+		case SIGN_THIGHS:
 		case SIGN_THIGH_ONE:
 		case SIGN_DRAWN_UP:
 		case SIGN_BOWED:
@@ -273,6 +303,7 @@ void form_start(Form *form, MoveId move, const Vec rest[JOINTS], const Vec near[
 {
 	memset(form, 0, sizeof *form);
 	form->wants = form_wants(move, &form->count);
+	form->mat = move_get(move)->mat;
 	for (uint32_t i = 0; i < form->count; i++) {
 		form->rest[i] = form_sign(form->wants[i].sign, rest, 1.0f);
 		form->there[0][i] = form_sign(form->wants[i].sign, near, 1.0f);
@@ -309,7 +340,10 @@ void form_rest(const Form *form, bool anew, float passed, FormSeen *now)
 		const float far = form->there[1][i] - form->rest[i];
 		const bool falls = (fabsf(near) > fabsf(far) ? near : far) < 0.0f;
 		const float nearer = now->rest[i] + (now->sign[i] - now->rest[i]) * passed / REST_FORGET;
-		now->rest[i] = anew ? now->sign[i] : falls ? fmaxf(nearer, now->sign[i]) : fminf(nearer, now->sign[i]);
+		const float rest = anew ? now->sign[i] : falls ? fmaxf(nearer, now->sign[i]) : fminf(nearer, now->sign[i]);
+		const float under = form->mat ? REST_LYING : anew && falls ? REST_AT_FIRST : REST_UNDER;
+		const float over = form->mat ? REST_LYING : anew && !falls ? REST_AT_FIRST : REST_OVER;
+		now->rest[i] = fminf(fmaxf(rest, form->rest[i] - under), form->rest[i] + over);
 	}
 }
 
@@ -335,6 +369,8 @@ static float missed_by(const Form *form, const FormSeen *now, uint32_t entry, fl
 	const Want *const want = &form->wants[entry];
 	if (want->kind == WANT_GOES)
 		return 1.0f - form_gone(form, now, entry, far) / want->much;
+	if (want->kind == WANT_RESTS)
+		return (form->rest[entry] - now->rest[entry]) / want->much - 1.0f;
 	const float coach = form->rest[entry] + (form->there[far][entry] - form->rest[entry]) * point;
 	const float over = now->sign[entry] - coach;
 	const float by = want->kind == WANT_NOT_ABOVE ? over : want->kind == WANT_NOT_BELOW ? -over : fabsf(over);

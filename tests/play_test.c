@@ -842,8 +842,8 @@ static void test_form(void)
 	press(0);
 	check(strcmp(told_now(), lower) == 0 && coach.reps == 0 && !(sounds & 1u << SOUND_TAP), "a squat that wasn't one is told of, and not counted");
 	look("a squat too high");
-	pass(2.0);
-	check(strcmp(told_now(), lower) == 0, "long enough to be read");
+	pass(3.2);
+	check(strcmp(told_now(), lower) == 0, "long enough to be read, and still when the next one comes");
 	pass(1.5);
 	check(!*told_now(), "but not for ever");
 	miss(2, lower);
@@ -1712,6 +1712,26 @@ static void test_view_first(void)
 	read_screen("some of them hidden");
 	check(!says(FONT_SMALL, "Stepintoview") && !says(FONT_SMALL, "Something'sintheway"), "only some of them is hidden");
 	view.hidden = false;
+
+	// Whoever is there but could stand better sees how many are counted all the same, and what was missing in the last one.
+	static const struct {
+		PlayerStand stand;
+		const char *hint;
+	} better[] = {
+		{ PLAYER_NEAR, "Stepbackalittle" }, { PLAYER_HEAD_OUT, "Stepbackalittle" }, { PLAYER_FEET_OUT, "Stepbackalittle" },
+		{ PLAYER_LOOKS_HIGH, "TilttheKinectdown" }, { PLAYER_FAR, "Comealittlecloser" }, { PLAYER_ASIDE, "Cometothemiddle" },
+	};
+	for (uint32_t i = 0; i < sizeof better / sizeof better[0]; i++) {
+		view.stand = better[i].stand;
+		answer(7);
+		read_screen("counted, but not standing well");
+		check(says(FONT_TITLE, "7") && says(FONT_SMALL, better[i].hint) && !says(FONT_SMALL, "counted"), better[i].hint);
+		miss(1, "Go a little lower");
+		read_screen("not counted, nor standing well");
+		check(says(FONT_TITLE, "7") && says(FONT_BODY, "Goalittlelower"), better[i].hint);
+	}
+	answer(0);
+	view.stand = PLAYER_WELL;
 
 	// The home page's word for it, and the Kinect's own page before and behind A.
 	static const struct {

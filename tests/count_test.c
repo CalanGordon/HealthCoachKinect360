@@ -52,7 +52,7 @@ enum { PLACES = sizeof places / sizeof places[0] };
 typedef enum { ARMS_AS_COACH, ARMS_HANG, ARMS_ON_THIGHS } Arms;
 
 // What they do: a squat so deep, the trunk leaning so much more than the coach's, radians; or a bow so far, with the hips so high, metres
-// on a person of 1.75 m, and so far back.
+// on a person of 1.75 m, and so far back; the feet so far to either side, or where the coach has them.
 typedef struct {
 	const char *name;
 	// Whether it is one: 1 for yes, 0 for no, -1 where either may be said.
@@ -60,26 +60,32 @@ typedef struct {
 	float squat;
 	float bow, hips, back;
 	Arms arms;
+	float feet;
 } Motion;
 
 static const Motion motions[] = {
-	{ "squat, as the coach", 1, 1.0f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH },
-	{ "squat, arms hanging", 1, 1.0f, 0.0f, 0.0f, 0.0f, ARMS_HANG },
-	{ "squat, 0.85 as deep", 1, 0.85f, 0.0f, 0.0f, 0.0f, ARMS_HANG },
-	{ "squat, 0.7 as deep", 1, 0.70f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH },
-	{ "squat, leaning more", 1, 1.0f, 0.30f, 0.0f, 0.0f, ARMS_AS_COACH },
-	{ "the same, 0.75 deep", 1, 0.75f, 0.36f, 0.0f, 0.0f, ARMS_HANG },
-	{ "squat, 0.55 as deep", -1, 0.55f, 0.0f, 0.0f, 0.0f, ARMS_HANG },
-	{ "dip, 0.4 as deep", 0, 0.40f, 0.0f, 0.0f, 0.0f, ARMS_HANG },
-	{ "dip, 0.3 as deep", 0, 0.30f, 0.0f, 0.0f, 0.0f, ARMS_HANG },
-	{ "dip, 0.2 as deep", 0, 0.20f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH },
-	{ "bow, 45 degrees", 0, 0.0f, 0.78f, 0.940f, -0.12f, ARMS_HANG },
-	{ "bow, 70 degrees", 0, 0.0f, 1.22f, 0.930f, -0.17f, ARMS_HANG },
-	{ "bow, 95 degrees", 0, 0.0f, 1.66f, 0.925f, -0.20f, ARMS_HANG },
-	{ "bow, hands on thighs", 0, 0.0f, 1.10f, 0.930f, -0.17f, ARMS_ON_THIGHS },
-	{ "bow, knees soft", 0, 0.0f, 1.30f, 0.860f, -0.20f, ARMS_HANG },
-	{ "bow, 120 degrees", 0, 0.0f, 2.10f, 0.920f, -0.22f, ARMS_HANG },
-	{ "bow, to the toes", 0, 0.0f, 2.45f, 0.915f, -0.20f, ARMS_HANG },
+	{ "squat, as the coach", 1, 1.0f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH, 0.0f },
+	{ "squat, arms hanging", 1, 1.0f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.0f },
+	{ "squat, 0.85 as deep", 1, 0.85f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.0f },
+	{ "squat, 0.7 as deep", 1, 0.70f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH, 0.0f },
+	{ "squat, leaning more", 1, 1.0f, 0.30f, 0.0f, 0.0f, ARMS_AS_COACH, 0.0f },
+	{ "the same, 0.75 deep", 1, 0.75f, 0.36f, 0.0f, 0.0f, ARMS_HANG, 0.0f },
+	{ "squat, legs together", 1, 1.0f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH, 0.055f },
+	{ "the same, arms down", 1, 1.0f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.055f },
+	{ "the same, 0.75 deep", 1, 0.75f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.075f },
+	{ "dip, legs together", 0, 0.38f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.055f },
+	{ "bow, legs together", 0, 0.0f, 1.22f, 0.930f, -0.17f, ARMS_HANG, 0.055f },
+	{ "squat, 0.55 as deep", -1, 0.55f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.0f },
+	{ "dip, 0.4 as deep", 0, 0.40f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.0f },
+	{ "dip, 0.3 as deep", 0, 0.30f, 0.0f, 0.0f, 0.0f, ARMS_HANG, 0.0f },
+	{ "dip, 0.2 as deep", 0, 0.20f, 0.0f, 0.0f, 0.0f, ARMS_AS_COACH, 0.0f },
+	{ "bow, 45 degrees", 0, 0.0f, 0.78f, 0.940f, -0.12f, ARMS_HANG, 0.0f },
+	{ "bow, 70 degrees", 0, 0.0f, 1.22f, 0.930f, -0.17f, ARMS_HANG, 0.0f },
+	{ "bow, 95 degrees", 0, 0.0f, 1.66f, 0.925f, -0.20f, ARMS_HANG, 0.0f },
+	{ "bow, hands on thighs", 0, 0.0f, 1.10f, 0.930f, -0.17f, ARMS_ON_THIGHS, 0.0f },
+	{ "bow, knees soft", 0, 0.0f, 1.30f, 0.860f, -0.20f, ARMS_HANG, 0.0f },
+	{ "bow, 120 degrees", 0, 0.0f, 2.10f, 0.920f, -0.22f, ARMS_HANG, 0.0f },
+	{ "bow, to the toes", 0, 0.0f, 2.45f, 0.915f, -0.20f, ARMS_HANG, 0.0f },
 };
 enum { MOTIONS = sizeof motions / sizeof motions[0] };
 
@@ -125,10 +131,21 @@ static void hold_arms(Arms arms, float lean, Pose *pose)
 	}
 }
 
+// Puts the feet that far to either side, the knees straight ahead.
+static void stand_so(float feet, Pose *pose)
+{
+	for (int side = LEFT; feet > 0.0f && side <= RIGHT; side++) {
+		const float s = side == LEFT ? -1.0f : 1.0f;
+		pose->leg[side] = (Limb){ .planted = true, .a = vec(s * feet, 0.085f, 0.0f), .b = vec(0.0f, 0.0f, 1.0f) };
+		pose->foot[side].out = 0.05f;
+	}
+}
+
 static void farthest(const Motion *motion, Skeleton *rest, Skeleton *far)
 {
 	Pose pose;
 	move_pose(MOVE_SQUAT, 0.0f, LEFT, &pose);
+	stand_so(motion->feet, &pose);
 	hold_arms(motion->arms == ARMS_AS_COACH ? ARMS_AS_COACH : ARMS_HANG, 0.0f, &pose);
 	figure_solve(&pose, rest);
 	if (motion->squat > 0.0f) {
@@ -136,6 +153,7 @@ static void farthest(const Motion *motion, Skeleton *rest, Skeleton *far)
 		move_pose(MOVE_SQUAT, 0.46f, LEFT, &pose);
 		pose.pitch += 0.6f * motion->bow;
 		pose.bend += 0.4f * motion->bow;
+		stand_so(motion->feet, &pose);
 		hold_arms(motion->arms, pose.pitch + pose.bend, &pose);
 		figure_solve(&pose, &down);
 		figure_between(rest, &down, motion->squat, far);
@@ -147,6 +165,7 @@ static void farthest(const Motion *motion, Skeleton *rest, Skeleton *far)
 	pose.bend = 0.38f * motion->bow;
 	for (int side = LEFT; side <= RIGHT; side++)
 		pose.leg[side].a = vec(side == LEFT ? -0.13f : 0.13f, 0.085f, 0.0f);
+	stand_so(motion->feet, &pose);
 	hold_arms(motion->arms, motion->bow, &pose);
 	figure_solve(&pose, far);
 }
@@ -376,15 +395,10 @@ static void judge_squats(bool all)
 	}
 }
 
-// Whether an exercise's list asks for more than half of the coach's way somewhere.
+// Whether a third as far as the coach is no repetition: of strength, whatever its list says, but for calf raises, whose way is so short.
 static bool strict(MoveId move)
 {
-	uint32_t count;
-	const Want *const wants = form_wants(move, &count);
-	bool any = false;
-	for (uint32_t i = 0; i < count; i++)
-		any = any || (wants[i].kind == WANT_GOES && wants[i].much > 0.5f);
-	return any;
+	return move_get(move)->kind == KIND_STRENGTH && move != MOVE_CALF_RAISE;
 }
 
 // The feet are out of sight from the first place, and so is all of whoever lies there.
@@ -427,7 +441,7 @@ static void judge_moves(bool all, uint32_t of_places)
 			const float did = share < 1.0f ? fminf(take->did, (float)take->true_count) : take->did;
 			good = good && fabsf((float)take->count - did) <= (did > 12.0f ? 2.05f : 1.55f) && (share < 1.0f || !take->said);
 		} else if (counts) {
-			good = good && (!strict(move) || take->count <= take->true_count);
+			good = good && (!strict(move) || take->count == 0);
 		} else if (listed > 0) {
 			good = good && fabsf(take->held - take->true_held) <= (mat ? 0.35f : 0.2f) * take->seconds &&
 				(share < 1.0f || take->held > 0.75f * take->seconds);

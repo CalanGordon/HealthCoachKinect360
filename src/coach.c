@@ -13,7 +13,7 @@ static const uint32_t RESUME_MAGIC = 0x48435231;
 static const double LEAST_WORKED_SECONDS = 20.0;
 static const double SHOW_SECONDS = 4.5;
 // How long the coach goes on saying what a try lacked; and what a pose does, once it no longer lacks it.
-static const float SAYS_SECONDS = 3.0f;
+static const float SAYS_SECONDS = 4.0f;
 static const float SAYS_ON_SECONDS = 0.8f;
 // Claps count only if they begin so long after a button or another screen: what a button sounds like may pass for a clap.
 static const double CLAPS_AFTER_SECONDS = 1.0;
@@ -201,6 +201,7 @@ static void watch_player(Coach *coach, CoachOutput *output)
 	const MoveId move = coach->screen == SCREEN_PLAYER ? session_step(&coach->session)->move : MOVE_NONE;
 	coach->seen_share = towards(coach->seen_share, view != NULL, passed, 0.4f);
 	coach->there_share = towards(coach->there_share, view && view->stand != PLAYER_NOBODY, passed, 0.3f);
+	coach->known_share = towards(coach->known_share, view && view->known, passed, 0.2f);
 	coach->lying_share = towards(coach->lying_share, move != MOVE_NONE && lies(move), passed, 0.6f);
 	coach->raised_share = towards(coach->raised_share, move == MOVE_SIDE_PLANK, passed, 0.6f);
 	watch_turns(coach);
