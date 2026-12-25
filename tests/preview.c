@@ -317,6 +317,18 @@ static void step_to(float aside, float away)
 }
 
 // The same with the Kinect's cameras on.
+// Waits for the coach to say what is wrong with it, and for the words to be all there.
+static void until_said(const char *name)
+{
+	float share = 0.0f;
+	for (int i = 0; i < 40 && (!coach_says(&coach, &share) || share < 1.0f); i++)
+		pass(0.25);
+	pass(0.3);
+	if (!coach_says(&coach, &share))
+		printf("preview: nothing was said for %s\n", name);
+	shoot(name);
+}
+
 static void seen(void)
 {
 	input.pad_connected = true;
@@ -368,6 +380,26 @@ static void seen(void)
 	film.scene.down = -0.11f;
 	pass(4.0);
 	shoot("seen-16-kinect-looks-up");
+	film_start(&film);
+	// Done badly: what the coach says to that.
+	film.far = 0.40f;
+	order("screen", "home", 0.5);
+	order("screen", "kinect", 0.5);
+	until_said("seen-17-kinect-too-high");
+	press(PAD_A, 0.5);
+	until_said("seen-18-kinect-mirror-too-high");
+	press(PAD_A, 0.5);
+	order("start", "full-body", 0.5);
+	order("step", "5", 4.0);
+	until_said("seen-19-squats-too-high");
+	order("step", "9", 4.0);
+	until_said("seen-20-lunges-too-high");
+	order("step", "7", 4.0);
+	until_said("seen-21-push-ups-too-high");
+	order("start", "stretch", 0.5);
+	order("step", "5", 4.0);
+	until_said("seen-22-stretch-too-little");
+	film.far = 1.0f;
 }
 
 // Somebody else, who stands there, or walks across the room, so tall, so far off and so far to the player's right.

@@ -123,13 +123,15 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
     (two claps in a microphone's sound).
   - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
   - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, `reps.c`
-    counts by those how often they have done an exercise, and `mirror.c` makes a picture of the player's skin; `sight.c` makes one
+    counts by those how often they have done an exercise, or for how long they have held it, by `form.c`'s list for each exercise of
+    what must be right for that; `mirror.c` makes a picture of the player's skin; `sight.c` makes one
     of all that the sensor sees, for the corner of a workout's screen: how far off everything is, and which part of the player is
     which. `player.c` joins them into the `PlayerView` that the coach gets.
   - `align.c` finds how the sensor's colour lens lies to its depth camera's, and `skin.c` gives the mirror the player's own
     colours by that.
   - `scene.c` draws what a sensor would see of somebody in a room, and `film.c` has them do what the coach shows: for the
-    tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera; `align.c`
+    tests, and on the console for `mac/live.sh do drawn on`, which tries all of the above there without the camera (`do drawn badly`:
+    with somebody who goes only a little of the way, so that nothing counts and the coach says why); `align.c`
     and `skin.c` only with `do drawn-colours on` and `do own-colours on` as well.
   - `draw.c` and `font.c` make a frame's list of triangles and letters; `guard.c`, `link_proto.c`, `pad.c`, `update.c` and the
     small ones are the parts of the console's side that can be tested without it.
@@ -140,7 +142,9 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
 What to keep in mind:
 
 - **A new exercise** is a pose function and an entry in `moves.c`; `tests/coach_test.c` then checks that hands and feet reach
-  where they're put, nothing goes under the floor and nothing jumps. Look at its picture too (`mac/previews.sh`).
+  where they're put, nothing goes under the floor and nothing jumps. Look at its picture too (`mac/previews.sh`). And it gets a list
+  in `form.c` of what must be right for one to count, or for it to be held: signs that the joints give (how level the thighs are, how
+  far the trunk leans, how high the hips), each held against the coach's own, and a few words for whoever lacks it.
 - **Whatever changes a screen** shows in `local/previews/` before it is on the console. `tests/play_test.c` holds every letter
   to the part of the picture that televisions show.
 - **Whatever changes in `camera.c`** goes through `tests/camera_test.c` first: there `tests/driver.c` stands in for the
@@ -163,8 +167,14 @@ What to keep in mind:
   once told to, `mac/live.sh do own-colours on`; with `drawn-colours on` somebody drawn has some to show, without the camera.
   **No frame that `shot` takes has a real player's colours in it** (`CoachInput.pale`); only `see colour` and `see colour-raw`
   fetch the camera's own picture.
-- **Whatever changes in `reps.c`** goes through `tests/reps_test.c`: every exercise done ten ways (slower, half as far, the arms
-  anyhow, one side only), and what mustn't count: standing, walking about, scratching, stretching, bending down.
+- **Whatever changes in `reps.c` or `form.c`** goes through `tests/reps_test.c`: every exercise done ten ways (slower, 7 tenths as far,
+  the arms anyhow, one side only), and what mustn't count: half a squat, a bow for a squat, the other ways of doing one wrong, standing,
+  walking about, scratching; and that what is said fits what was wrong. Its log has each list beside the coach's own numbers. Then
+  through `tests/count_test.c`, with the whole tracker between: squats, dips and bows before sensors placed as in homes, and every
+  exercise done fully, not quite, and barely (`COUNTS=all sh tests/run.sh ...` for more places and a line for each). What real
+  people's signs come to is in the console's log, a line for each try at a strength exercise and on the Kinect's page: `player: squat 3:
+  bowed 0, leans 21, thighs 84%, hips 79%`, or `player: no squat: ...` with what was said. `count_test trace 0 squat 1.0` prints what
+  the counting makes of each picture of a film.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
   steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
 - **The camera starts with the app** if the settings say so ("Kinect camera", off at first), by `lead.c`. The camera's thread
@@ -193,17 +203,20 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
   ask`, then `once`, then `on`, one new one a run. It measures how loud they are, and hands the first of them to `src/claps.c`: two
   claps do what Start does on a workout's page and during it. The log has a line with the numbers of each clap, by which to set
   `clap_over` and `clap_least` (`src/tune.h`). The sound itself is kept nowhere, and mustn't leave the console unless the user says so.
-- **Depth and colour pictures: how to ask is public, and not tried here yet.** Games get them by one call of the kernel's,
-  `PsCamDeviceRequest`, xboxkrnl's ordinal `0x30D`, whose blocks the people who teach Xenia to answer it have published since
-  October 2026; `src/pscam.h` names them. `src/camera.c` makes the call, and asks nothing until `mac/live.sh do camera
-  <step>`. No unsigned app is known to have been answered by a real console, so the first runs take one new step at a time,
-  each after telling the user, by `kinect-sources/first-run.md` in the shared notes.
-- **Which way round the pictures come isn't known yet.** After a hundred depth pictures the log says which edge of them is
-  silent, and what that means; `mac/live.sh do camera-turn on` turns them round.
+- **Depth and colour pictures: they come, since 2026-12-25,** 30 of each a second and none lost, to this unsigned app. Games get
+  them by one call of the kernel's, `PsCamDeviceRequest`, xboxkrnl's ordinal `0x30D`, whose blocks the people who teach Xenia to
+  answer it have published since October 2026; `src/pscam.h` names them and `src/camera.c` makes the call. What this console answered to
+  each step is in `kinect-sources/first-run.md`, section 6, in the shared notes. A request that hasn't been made here yet is still
+  tried by itself, one a run, after telling the user.
+- **The depth picture comes the right way round,** as the sensor sees the room; `mac/live.sh do camera-turn on` would turn it. The
+  kernel's own table of distances has nothing nearer than about 0.8 m.
+- **A sensor on a low shelf looks up** by 5 to 7 degrees, so that the feet of whoever stands near it are out of the picture. Hold
+  whatever goes by the feet against that.
 - **The driver's other codes aren't for trying.** `src/pscam.h` holds the ones that games send, or that only read; some of
   the rest write to the sensor's flash.
-- **Skeletons** come neither from the kernel nor from xam: a game's own library makes them of the depth pictures, and so must
-  this app. Don't promise body tracking before it has been seen to work.
+- **Skeletons** come neither from the kernel nor from xam: a game's own library makes them of the depth pictures, and so does
+  this app (`outline.c`, `follow.c`). It has followed real people who stand and squat; for exercises on the mat it is known only from
+  people drawn.
 - **Never call XAM's ordinal `0x8E3`** (`XamKinectGetHardwareType`): it froze this console. A call whose arguments aren't
   known isn't guessed at: a wrong one freezes the console, and its owner has to pull it back up by hand. One unknown call a
   run at most, and only after telling the user.

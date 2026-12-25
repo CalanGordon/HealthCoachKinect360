@@ -32,6 +32,7 @@ add_executable(app
 	src/follow.c
 	src/font.c
 	src/font_data.S
+	src/form.c
 	src/guard.c
 	src/guard_watch.c
 	src/lead.c

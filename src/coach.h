@@ -185,6 +185,12 @@ typedef struct {
 	double rep_age;
 	uint32_t counted;
 	uint32_t reps_before;
+	// For how many seconds the player has held the pose, or kept the exercise up, as it should be; how many tries that weren't one
+	// the Kinect last spoke of; and what to tell them, or NULL, until the coach is so old.
+	float held;
+	uint32_t missed;
+	const char *say;
+	double say_until;
 	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; how much of the light
 	// behind them, which comes once it is sure that they are there and fades after them; how far the picture has gone over to where
 	// it is for a move that both lie down for, and farther up for one that the coach reaches up in.
@@ -230,6 +236,8 @@ size_t coach_state(const Coach *coach, char *text, size_t bytes);
 const char *screen_name(Screen screen);
 // Whether the exercise under way has the player clap.
 bool coach_claps(const Coach *coach);
+// What to tell the player of how they do the exercise, in few words, and how much of it still shows, 0 to 1; NULL for nothing.
+const char *coach_says(const Coach *coach, float *share);
 // Whether what the Kinect sees is in a corner of the screen now, or on its way there or away.
 bool coach_shows_view(const Coach *coach);
 

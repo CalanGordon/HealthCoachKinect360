@@ -27,8 +27,10 @@
 #                                       whether it begins again by itself when the pictures end
 #                         camera-turn on|off
 #                                       turns the depth picture round, should it come as in a looking-glass
-#                         drawn on|off  somebody drawn does the exercises before the coach, as the Kinect would
-#                                       see them; the camera isn't asked for anything
+#                         drawn on|badly|off
+#                                       somebody drawn does the exercises before the coach, as the Kinect would
+#                                       see them; badly: too little of each for it to count. The camera isn't
+#                                       asked for anything
 #                         own-colours on|off|again
 #                                       shows the player in their own colours, once the camera sends them and it is
 #                                       known how its two lenses lie; again: finds that out anew

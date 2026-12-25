@@ -658,6 +658,22 @@ static void draw_beside_light(const Coach *coach, DrawList *list)
 	list->alpha = alpha;
 }
 
+// How often the player has done it, or for how long; and under that what the number is, or what was missing.
+static void draw_tally(const Coach *coach, DrawList *list, uint32_t number, float fresh, const char *what)
+{
+	char text[16];
+	(void)put(text, sizeof text, "%u", (unsigned)number);
+	draw_text_scaled(list, FONT_TITLE, BESIDE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
+	float share;
+	const char *const say = coach_says(coach, &share);
+	(void)draw_text(list, FONT_SMALL, BESIDE, 176.0f, DRAW_CENTRE, argb_fade(UI_SOFT, 1.0f - share), what);
+	if (!say)
+		return;
+	// Large enough for whoever is in the middle of it, and clear of the ring.
+	const float middle = fminf(BESIDE, 750.0f - 0.5f * font_width(FONT_BODY, say));
+	(void)draw_text(list, FONT_BODY, middle, 180.0f, DRAW_CENTRE, argb_fade(UI_WARN, share), say);
+}
+
 // Beside the coach, what the Kinect sees: the player, and above them how often they have done it, or what is amiss.
 static void draw_beside(const Coach *coach, DrawList *list)
 {
@@ -675,11 +691,10 @@ static void draw_beside(const Coach *coach, DrawList *list)
 	if (hint) {
 		(void)draw_text(list, FONT_SMALL, BESIDE, 150.0f, DRAW_CENTRE, still_starting(coach) ? UI_SOFT : UI_WARN, hint);
 	} else if (counted && (step->kind == STEP_WORK || coach->reps > 0)) {
-		char text[16];
-		(void)put(text, sizeof text, "%u", (unsigned)coach->reps);
 		const float fresh = expf(-6.0f * (float)(coach->age - coach->rep_age));
-		draw_text_scaled(list, FONT_TITLE, BESIDE, 148.0f, 1.25f + 0.25f * fresh, argb_mix(UI_TEXT, coach->accent, fresh), text);
-		(void)draw_text(list, FONT_SMALL, BESIDE, 176.0f, DRAW_CENTRE, UI_SOFT, "counted");
+		draw_tally(coach, list, coach->reps, fresh, "counted");
+	} else if (move->reps == 0 && step->kind == STEP_WORK && seen->holds) {
+		draw_tally(coach, list, (uint32_t)coach->held, 0.0f, move_moves(step->move) ? "seconds done" : "seconds held");
 	} else if (move->reps == 0 && step->kind == STEP_WORK) {
 		(void)draw_text(list, FONT_SMALL, view.x, 150.0f, DRAW_CENTRE, UI_SOFT, "You");
 	}
@@ -1110,6 +1125,18 @@ static const char *kinect_finds(const Coach *coach)
 		: stands[seen->stand];
 }
 
+// Under the count, a few words about the page; but after a squat that wasn't one, what was missing in it.
+static void draw_missing(const Coach *coach, DrawList *list, const char *about)
+{
+	float share;
+	const char *const say = coach_says(coach, &share);
+	(void)draw_text_box(list, FONT_SMALL, 700.0f, 546.0f, 516.0f, DRAW_LEFT, argb_fade(UI_SOFT, 1.0f - share), about);
+	if (!say)
+		return;
+	(void)draw_text(list, FONT_SMALL, UI_RIGHT, 546.0f, DRAW_RIGHT, argb_fade(UI_SOFT, share), "Not counted:");
+	(void)draw_text(list, FONT_BODY, UI_RIGHT, 582.0f, DRAW_RIGHT, argb_fade(UI_WARN, share), say);
+}
+
 // The Kinect's page once its pictures come: how far off everything is, and which part of the player is which.
 static void draw_found(const Coach *coach, DrawList *list)
 {
@@ -1146,7 +1173,7 @@ static void draw_found(const Coach *coach, DrawList *list)
 	const float fresh = fresh_rep(coach);
 	(void)put(text, sizeof text, "%u %s", (unsigned)coach->reps, several(coach->reps, "squat", "squats"));
 	(void)draw_text(list, FONT_HEAD, UI_RIGHT, 508.0f, DRAW_RIGHT, argb_mix(UI_TEXT, UI_GOOD, fresh), text);
-	(void)draw_text_box(list, FONT_SMALL, 700.0f, 546.0f, 516.0f, DRAW_LEFT, UI_SOFT, coach->input.link_on
+	draw_missing(coach, list, coach->input.link_on
 		? "Near is bright and far is dark. Solid lines are seen, dotted ones guessed. A picture leaves the console only if your Mac asks for one."
 		: "Near is bright and far is dark. Solid lines are seen, dotted ones guessed. No picture is kept or sent.");
 	static const UiHint hints[] = { { UI_A, "Show the mirror" }, { UI_X, "Count from zero" }, { UI_Y, "Look at the room again" },
@@ -1184,7 +1211,7 @@ static void draw_seen(const Coach *coach, DrawList *list)
 		(void)put(text, sizeof text, "%.1f m away", (double)seen->away);
 		(void)draw_text(list, FONT_HEAD, 700.0f, 508.0f, DRAW_LEFT, UI_TEXT, text);
 	}
-	(void)draw_text_box(list, FONT_SMALL, 700.0f, 546.0f, 516.0f, DRAW_LEFT, UI_SOFT, coach->input.link_on
+	draw_missing(coach, list, coach->input.link_on
 		? "It measures how far away everything is and finds you in that. A picture leaves the console only if your Mac asks for one."
 		: "It measures how far away everything is and finds you in that. No picture is kept or sent.");
 	static const UiHint hints[] = { { UI_A, "Show what it finds" }, { UI_X, "Count from zero" }, { UI_Y, "Look at the room again" },

@@ -12,6 +12,9 @@ static const uint32_t RESUME_MAGIC = 0x48435231;
 // A workout ended sooner than this isn't one.
 static const double LEAST_WORKED_SECONDS = 20.0;
 static const double SHOW_SECONDS = 4.5;
+// How long the coach goes on saying what a try lacked; and what a pose does, once it no longer lacks it.
+static const float SAYS_SECONDS = 3.0f;
+static const float SAYS_ON_SECONDS = 0.8f;
 // Claps count only if they begin so long after a button or another screen: what a button sounds like may pass for a clap.
 static const double CLAPS_AFTER_SECONDS = 1.0;
 
@@ -122,6 +125,9 @@ static void begin_turn(Coach *coach)
 	coach->reps = 0;
 	coach->counted = 0;
 	coach->rep_age = -100.0;
+	coach->held = 0.0f;
+	coach->missed = 0;
+	coach->say = NULL;
 	coach->turn++;
 }
 
@@ -164,6 +170,30 @@ static float towards(float share, bool up, float passed, float seconds)
 	return up ? fminf(share + passed / seconds, 1.0f) : fmaxf(share - passed / seconds, 0.0f);
 }
 
+// What the Kinect says of how they do it: of a pose as long as something is amiss in it, else for a while after a try that didn't
+// count. Those of the quick exercises are too many to speak of the first ones.
+static void watch_form(Coach *coach, const PlayerView *view)
+{
+	enum { QUICK_LEAST = 4 };
+	const MoveId move = coach->screen == SCREEN_PLAYER ? session_step(&coach->session)->move : COACH_TRIED;
+	const bool another = view->misses > coach->missed && (move_get(move)->kind != KIND_CARDIO || view->missed_on_end >= QUICK_LEAST);
+	coach->held = view->held;
+	coach->missed = view->misses;
+	if (view->say && (view->holds || another)) {
+		coach->say = view->say;
+		coach->say_until = coach->age + (double)(view->holds ? SAYS_ON_SECONDS : SAYS_SECONDS);
+	} else if (!view->say) {
+		coach->say = view->holds ? coach->say : NULL;
+	}
+}
+
+const char *coach_says(const Coach *coach, float *share)
+{
+	const float left = (float)(coach->say_until - coach->age);
+	*share = coach->say && left > 0.0f && counting(coach) ? fminf(left / 0.3f, 1.0f) : 0.0f;
+	return *share > 0.0f ? coach->say : NULL;
+}
+
 static void watch_player(Coach *coach, CoachOutput *output)
 {
 	const PlayerView *const view = coach->input.player;
@@ -185,6 +215,7 @@ static void watch_player(Coach *coach, CoachOutput *output)
 	// The last one of a move may be told only once its rest has begun, so whose it is goes by the turn alone.
 	if (view->turn != coach->turn)
 		return;
+	watch_form(coach, view);
 	// Fewer than before: the watch had to begin anew, and counts from nothing.
 	const uint32_t more = view->count >= coach->counted ? view->count - coach->counted : view->count;
 	coach->counted = view->count;
@@ -928,11 +959,12 @@ size_t coach_state(const Coach *coach, char *text, size_t bytes)
 		static const char *const kinds[] = { [STEP_READY] = "ready", [STEP_WORK] = "work", [STEP_REST] = "rest" };
 		const Step *const step = session_step(session);
 		used = put_more(text, bytes, used, ",\"step\":%u,\"steps\":%u,\"kind\":\"%s\",\"move\":\"%s\",\"side\":\"%s\","
-			"\"left_s\":%.1f,\"all_left_s\":%.0f,\"worked_s\":%.0f,\"paused\":%s,\"landings\":%u,\"reps\":%u,\"reps_before\":%u",
+			"\"left_s\":%.1f,\"all_left_s\":%.0f,\"worked_s\":%.0f,\"paused\":%s,\"landings\":%u,\"reps\":%u,\"reps_before\":%u,"
+			"\"held_s\":%.1f",
 			(unsigned)session->step, (unsigned)session->plan.count, kinds[step->kind], move_key(step->move),
 			step->side == LEFT ? "left" : "right", session_left(session), session_all_left(session), session->worked,
 			session->paused ? "true" : "false", (unsigned)coach->landings, (unsigned)coach->reps,
-			(unsigned)coach->reps_before);
+			(unsigned)coach->reps_before, (double)coach->held);
 	}
 	return used;
 }

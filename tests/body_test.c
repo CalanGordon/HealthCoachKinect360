@@ -95,6 +95,12 @@ typedef struct {
 	// average and at most.
 	uint32_t counted;
 	float did;
+	// How many tries weren't one; for how many seconds of those that the film has a pose was held, or an exercise kept up; and what was
+	// said last.
+	uint32_t misses;
+	bool holds;
+	float held, seconds;
+	const char *said;
 	float unlike, most_unlike;
 	// For each of the exercise's pictures, how far along they were said to be, in hundredths, and whether one was counted.
 	uint32_t steps;
@@ -474,6 +480,7 @@ static void play(uint32_t number, Film *film)
 				film->one[film->steps] = one;
 				film->at[film->steps++] = (int16_t)lroundf(fminf(fmaxf(reps.at, -9.0f), 9.0f) * 100.0f);
 			}
+			film->said = reps_say(&reps) ? reps_say(&reps) : film->said;
 			film->unlike += reps.unlike;
 			film->most_unlike = fmaxf(film->most_unlike, reps.unlike);
 		}
@@ -492,6 +499,10 @@ static void play(uint32_t number, Film *film)
 	write_picture(&worst, move_key(id), "-worst");
 	film->floor = floor_off();
 	film->counted = reps.count;
+	film->misses = reps.misses;
+	film->holds = reps.holds;
+	film->held = reps.held;
+	film->seconds = seconds;
 	film->unlike /= (float)(film->pictures - begins);
 	film->done = true;
 }
@@ -635,27 +646,41 @@ static void print_reps(void)
 {
 	uint32_t right = 0;
 	uint32_t all = 0;
-	app_log("repetitions counted, and those the player did; how unlike the coach's poses theirs were, m, on average and at most");
+	uint32_t held = 0;
+	uint32_t holds = 0;
+	app_log("repetitions counted, and those the player did, or for how long they held it; how unlike the coach's poses theirs were, m, on "
+		"average and at most; and what was said to them");
 	for (uint32_t i = 0; i < FILMS; i++) {
 		const Film *const film = &films[i];
 		const MoveId id = (MoveId)(i + 1);
 		if (!film->done)
 			continue;
+		const char *const said = film->said ? film->said : "";
 		if (!move_get(id)->reps) {
-			app_log("%-14s held     | %.2f %.2f", move_key(id), (double)film->unlike, (double)film->most_unlike);
+			// All but the first second or two.
+			const bool good = !film->holds || film->held > film->seconds - 2.5f;
+			held += good;
+			holds++;
+			if (film->holds)
+				app_log("%-14s %4.1f of %4.1f s | %.2f %.2f | \"%s\"%s", move_key(id), (double)film->held, (double)film->seconds,
+					(double)film->unlike, (double)film->most_unlike, said, good ? "" : "  <- wrong");
+			else
+				app_log("%-14s not told       | %.2f %.2f", move_key(id), (double)film->unlike, (double)film->most_unlike);
 			continue;
 		}
 		const bool good = fabsf((float)film->counted - film->did) <= 1.05f;
 		right += good;
 		all++;
-		app_log("%-14s %2u of %4.1f | %.2f %.2f%s", move_key(id), (unsigned)film->counted, (double)film->did, (double)film->unlike,
-			(double)film->most_unlike, good ? "" : "  <- wrong");
+		app_log("%-14s %2u of %4.1f, %u not | %.2f %.2f | \"%s\"%s", move_key(id), (unsigned)film->counted, (double)film->did,
+			(unsigned)film->misses, (double)film->unlike, (double)film->most_unlike, said, good ? "" : "  <- wrong");
 		if (!good)
 			print_steps(film);
 	}
 	char what[120];
 	(void)put(what, sizeof what, "body: the repetitions of %u of %u exercises are counted right", (unsigned)right, (unsigned)all);
 	app_check(what, right == all);
+	(void)put(what, sizeof what, "body: %u of %u exercises that are held are taken for that", (unsigned)held, (unsigned)holds);
+	app_check(what, held == holds);
 }
 
 // The totals, and what they are held to.

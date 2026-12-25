@@ -822,6 +822,12 @@ bool move_claps(MoveId id)
 	return id == MOVE_JACKS || id == MOVE_STEP_TOUCH;
 }
 
+bool move_moves(MoveId id)
+{
+	return id == MOVE_ARM_CIRCLES || id == MOVE_TWIST || id == MOVE_HIP_CIRCLES || id == MOVE_NECK ||
+		id == MOVE_CHEST || id == MOVE_SIDE_REACH || id == MOVE_CAT_COW;
+}
+
 const char *move_key(MoveId id)
 {
 	return id > MOVE_NONE && id < MOVES ? entries[id].key : "none";

@@ -27,7 +27,7 @@ patiently() {
 flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all"
 # The parts with no xsdk call in them.
 parts="src/aim.c src/app_log.c src/files.c src/guard.c src/lead.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
-coach="src/coach.c src/draw.c src/figure.c src/font.c src/mirror.c src/moves.c src/plan.c src/player.c src/pulse.c \
+coach="src/coach.c src/draw.c src/figure.c src/font.c src/form.c src/mirror.c src/moves.c src/plan.c src/player.c src/pulse.c \
 	src/put.c src/reps.c src/screens.c src/session.c src/sight.c src/stage.c src/store.c src/thud.c src/ui.c"
 # What finds the player in the Kinect's pictures, and somebody drawn to be found.
 eyes="src/depth.c src/follow.c src/outline.c"
@@ -88,6 +88,11 @@ room_test() {
 reps_test() {
 	cc $flags -o "$work/reps_test" tests/reps_test.c $coach $eyes $font -lm && patiently "$work/reps_test"
 }
+count_test() {
+	fast_eyes count &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/count_test" tests/count_test.c src/film.c src/scene.c src/colour.c $coach $font \
+			"$work/count_outline.o" "$work/count_follow.o" "$work/count_depth.o" -lm && patiently "$work/count_test" ${COUNTS:-}
+}
 sight_test() {
 	cc $flags -o "$work/sight_test" tests/sight_test.c $coach $eyes $drawn $font -lm && patiently "$work/sight_test"
 }
@@ -145,7 +150,7 @@ preview() {
 		patiently "$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test room_test player_test sight_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
+jobs="host_test link_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test count_test room_test player_test sight_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

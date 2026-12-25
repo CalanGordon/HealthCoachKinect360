@@ -10,6 +10,7 @@
 #include "../src/film.h"
 #include "../src/font.h"
 #include "../src/font_data.h"
+#include "../src/form.h"
 #include "../src/pad.h"
 #include "../src/player.h"
 #include "../src/put.h"
@@ -499,6 +500,27 @@ static void answer(uint32_t count)
 	view.turn = task.turn;
 	view.counts = task.move != MOVE_NONE && move_get(task.move)->reps > 0;
 	view.count = count;
+	view.misses = 0;
+	view.missed_on_end = 0;
+	view.holds = false;
+	view.held = 0.0f;
+	view.say = NULL;
+}
+
+// The same for one that wasn't one, the nth on end, or for a pose that is held for so long and lacks something, or nothing.
+static void miss(uint32_t on_end, const char *say)
+{
+	view.misses++;
+	view.missed_on_end = on_end;
+	view.say = say;
+}
+
+static void answer_held(float seconds, const char *say)
+{
+	answer(0);
+	view.holds = true;
+	view.held = seconds;
+	view.say = say;
 }
 
 static void test_seen(void)
@@ -785,6 +807,115 @@ static void test_told_late(void)
 	const uint32_t at_first = letters();
 	answer(0);
 	check(move_get(task.move)->reps == 0 && at_first == letters(), "it doesn't count from 0 what can't be counted");
+	input.player = NULL;
+}
+
+// What the coach says of how they do it, "" for nothing.
+static const char *told_now(void)
+{
+	float share;
+	const char *const say = coach_says(&coach, &share);
+	return say && share > 0.0f ? say : "";
+}
+
+static void pass(double seconds)
+{
+	for (double left = seconds; left > 0.0; left -= 1.0 / 60.0)
+		(void)frame(0, 1.0 / 60.0);
+}
+
+// What is missing in how they do it is said for a while, and no longer than it helps.
+static void test_form(void)
+{
+	static const char lower[] = "Go a little lower";
+	static const char hips[] = "Lift your hips";
+	start_over(NULL);
+	input.player = &view;
+	CoachOutput output = { .sounds = 0 };
+	check(coach_command(&coach, "start", "full-body", &output) && coach_command(&coach, "step", "5", &output), "squats, judged");
+	press(0);
+	answer(0);
+	pass(0.5);
+	check(!*told_now(), "nothing is said before anything is wrong");
+	forget();
+	miss(1, lower);
+	press(0);
+	check(strcmp(told_now(), lower) == 0 && coach.reps == 0 && !(sounds & 1u << SOUND_TAP), "a squat that wasn't one is told of, and not counted");
+	look("a squat too high");
+	pass(2.0);
+	check(strcmp(told_now(), lower) == 0, "long enough to be read");
+	pass(1.5);
+	check(!*told_now(), "but not for ever");
+	miss(2, lower);
+	press(0);
+	check(strcmp(told_now(), lower) == 0, "the next one is told of, too");
+	const uint32_t misses = view.misses;
+	answer(1);
+	view.misses = misses;
+	press(0);
+	check(coach.reps == 1 && !*told_now(), "once one counts, that is all there is to say");
+	miss(1, lower);
+	press(0);
+	press(PAD_RIGHT);
+	check(session_step(&coach.session)->kind == STEP_REST && !*told_now(), "nothing is said in the rest");
+
+	// The quick ones: nobody hears of every step.
+	check(coach_command(&coach, "start", "cardio", &output) && coach_command(&coach, "step", "7", &output), "a quick exercise, judged");
+	press(0);
+	check(move_get(session_step(&coach.session)->move)->kind == KIND_CARDIO, "it is a quick one");
+	answer(0);
+	press(0);
+	for (uint32_t i = 1; i <= 3; i++) {
+		miss(i, lower);
+		press(0);
+	}
+	check(!*told_now(), "three quick ones on end aren't told of");
+	miss(4, lower);
+	press(0);
+	check(strcmp(told_now(), lower) == 0, "but the fourth is");
+
+	// What is held.
+	check(coach_command(&coach, "start", "core", &output) && coach_command(&coach, "step", "5", &output), "a plank, judged");
+	press(0);
+	check(session_step(&coach.session)->move == MOVE_PLANK, "it is a plank");
+	answer_held(5.4f, NULL);
+	pass(0.5);
+	check(coach.held == 5.4f && !*told_now(), "how long it is held is told, and nothing said");
+	look("a plank held");
+	answer_held(5.4f, hips);
+	pass(8.0);
+	check(strcmp(told_now(), hips) == 0, "for as long as something is wrong, it is said");
+	look("a plank whose hips hang");
+	answer_held(5.5f, NULL);
+	pass(1.0);
+	check(!*told_now(), "and soon no longer once it is put right");
+	answer_held(9.0f, hips);
+	press(PAD_A);
+	pass(0.1);
+	check(!*told_now(), "nothing is said while the workout stands still");
+
+	// Nothing that can be said is too long for its place, beside the coach nor on the Kinect's page.
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		uint32_t count;
+		const Want *const wants = form_wants((MoveId)id, &count);
+		for (uint32_t i = 0; i < count; i++) {
+			char what[160];
+			(void)put(what, sizeof what, "\"%s\" is %.0f wide beside the coach", wants[i].say, (double)font_width(FONT_BODY, wants[i].say));
+			check(font_width(FONT_BODY, wants[i].say) <= 348.0f, what);
+		}
+	}
+	(void)coach_command(&coach, "screen", "kinect", &output);
+	press(0);
+	answer(0);
+	press(0);
+	miss(1, "Bend your knees, not your back");
+	pass(0.5);
+	check(strcmp(told_now(), "Bend your knees, not your back") == 0, "the Kinect's page says it as well");
+	look("the Kinect's page, a bow");
+	press(PAD_A);
+	look("the Kinect's page, a bow and the mirror");
+	press(PAD_A);
+	answer(0);
 	input.player = NULL;
 }
 
@@ -1829,6 +1960,7 @@ int main(void)
 	test_seen();
 	test_coloured();
 	test_told_late();
+	test_form();
 	test_resume();
 	test_practice();
 	test_view();

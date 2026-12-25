@@ -10,6 +10,7 @@
 #include "colour.h"
 #include "film.h"
 #include "follow.h"
+#include "form.h"
 #include "put.h"
 #include "sensor.h"
 #include "skin.h"
@@ -42,6 +43,8 @@ static const uint32_t MARKED_LEAST = 85;
 static const float DRAWN_ASIDE = 7.0f;
 static const float DRAWN_DOWN = -5.0f;
 static const float LENS_OFF_MOST = 4.0f;
+// What share of the coach's way they go if they are to do it badly: too little for anything to count.
+static const float BADLY = 0.36f;
 
 // What the link is told, and the log: of pictures that were drawn, or the camera's.
 typedef struct {
@@ -53,6 +56,12 @@ typedef struct {
 	bool found;
 	FloorKnown floor;
 	uint32_t count;
+	// The exercise that is counted, how many tries at it weren't one, and what they were like (src/player.h).
+	MoveId move;
+	uint32_t turn, misses;
+	float held;
+	const char *say;
+	float tried[WANTS_MAX];
 	// The lens above the floor, metres, and how far it looks down and leans to its left, degrees, by the floor; and by the
 	// accelerometer.
 	float high, down, lean, meter_down;
@@ -83,7 +92,9 @@ static PlayerView views[VIEWS];
 static bool view_drawn[VIEWS];
 static uint32_t looked_at, ready, making;
 static double ready_at;
+// Whether somebody is to be drawn, and to do the exercises badly.
 static bool drawn_wanted;
+static bool badly_wanted;
 // Whether the player is to be seen in their own colours, whether the lens is to be found anew for that, and whether somebody
 // drawn has colours, too.
 static bool own_wanted;
@@ -157,6 +168,7 @@ static void *draw(void *context)
 	while (!ending()) {
 		pthread_mutex_lock(&lock);
 		const bool wanted = drawn_wanted;
+		const bool badly = badly_wanted;
 		const bool coloured = hues_wanted;
 		const uint32_t hue = coloured ? third(hue_ready, hue_looked_at) : VIEWS;
 		const PlayerTask now_task = task;
@@ -174,6 +186,7 @@ static void *draw(void *context)
 		}
 		const uint32_t began = clock_us();
 		Skeleton placed;
+		film.far = badly ? BADLY : 1.0f;
 		film_show(&film, now_task.move, now_task.side);
 		film_next(&film, fmin(now - last, 0.2), mm, &placed);
 		if (coloured)
@@ -346,6 +359,30 @@ static const char *floor_known(FloorKnown floor)
 		: floor == FLOOR_BY_HEAD ? "the player's head" : "a guess";
 }
 
+// How each try at an exercise went, to set src/form.c's lists by; but for the quick ones, whose tries are too many.
+static void tell_try(const Told *before, const Told *now)
+{
+	if (now->turn != before->turn || now->move != before->move) {
+		if (before->held > 0.0f)
+			app_log("player: %s was held for %.0f s", move_key(before->move), (double)before->held);
+		return;
+	}
+	const bool counted = now->count > before->count;
+	if ((!counted && now->misses <= before->misses) || move_get(now->move)->kind == KIND_CARDIO)
+		return;
+	uint32_t count;
+	const Want *const wants = form_wants(now->move, &count);
+	char signs[96] = "";
+	size_t used = 0;
+	for (uint32_t i = 0; i < count; i++)
+		used = put_more(signs, sizeof signs, used, "%s %s %.0f%s", i ? "," : ":", form_sign_name(wants[i].sign), (double)now->tried[i],
+			wants[i].kind == WANT_GOES ? "%" : "");
+	if (counted)
+		app_log("player: %s %u%s", move_key(now->move), (unsigned)now->count, signs);
+	else
+		app_log("player: no %s%s; \"%s\"", move_key(now->move), signs, now->say ? now->say : "");
+}
+
 // What a picture has changed goes into the log.
 static void tell(const Told *before, const Told *now)
 {
@@ -368,6 +405,7 @@ static void tell(const Told *before, const Told *now)
 			now->found ? "found" : "not found");
 	if (now->lens_found && !before->lens_found)
 		tell_lens(now);
+	tell_try(before, now);
 }
 
 static void *watch(void *context)
@@ -443,6 +481,12 @@ static void *watch(void *context)
 		now.size = view->body.size;
 		now.off = view->body.off;
 		now.count = view->count;
+		now.move = player.reps.move;
+		now.turn = view->turn;
+		now.misses = view->misses;
+		now.held = view->held;
+		now.say = view->say;
+		memcpy(now.tried, view->told, sizeof now.tried);
 		now.at = view->at;
 		now.reach = view->reach;
 		now.floor = outline->floor;
@@ -529,10 +573,12 @@ bool player_watch_command(const char *name, const char *value)
 	const bool again = own && strcmp(value, "again") == 0;
 	bool *const wanted = own ? &own_wanted : strcmp(name, "drawn") == 0 ? &drawn_wanted
 		: strcmp(name, "drawn-colours") == 0 ? &hues_wanted : NULL;
-	if (!wanted || (!on && !again && strcmp(value, "off") != 0) || !running || !drawing)
+	const bool badly = wanted == &drawn_wanted && strcmp(value, "badly") == 0;
+	if (!wanted || (!on && !again && !badly && strcmp(value, "off") != 0) || !running || !drawing)
 		return false;
 	pthread_mutex_lock(&lock);
-	*wanted = on || again;
+	*wanted = on || again || badly;
+	badly_wanted = wanted == &drawn_wanted ? badly : badly_wanted;
 	lens_anew = lens_anew || again;
 	pthread_mutex_unlock(&lock);
 	return true;
@@ -551,13 +597,14 @@ size_t player_watch_describe(char *text, size_t bytes)
 	return put(text, bytes,
 		"\"from\":\"%s\",\"pictures\":%u,\"gap_us\":%u,\"take_us\":%u,\"slowest_us\":%u,\"draw_us\":%u,\"stand\":\"%s\","
 		"\"sight\":\"%s\",\"parts\":\"%s\","
-		"\"away\":%.2f,\"found\":%s,\"size\":%.2f,\"off\":%.2f,\"count\":%u,\"at\":%.2f,\"reach\":%.2f,\"floor\":%s,\"high\":%.2f,"
+		"\"away\":%.2f,\"found\":%s,\"size\":%.2f,\"off\":%.2f,\"count\":%u,\"misses\":%u,\"held\":%.1f,\"say\":\"%s\",\"at\":%.2f,"
+		"\"reach\":%.2f,\"floor\":%s,\"high\":%.2f,"
 		"\"down\":%.1f,\"lean\":%.1f,\"meter_down\":%.1f,\"joints_off_mm\":%.0f,\"own\":%.2f,\"colour_us\":%u,\"lens_found\":%s,"
 		"\"lens_aside\":%.1f,\"lens_down\":%.1f,\"lens_mirrored\":%s,\"looks\":%u,\"margin\":%.2f",
 		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
 		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), sight_found_name(now.sight), parts,
-		(double)now.away, now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (double)now.at,
-		(double)now.reach,
+		(double)now.away, now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (unsigned)now.misses,
+		(double)now.held, now.say ? now.say : "", (double)now.at, (double)now.reach,
 		now.floor == FLOOR_SEEN ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,
 		(double)now.joints_off * 1000.0, (double)now.own, (unsigned)now.colour_us, now.lens_found ? "true" : "false",
 		(double)now.lens.aside, (double)now.lens.down, now.lens.mirrored ? "true" : "false", (unsigned)now.looks,

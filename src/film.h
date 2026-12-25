@@ -16,6 +16,8 @@
 typedef struct {
 	// The room and who is in it, which may be changed at any time.
 	Scene scene;
+	// How far they go of the coach's way, 1 for all of it.
+	float far;
 	MoveId move;
 	int side;
 	// Seconds since they were shown the move, and how many they take to go over to it; how they stood before it, and stand

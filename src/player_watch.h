@@ -23,9 +23,9 @@ const PlayerView *player_watch_see(void);
 // Whether that is of somebody drawn, rather than of whoever stands before the Kinect.
 bool player_watch_drawn(void);
 
-// For the live link: "drawn", on or off; "own-colours", on, off or again: whether the player is seen in their own colours, off
-// at first, and that how the two lenses lie is to be found anew; and "drawn-colours", on or off: whether somebody drawn has
-// colours, too. False for anything else.
+// For the live link: "drawn", on, off, or badly for somebody drawn who goes only a little of the coach's way; "own-colours", on,
+// off or again: whether the player is seen in their own colours, off at first, and that how the two lenses lie is to be found
+// anew; and "drawn-colours", on or off: whether somebody drawn has colours, too. False for anything else.
 bool player_watch_command(const char *name, const char *value);
 // The state as JSON's fields, without the braces; the length.
 size_t player_watch_describe(char *text, size_t bytes);

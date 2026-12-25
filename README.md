@@ -11,15 +11,18 @@ Microsoft XDK and no leaked SDK material, here or in xSDK.
 - **Pulse:** press A with every beat, and it counts.
 - **Progress:** a calendar, streaks and your last workouts, kept in `coach.txt` beside the app. Nothing is sent
   anywhere.
-- **The Kinect, on a console so far:** whether the sensor is there, and its accelerometer, which can feel you land from a
-  jump if your floor passes the shake on (Settings, Kinect check).
-- **The Kinect, built and waiting:** the app finds you in the depth camera's pictures without Microsoft's library, follows
-  your joints, counts what you do and shows you beside the coach, in your own colours if you like. A corner of the screen
-  shows what the sensor sees: near and far, whether somebody is there and how far off, and their head, body, arms and legs,
-  each in a colour of its own (Y hides it). Two claps pause a workout and carry on, and the motor turns the sensor's head. So
-  far all of this has only seen people drawn for its tests, and it stays switched off until it has been tried on a real
-  console, step by step. How a game asks the console's kernel for the pictures was worked out in public in October 2026, by
-  the people who teach Xenia to run Kinect games.
+- **The Kinect:** the app finds you in the depth camera's pictures without Microsoft's library, follows your joints, counts
+  what you do and shows you beside the coach. It has done so on a real console since 25 December 2026. How a game asks the
+  console's kernel for the pictures was worked out in public in October 2026, by the people who teach Xenia to run Kinect
+  games. Without the camera, its accelerometer can feel you land from a jump (Settings, Kinect check).
+- **It looks at how you do it.** Each exercise has a list of its own of what must be right: a squat needs low hips, bent knees
+  and a back that isn't bent over, so a bow isn't one, and the coach says what was missing ("Go a little lower"). Poses are
+  timed only while you hold them.
+- **What the sensor sees,** in a corner of the screen: near and far, whether somebody is there and how far off, and their head,
+  body, arms and legs, each in a colour of its own (Y hides it). No picture is kept, and none leaves the console unless its owner's
+  Mac asks for one.
+- **Built, and not tried on a console yet:** you in your own colours, two claps that pause a workout and carry on, and the motor
+  that turns the sensor's head.
 - **A live link** for its owner's Mac: read the state and the log, take a picture of the screen, press buttons, and send a
   new build that starts by itself (below).
 

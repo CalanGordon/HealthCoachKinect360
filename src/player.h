@@ -65,6 +65,16 @@ typedef struct {
 	float at;
 	float reach;
 	float unlike;
+	// How it is done, by the list of what is looked for in it (src/form.h): how many tries weren't one, and how many there have been
+	// since one was; whether it is a pose that is held, or an exercise that is only kept up, for as many seconds as it has been; and
+	// what to say to them, or NULL.
+	uint32_t misses;
+	uint32_t missed_on_end;
+	bool holds;
+	float held;
+	const char *say;
+	// For the log: how far they came with each thing on that list at the last try.
+	float told[WANTS_MAX];
 	Mirror mirror;
 	// SIGHT_OFF while nobody wants it.
 	Sight sight;

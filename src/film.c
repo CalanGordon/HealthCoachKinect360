@@ -42,7 +42,7 @@ static bool lies(MoveId move)
 
 void film_start(Film *film)
 {
-	*film = (Film){ .move = MOVE_NONE, .side = LEFT, .shown = OVER_SECONDS, .over = OVER_SECONDS };
+	*film = (Film){ .far = 1.0f, .move = MOVE_NONE, .side = LEFT, .shown = OVER_SECONDS, .over = OVER_SECONDS };
 	scene_usual(&film->scene);
 	film->scene.tall = 1.06f;
 	film->scene.stout = 1.08f;
@@ -86,6 +86,14 @@ void film_step(Film *film, double passed, Skeleton *placed)
 	const double rounds = film->move == MOVE_NONE ? 0.0 : done(film) / move_get(film->move)->seconds;
 	Skeleton there;
 	solve_at(film->move, (float)(rounds - floor(rounds)), film->side, &there);
+	if (film->far < 1.0f) {
+		// From how the coach begins, or from standing into what is held on the feet.
+		const Skeleton coach = there;
+		const Move *const move = move_get(film->move);
+		Skeleton rest;
+		solve_at(move->reps == 0 && !move->mat ? MOVE_NONE : film->move, 0.0f, film->side, &rest);
+		figure_between(&rest, &coach, film->far, &there);
+	}
 	if (over < 1.0f)
 		figure_between(&film->before, &there, over, &film->now);
 	else
