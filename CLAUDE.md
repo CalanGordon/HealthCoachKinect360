@@ -144,7 +144,8 @@ What to keep in mind:
   to the part of the picture that televisions show.
 - **Whatever changes in `camera.c`** goes through `tests/camera_test.c` first: there `tests/driver.c` stands in for the
   kernel's camera driver, as the public readings of it say it behaves, and does wrong whatever a story asks it to. What the
-  console turns out to do otherwise belongs in it too.
+  console turns out to do otherwise belongs in it too. There one thread runs at a time; `tests/threads_test.c` runs them all at
+  once, under the thread sanitizer, as `tests/watch_test.c` does `player_watch.c`'s.
 - **Whatever changes in `outline.c` or `follow.c`** is measured by `tests/body_test.c`: `src/scene.c` draws what a sensor
   would see of somebody doing each exercise in their own way, and knows where every joint is. Its table is in the build's log,
   its pictures (`body-<exercise>.png` and the worst moment of each) among the previews: true joints white, found ones green

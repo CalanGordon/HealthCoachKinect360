@@ -95,6 +95,12 @@ watch_test() {
 		tests/watch_test.c src/player_watch.c src/app_log.c $coach $eyes $drawn $font -lm &&
 		setarch "$(uname -m)" -R "$work/watch_test"
 }
+threads_test() {
+	# So does this, and at fixed addresses, as for camera_test.
+	cc -std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=thread -Itests/host -pthread -fno-pie -no-pie -o "$work/threads_test" \
+		tests/threads_test.c src/app_log.c src/camera.c src/depth.c src/put.c -lm &&
+		setarch "$(uname -m)" -R "$work/threads_test"
+}
 # The tracker at its full speed, through every exercise and through homes furnished at random; and through some of the exercises
 # with the sanitizers.
 fast_eyes() {
@@ -136,7 +142,7 @@ preview() {
 		patiently "$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test ears_test claps_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
+jobs="host_test link_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test room_test player_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done
