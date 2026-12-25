@@ -9,8 +9,11 @@ enum {
 	EDGE_SIDE = 4,
 	EDGE_END = 1,
 	EDGE_LEAST = 4,
-	// How they stand is told once it has seemed otherwise than it was told for this many pictures.
+	// How they stand is told once it has seemed otherwise than it was told for this many pictures. But whoever goes down and comes up
+	// again before a sensor that doesn't see all of them is cut off now here and now there: they are asked one thing, and another only
+	// once that has seemed to be right for so many.
 	SEEMS_LEAST = 10,
+	ASKED_LEAST = 100,
 };
 
 // Nearer than this a grown-up doesn't fit the picture, however the sensor is tilted; farther off than this it says little of
@@ -21,13 +24,21 @@ static const float FAR_LEAST = 3.9f;
 // against how it was seen last, a seventh of a degree.
 static const float MOVED = 0.035f;
 static const float TURNED = 0.0025f;
-// A sensor that looks up by more than this sees little of the floor: 2 degrees.
-static const float HIGH_MOST = 0.035f;
+// It takes longer than so many seconds to carry the sensor elsewhere, and hardly ever to tilt it where it stands, by the smoothed way up,
+// which gets there a second later; and once it has been at rest for so many it has been put down.
+static const float CARRIED_LEAST = 3.0f;
+static const float RESTS_LEAST = 0.5f;
+// Somebody whose head was never in sight is taken to be as tall as this, metres; and of the picture's height so much must be left above and
+// below them together for them to fit it, radians.
+static const float TALL_USUAL = 1.75f;
+static const float FITS_WITH = 0.035f;
+// A step back is asked for, rather than another tilt, where one as long as this puts it right, metres.
+static const float STEP = 0.4f;
 
 const char *player_stand_name(PlayerStand stand)
 {
-	static const char *const names[PLAYER_STANDS] = { "nobody", "near", "far", "aside", "head-out", "feet-out", "looks-high",
-		"well" };
+	static const char *const names[PLAYER_STANDS] = { "nobody", "near", "far", "aside", "head-out", "feet-out", "looks-low",
+		"looks-high", "well" };
 	return stand < PLAYER_STANDS ? names[stand] : "none";
 }
 
@@ -69,8 +80,23 @@ void player_forget_room(Player *player)
 	player->learnt_up = player->up;
 }
 
+// For how long the sensor has been on the move, but for moments.
+static void time_moves(Player *player, float passed)
+{
+	if (player->outline.turns) {
+		player->moves_for += (player->moves_for > 0.0f ? player->rests_for : 0.0f) + passed;
+		player->rests_for = 0.0f;
+		return;
+	}
+	player->rests_for += passed;
+	if (player->rests_for > RESTS_LEAST) {
+		player->moves_for = 0.0f;
+		player->tilted = false;
+	}
+}
+
 // Follows the way up, and has the room learnt anew when the sensor has been tilted or put elsewhere.
-static void watch_sensor(Player *player, Vec up)
+static void watch_sensor(Player *player, Vec up, float passed)
 {
 	up = vec_unit(up, vec(0.0f, 1.0f, 0.0f));
 	if (player->number == 0) {
@@ -86,10 +112,38 @@ static void watch_sensor(Player *player, Vec up)
 	player->outline.turns = shaken || vec_length(vec_sub(player->up, player->held_up)) >= TURNED;
 	if (player->outline.turns)
 		player->held_up = player->up;
+	time_moves(player, passed);
 	if (vec_length(vec_sub(player->up, player->learnt_up)) > MOVED && !shaken) {
 		outline_forget_room(&player->outline);
 		player->learnt_up = player->up;
+		player->tilted = true;
 	}
+	if (player->tilted && player->moves_for > CARRIED_LEAST)
+		outline_carried(&player->outline);
+}
+
+// What puts it right that the picture's upper or lower edge cuts somebody off. Who is too near to fit in between has to step back, however the
+// sensor is tilted; anybody else would if it didn't look too far down, or up.
+static PlayerStand cut_off(const Outline *outline, const Follower *follower, bool head_out)
+{
+	float unused;
+	float edge;
+	float metre;
+	depth_place(0.0f, 0.0f, 1000.0f, &unused, &edge, &metre);
+	const float half = atan2f(edge, metre) - FITS_WITH / 2.0f;
+	const float away = -outline->middle.z;
+	// An arm that is raised in the picture says nothing of how tall they are, but whoever is cut off is no shorter than what is seen.
+	const float usual = TALL_USUAL * follower->body.size;
+	const float tall = head_out ? fmaxf(outline->top, usual) : usual;
+	const float over = atan2f(tall - outline->high, away);
+	const float under = atan2f(outline->high, away);
+	const float looks = atan2f(outline->up.z, outline->up.y);
+	const bool step_does = away + STEP < FAR_LEAST && atan2f(tall - outline->high, away + STEP) < half + looks &&
+		atan2f(outline->high, away + STEP) < half - looks;
+	const bool tilt_does = over + under < 2.0f * half && !step_does;
+	if (head_out)
+		return tilt_does && looks < over - half ? PLAYER_LOOKS_LOW : PLAYER_HEAD_OUT;
+	return tilt_does && looks > half - under ? PLAYER_LOOKS_HIGH : PLAYER_FEET_OUT;
 }
 
 static PlayerStand look_where(const Outline *outline, const Follower *follower)
@@ -115,18 +169,22 @@ static PlayerStand look_where(const Outline *outline, const Follower *follower)
 		return PLAYER_NEAR;
 	if (beside >= EDGE_LEAST)
 		return PLAYER_ASIDE;
-	if (head_out)
-		return PLAYER_HEAD_OUT;
-	if (feet_out)
-		return outline->up.z > HIGH_MOST ? PLAYER_LOOKS_HIGH : PLAYER_FEET_OUT;
+	if (head_out || feet_out)
+		return cut_off(outline, follower, head_out);
 	return away > FAR_LEAST ? PLAYER_FAR : PLAYER_WELL;
 }
 
+// Whether something of them is out of the picture, above or below, or both.
+static bool is_cut(PlayerStand stand)
+{
+	return stand == PLAYER_NEAR || stand == PLAYER_HEAD_OUT || stand == PLAYER_FEET_OUT || stand == PLAYER_LOOKS_LOW || stand == PLAYER_LOOKS_HIGH;
+}
+
 // Whether what has seemed otherwise than it is told, in how many pictures on end, is now to be told so.
-static bool settles(uint32_t *pictures, bool otherwise)
+static bool settles(uint32_t *pictures, bool otherwise, uint32_t least)
 {
 	*pictures = otherwise ? *pictures + 1 : 0;
-	if (*pictures < SEEMS_LEAST)
+	if (*pictures < least)
 		return false;
 	*pictures = 0;
 	return true;
@@ -136,18 +194,21 @@ static void settle_stand(Player *player)
 {
 	// Somebody at the picture's edge seems now this and now that; the tenth picture decides.
 	const PlayerStand seems = look_where(&player->outline, &player->follower);
-	if (settles(&player->stand_for, seems != player->stand))
+	const bool cut = is_cut(seems) && is_cut(player->stand);
+	const bool other = settles(&player->stand_for, seems != player->stand && !cut, SEEMS_LEAST);
+	const bool asked = settles(&player->asked_for, seems != player->stand && cut, ASKED_LEAST);
+	if (other || asked)
 		player->stand = seems;
-	if (settles(&player->hidden_for, follow_hidden(&player->follower, &player->outline) != player->hidden))
+	if (settles(&player->hidden_for, follow_hidden(&player->follower, &player->outline) != player->hidden, SEEMS_LEAST))
 		player->hidden = !player->hidden;
 	// A sensor that has only just started says so from its first picture on.
-	if (settles(&player->dark_for, player->outline.dark != player->dark) || player->number == 0)
+	if (settles(&player->dark_for, player->outline.dark != player->dark, SEEMS_LEAST) || player->number == 0)
 		player->dark = player->outline.dark;
 }
 
 void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, float passed, PlayerView *view)
 {
-	watch_sensor(player, up);
+	watch_sensor(player, up, passed);
 	OutlineLimb limbs[OUTLINE_LIMBS];
 	outline_expect(&player->outline, limbs, follow_limbs(&player->follower, limbs));
 	(void)outline_take(&player->outline, mm, player->up);

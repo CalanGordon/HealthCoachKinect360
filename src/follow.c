@@ -1228,8 +1228,9 @@ static void learn_size(Follower *follower, const Outline *outline)
 		follower->head_out = HEAD_OUT_PICTURES;
 	else if (follower->head_out > 0)
 		follower->head_out--;
+	// Before a sensor that is lifted or turned they seem to shrink or to grow.
 	float measured;
-	if (follower->head_out > 0 || !measure(outline, &measured))
+	if (follower->head_out > 0 || outline->turns || !measure(outline, &measured))
 		return;
 	const bool known = follower->sized >= SIZED_LEAST;
 	const float short_by = fmaxf(measured - size, 0.0f);

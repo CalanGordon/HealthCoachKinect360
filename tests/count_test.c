@@ -37,17 +37,25 @@ static const float PI = 3.14159265f;
 typedef struct {
 	const char *name;
 	float tall, away, high, down;
+	bool table;
 } Place;
 
 static const Place places[] = {
 	// On a low shelf, from where it looks up, and the feet are below the picture's edge.
-	{ "small, low, looks up", 0.76f, 1.70f, 0.55f, -0.095f },
-	{ "small, low, level", 0.76f, 1.85f, 0.69f, 0.0f },
-	{ "middling, low", 0.90f, 2.10f, 0.60f, -0.04f },
-	{ "as usual", 1.00f, 2.50f, 0.90f, 0.04f },
-	{ "tall, farther off", 1.08f, 2.80f, 0.75f, 0.0f },
+	{ "small, low, looks up", 0.76f, 1.70f, 0.55f, -0.095f, false },
+	{ "small, low, level", 0.76f, 1.85f, 0.69f, 0.0f, false },
+	{ "middling, low", 0.90f, 2.10f, 0.60f, -0.04f, false },
+	{ "as usual", 1.00f, 2.50f, 0.90f, 0.04f, false },
+	{ "tall, farther off", 1.08f, 2.80f, 0.75f, 0.0f, false },
 };
 enum { PLACES = sizeof places / sizeof places[0] };
+
+// Where only squats are tried: too near for the head to be in the picture as they stand; and with a table before them that hides their legs.
+static const Place cut_places[] = {
+	{ "near, the head out", 0.93f, 1.60f, 0.60f, 0.030f, false },
+	{ "behind a table", 0.93f, 2.30f, 0.60f, -0.060f, true },
+};
+enum { SQUAT_PLACES = PLACES + sizeof cut_places / sizeof cut_places[0] };
 
 typedef enum { ARMS_AS_COACH, ARMS_HANG, ARMS_ON_THIGHS } Arms;
 
@@ -90,7 +98,7 @@ static const Motion motions[] = {
 enum { MOTIONS = sizeof motions / sizeof motions[0] };
 
 static const float tempos[] = { 2.6f, 1.3f };
-enum { TEMPOS = sizeof tempos / sizeof tempos[0], SQUATS = PLACES * MOTIONS * TEMPOS };
+enum { TEMPOS = sizeof tempos / sizeof tempos[0], SQUATS = SQUAT_PLACES * MOTIONS * TEMPOS };
 
 // How far somebody goes in the other exercises, against the coach.
 static const float shares[] = { 1.0f, 0.75f, 0.36f };
@@ -195,6 +203,13 @@ static void share_facts(Facts *sum, float n)
 	*sum = (Facts){ sum->hips / n, sum->thighs / n, sum->trunk / n, sum->ahead / n };
 }
 
+// Of one of the films of squats.
+static const Place *squat_place(uint32_t film)
+{
+	const uint32_t place = film / (MOTIONS * TEMPOS);
+	return place < PLACES ? &places[place] : &cut_places[place - PLACES];
+}
+
 static void play(const Place *place, const Motion *motion, float tempo, uint32_t seed, Take *take)
 {
 	static Player player;
@@ -208,6 +223,8 @@ static void play(const Place *place, const Motion *motion, float tempo, uint32_t
 	scene.down = place->down;
 	scene.aside = 0.05f;
 	scene.troubles = true;
+	if (place->table)
+		scene.box[scene.boxes++] = (SceneBox){ vec(-0.35f, 0.0f, 1.15f), vec(0.45f, 0.47f, 1.55f) };
 	Skeleton rest;
 	Skeleton far;
 	farthest(motion, &rest, &far);
@@ -375,7 +392,7 @@ static void judge_squats(bool all)
 		"wholly; how far the head is before the ankles; and how badly the figure fits.\n");
 	for (uint32_t i = 0; i < SQUATS; i++) {
 		const Take *const take = &takes[i];
-		const Place *const place = &places[i / (MOTIONS * TEMPOS)];
+		const Place *const place = squat_place(i);
 		const Motion *const motion = &motions[i / TEMPOS % MOTIONS];
 		const uint32_t least = motion->counts == 1 ? TIMES : 0;
 		const uint32_t most = motion->counts == 0 ? 0 : TIMES;
@@ -480,7 +497,7 @@ int main
 		if (fork() == 0) {
 			for (uint32_t i = process; i < takes_all; i += PROCESSES) {
 				if (i < SQUATS) {
-					play(&places[i / (MOTIONS * TEMPOS)], &motions[i / TEMPOS % MOTIONS], tempos[i % TEMPOS], (i + 1) * 100000, &takes[i]);
+					play(squat_place(i), &motions[i / TEMPOS % MOTIONS], tempos[i % TEMPOS], (i + 1) * 100000, &takes[i]);
 					continue;
 				}
 				const uint32_t k = i - SQUATS;

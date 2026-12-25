@@ -30,22 +30,28 @@ typedef struct {
 } OutlineLimb;
 
 // How it is known where the floor is: it is only supposed; it is as far under the player's head as somebody of middling
-// height is tall; it is under their feet; or it is seen.
+// height is tall; it is under their feet; it is as far below the lens as it was seen to be while the sensor stood where it stands, before
+// that was tilted; or it is seen.
 typedef enum {
 	FLOOR_SUPPOSED,
 	FLOOR_BY_HEAD,
 	FLOOR_BY_FEET,
+	FLOOR_KEPT,
 	FLOOR_SEEN,
 } FloorKnown;
 
 typedef struct {
 	// The room's directions as the sensor has them (src/depth.h), each 1 long: the player's right, up, and away from the
-	// sensor. The lens above the floor, metres, and how that is known; and for how many pictures on end the player has been
-	// seen to reach below it.
+	// sensor. The lens above the floor, metres, and how that is known; and for how many pictures on end the player has been seen to
+	// reach below it, or to float.
 	Vec right, up, away;
 	float high;
 	FloorKnown floor;
 	uint32_t under;
+	// How high the lens was seen to be while the sensor stood still for long, metres, or 0 if that isn't known, or it has been carried since;
+	// and for how many pictures it has, up to as many as that takes.
+	float stood_at;
+	uint32_t stood_for;
 	// Whether the sensor is just being turned, or shaken, which whoever hands the pictures on tells: whatever stands in the room seems
 	// to sway then.
 	bool turns;
@@ -77,8 +83,11 @@ typedef struct {
 	Vec least, most;
 	float top, low;
 	bool top_cut, low_cut;
-	// The picture's columns they are in, from the first to the last.
+	// The picture's columns they are in, from the first to the last. Whether what begins right below them is what they stand on; and for
+	// how many pictures, less those without, it has been something else, as a table is that they stand behind.
 	uint32_t first, last;
+	bool stands;
+	uint32_t legs_hidden_for;
 	// The skin that shows of them as a rule, square metres.
 	float usual;
 
@@ -112,8 +121,11 @@ void outline_expect(Outline *outline, const OutlineLimb *limbs, uint32_t count);
 // Takes the next picture (src/depth.h), with the way up in the sensor's own directions, as its accelerometer has it.
 // Returns whether a player is seen.
 bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up);
-// The sensor has been moved: the room and the floor are to be learnt again, but the player is who they were.
+// The sensor has been tilted: the room and the floor are to be learnt again, but the player is who they were, and the lens as high as it
+// stood.
 void outline_forget_room(Outline *outline);
+// It has been carried, and may stand higher or lower now: how high tells only what is seen from now on.
+void outline_carried(Outline *outline);
 
 // Where a place of the picture would be in the room if it were so far off, millimetres.
 Vec outline_place(const Outline *outline, uint32_t column, uint32_t row, float mm);

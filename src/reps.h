@@ -58,6 +58,11 @@ typedef struct {
 	// whether only their feet tell it, by how far they are apart.
 	float heel[REPS_ROUND];
 	bool heels, feet;
+	// Whether how far the hips have come down tells it by itself, for whoever's legs can't be seen; and the least that they had, share of the
+	// coach's way, since the player was last where it begins. Whoever leans to and fro on a seat goes some of the coach's way, but they
+	// stay where they are.
+	bool hips;
+	float hips_least;
 	// How high the player's own lower ankle and hips are at rest, metres on a person of 1.75 m.
 	float low_heel, low_hips;
 	// How far to either side the coach's hips go, metres; how fast the player can go at the most, in ways a second; and for how

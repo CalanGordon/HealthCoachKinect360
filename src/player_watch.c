@@ -355,7 +355,7 @@ static void tell_lens(const Told *now)
 
 static const char *floor_known(FloorKnown floor)
 {
-	return floor == FLOOR_SEEN ? "what is seen of it" : floor == FLOOR_BY_FEET ? "the player's feet"
+	return floor == FLOOR_SEEN ? "what is seen of it" : floor == FLOOR_KEPT ? "what was seen of it before" : floor == FLOOR_BY_FEET ? "the player's feet"
 		: floor == FLOOR_BY_HEAD ? "the player's head" : "a guess";
 }
 

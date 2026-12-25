@@ -137,19 +137,28 @@ typedef struct {
 	const char *name;
 	float away, aside, high, down;
 	PlayerStand stand;
+	// How tall they are, against somebody of 1.76 m; or 0 for as tall as in the film.
+	float tall;
 } Place;
 
 static void test_places(void)
 {
 	static const Place places[] = {
-		{ "2.7 m off", 2.7f, 0.0f, 0.9f, 0.01f, PLAYER_WELL },
-		{ "1.3 m off", 1.3f, 0.0f, 0.9f, 0.01f, PLAYER_NEAR },
-		{ "4.3 m off", 4.3f, 0.0f, 0.9f, 0.06f, PLAYER_FAR },
-		{ "far to the right", 2.7f, 1.35f, 0.9f, 0.01f, PLAYER_ASIDE },
-		{ "far to the left", 2.7f, -1.35f, 0.9f, 0.01f, PLAYER_ASIDE },
-		{ "a sensor that looks too far down", 2.6f, 0.0f, 0.9f, 0.24f, PLAYER_HEAD_OUT },
-		{ "a sensor that looks too far up", 2.6f, 0.0f, 0.9f, -0.12f, PLAYER_LOOKS_HIGH },
-		{ "1.9 m off, and the sensor high up", 1.9f, 0.0f, 1.2f, 0.0f, PLAYER_FEET_OUT },
+		{ "2.7 m off", 2.7f, 0.0f, 0.9f, 0.01f, PLAYER_WELL, 0.0f },
+		{ "1.3 m off", 1.3f, 0.0f, 0.9f, 0.01f, PLAYER_NEAR, 0.0f },
+		{ "4.3 m off", 4.3f, 0.0f, 0.9f, 0.06f, PLAYER_FAR, 0.0f },
+		{ "far to the right", 2.7f, 1.35f, 0.9f, 0.01f, PLAYER_ASIDE, 0.0f },
+		{ "far to the left", 2.7f, -1.35f, 0.9f, 0.01f, PLAYER_ASIDE, 0.0f },
+		{ "a sensor that looks too far down", 2.6f, 0.0f, 0.9f, 0.24f, PLAYER_LOOKS_LOW, 0.0f },
+		{ "on a low shelf, looking down a little", 2.5f, 0.0f, 0.6f, 0.025f, PLAYER_LOOKS_LOW, 0.0f },
+		{ "on a low shelf, looking up as it should", 2.5f, 0.0f, 0.6f, -0.11f, PLAYER_WELL, 0.0f },
+		{ "on a low shelf, looking up, 2.1 m off", 2.1f, 0.0f, 0.6f, -0.15f, PLAYER_FEET_OUT, 1.0f },
+		{ "on a low shelf, looking up, 1.8 m off", 1.8f, 0.0f, 0.6f, -0.13f, PLAYER_NEAR, 0.0f },
+		{ "on a low shelf, looking down, 1.8 m off", 1.8f, 0.0f, 0.6f, 0.025f, PLAYER_HEAD_OUT, 0.0f },
+		{ "a sensor that looks too far up", 2.6f, 0.0f, 0.9f, -0.12f, PLAYER_LOOKS_HIGH, 0.0f },
+		{ "1.9 m off, and the sensor high up", 1.9f, 0.0f, 1.2f, 0.0f, PLAYER_FEET_OUT, 0.0f },
+		// A step back would only take them too far away.
+		{ "3.9 m off, and the sensor high up and looking up", 3.9f, 0.0f, 1.2f, -0.09f, PLAYER_LOOKS_HIGH, 0.0f },
 	};
 	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++) {
 		const Place *const place = &places[i];
@@ -158,11 +167,12 @@ static void test_places(void)
 		film.scene.aside = place->aside;
 		film.scene.high = place->high;
 		film.scene.down = place->down;
+		film.scene.tall = place->tall > 0.0f ? place->tall : film.scene.tall;
 		film.scene.wall = 5.0f;
 		film.scene.nobody = true;
 		run(30);
 		film.scene.nobody = false;
-		run(40);
+		run(150);
 		char what[120];
 		(void)put(what, sizeof what, "%s: %s, not %s", place->name, player_stand_name(place->stand), player_stand_name(view.stand));
 		check(view.stand == place->stand, what);
@@ -192,6 +202,43 @@ static void test_arms_up(void)
 		(void)put(what, sizeof what, "%s: an arm is beyond the picture's upper edge in %u pictures of 300, the head is said to be in %u",
 			move_get(moves[i])->name, (unsigned)beyond, (unsigned)wrong);
 		check(beyond > 30 && wrong == 0, what);
+	}
+}
+
+// Whoever is cut off at one edge or the other as they go down and up is asked one thing, not now this and now that.
+static void test_one_hint(void)
+{
+	static const struct {
+		MoveId move;
+		float away, high, down;
+	} places[] = {
+		{ MOVE_SIDE_REACH, 2.4f, 0.9f, -0.105f }, { MOVE_JACKS, 2.4f, 0.9f, -0.105f }, { MOVE_LUNGE, 2.2f, 0.9f, -0.105f },
+		{ MOVE_SQUAT, 1.8f, 0.6f, 0.025f }, { MOVE_SQUAT, 1.9f, 0.6f, -0.12f }, { MOVE_SQUAT, 2.0f, 1.2f, 0.10f },
+	};
+	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++) {
+		start();
+		film.scene.away = places[i].away;
+		film.scene.high = places[i].high;
+		film.scene.down = places[i].down;
+		film.scene.tall = 1.0f;
+		run(150);
+		ask(places[i].move, LEFT, true, true);
+		film_show(&film, places[i].move, LEFT);
+		// What is asked of them in the course of it, and how often that is another thing than the last.
+		PlayerStand asked = view.stand;
+		uint32_t others = 0;
+		for (uint32_t n = 0; n < 600; n++) {
+			run(1);
+			if (view.stand == PLAYER_WELL || view.stand == PLAYER_NOBODY)
+				continue;
+			others += asked != view.stand && asked != PLAYER_WELL;
+			asked = view.stand;
+		}
+		char what[200];
+		(void)put(what, sizeof what, "%s, %.1f m off, the lens %.1f m high: they are asked something else %u times in 20 s, %s at last",
+			move_get(places[i].move)->name, (double)places[i].away, (double)places[i].high, (unsigned)others, player_stand_name(asked));
+		printf("%s\n", what);
+		check(others <= 1, what);
 	}
 }
 
@@ -266,6 +313,38 @@ static void test_moved(void)
 	}
 	run(60);
 	check(player.outline.pictures == learnt + 66, "a landing isn't taken for a move of the sensor");
+}
+
+// Whoever only tilts the sensor leaves it as high as it was; whoever has it in their hands for longer may put it elsewhere.
+static void test_tilted_or_carried(void)
+{
+	static const struct {
+		const char *what;
+		float seconds;
+		bool kept;
+	} moves[] = { { "tilted in one go", 0.6f, true }, { "tilted slowly", 1.6f, true }, { "in somebody's hands for 4 s", 4.0f, false } };
+	for (uint32_t i = 0; i < sizeof moves / sizeof moves[0]; i++) {
+		start();
+		film.scene.down = -0.02f;
+		film.scene.high = 0.7f;
+		film.scene.away = 2.4f;
+		run(60);
+		const bool seen = player.outline.floor == FLOOR_SEEN;
+		// Upwards, until there is no floor in sight, nor their feet.
+		bool kept = false;
+		for (uint32_t n = 0; n < 240; n++) {
+			const float t = fminf((float)n * (float)PICTURE_SECONDS / moves[i].seconds, 1.0f);
+			film.scene.down = -0.02f - 0.24f * t * t * (3.0f - 2.0f * t);
+			run(1);
+			kept = kept || player.outline.floor == FLOOR_KEPT;
+		}
+		char what[200];
+		(void)put(what, sizeof what, "a sensor %s is held to be as high as it was%s: %.2f m, not %.2f", moves[i].what, moves[i].kept ? "" : " no longer",
+			(double)player.outline.high, (double)film.scene.high);
+		// While it is carried slowly the floor may be in sight until it is no longer held to be a tilt.
+		check(seen && (kept || !moves[i].kept) && (player.outline.floor == FLOOR_KEPT) == moves[i].kept &&
+			fabsf(player.outline.high - film.scene.high) < (moves[i].kept ? 0.05f : 0.15f), what);
+	}
 }
 
 // Raising the right hand raises the one on the right, as in a mirror; and what is drawn fits the list.
@@ -423,8 +502,10 @@ int main(void)
 	test_standing_long();
 	test_places();
 	test_arms_up();
+	test_one_hint();
 	test_counting();
 	test_moved();
+	test_tilted_or_carried();
 	test_drawn();
 	test_still();
 	test_in_front();

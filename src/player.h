@@ -29,7 +29,8 @@ typedef enum {
 	PLAYER_ASIDE,
 	PLAYER_HEAD_OUT,
 	PLAYER_FEET_OUT,
-	// Beyond its lower edge as the sensor looks up, which no step back puts right.
+	// The same where they would fit, but the sensor looks too far down, or up.
+	PLAYER_LOOKS_LOW,
 	PLAYER_LOOKS_HIGH,
 	PLAYER_WELL,
 	PLAYER_STANDS,
@@ -93,15 +94,20 @@ typedef struct {
 	uint32_t try_count;
 	uint32_t number;
 	// How they are told to stand, whether there is told to be almost nothing in the pictures and whether something is told to hide
-	// them; and in how many pictures on end each has seemed otherwise.
+	// them; and in how many pictures on end each has seemed otherwise. Where it is something else that cuts them off, those count apart.
 	PlayerStand stand;
 	uint32_t stand_for;
+	uint32_t asked_for;
 	bool dark;
 	uint32_t dark_for;
 	bool hidden;
 	uint32_t hidden_for;
 	// The way up by the accelerometer, smoothed; as it was when the room was last learnt anew; and when it last had turned.
 	Vec up, learnt_up, held_up;
+	// For how many seconds the sensor has been on the move, but for moments, and at rest since; and whether it has turned so far
+	// meanwhile that the room was learnt anew.
+	float moves_for, rests_for;
+	bool tilted;
 } Player;
 
 void player_start(Player *player);

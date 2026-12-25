@@ -296,6 +296,7 @@ static ViewWords words_of_seen(const Coach *coach)
 		[PLAYER_ASIDE] = "Come to the middle",
 		[PLAYER_HEAD_OUT] = "Head out of view: step back",
 		[PLAYER_FEET_OUT] = "Feet out of view: step back",
+		[PLAYER_LOOKS_LOW] = "Tilt the Kinect up",
 		[PLAYER_LOOKS_HIGH] = "Tilt the Kinect down",
 	};
 	if (still_starting(coach))
@@ -569,6 +570,8 @@ static const char *stand_hint(PlayerStand stand)
 	case PLAYER_HEAD_OUT:
 	case PLAYER_FEET_OUT:
 		return "Step back a little";
+	case PLAYER_LOOKS_LOW:
+		return "Tilt the Kinect up";
 	case PLAYER_LOOKS_HIGH:
 		return "Tilt the Kinect down";
 	case PLAYER_FAR:
@@ -1109,7 +1112,8 @@ static const char *const stands[PLAYER_STANDS] = {
 	[PLAYER_ASIDE] = "You're half out of its sight. Come to the middle.",
 	[PLAYER_HEAD_OUT] = "It can't see your head. Take a step back.",
 	[PLAYER_FEET_OUT] = "It can't see your feet. Take a step back.",
-	[PLAYER_LOOKS_HIGH] = "It looks up, over your feet. Tilt the Kinect down a little.",
+	[PLAYER_LOOKS_LOW] = "It can't see your head. Tilt the Kinect up a little.",
+	[PLAYER_LOOKS_HIGH] = "It can't see your feet. Tilt the Kinect down a little.",
 	[PLAYER_WELL] = "That's a good spot. Do a few squats: it counts them.",
 };
 

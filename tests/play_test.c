@@ -1614,7 +1614,8 @@ static void test_view_words(void)
 {
 	// What of the words, without spaces, asks it of somebody who doesn't stand well.
 	static const char *const asked[PLAYER_STANDS] = { [PLAYER_NEAR] = "Tooclose", [PLAYER_FAR] = "Toofar",
-		[PLAYER_ASIDE] = "middle", [PLAYER_HEAD_OUT] = "Head", [PLAYER_FEET_OUT] = "Feet", [PLAYER_LOOKS_HIGH] = "Tilt" };
+		[PLAYER_ASIDE] = "middle", [PLAYER_HEAD_OUT] = "Head", [PLAYER_FEET_OUT] = "Feet", [PLAYER_LOOKS_LOW] = "Kinectup",
+		[PLAYER_LOOKS_HIGH] = "Kinectdown" };
 	static Line told[SIGHT_FOUNDS + NONES];
 	char where[120];
 	char what[320];
@@ -1719,7 +1720,7 @@ static void test_view_first(void)
 		const char *hint;
 	} better[] = {
 		{ PLAYER_NEAR, "Stepbackalittle" }, { PLAYER_HEAD_OUT, "Stepbackalittle" }, { PLAYER_FEET_OUT, "Stepbackalittle" },
-		{ PLAYER_LOOKS_HIGH, "TilttheKinectdown" }, { PLAYER_FAR, "Comealittlecloser" }, { PLAYER_ASIDE, "Cometothemiddle" },
+		{ PLAYER_LOOKS_LOW, "TilttheKinectup" }, { PLAYER_LOOKS_HIGH, "TilttheKinectdown" }, { PLAYER_FAR, "Comealittlecloser" }, { PLAYER_ASIDE, "Cometothemiddle" },
 	};
 	for (uint32_t i = 0; i < sizeof better / sizeof better[0]; i++) {
 		view.stand = better[i].stand;

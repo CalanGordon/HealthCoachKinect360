@@ -178,6 +178,14 @@ What to keep in mind:
 - **People aren't drawn ones:** in wide clothes, or with the legs close together, the tracker has taken a belly for thighs and folded
   the trunk up over it. So a squat goes by both thighs together and by the hips (`SIGN_THIGHS`), a height at rest is never far from the
   coach's (`form_rest`), and a figure that nobody can be (`form_broken`) neither counts nor is shown.
+- **Rooms are small.** Head and feet fit the picture only from about 2.2 m on, which is farther than most people stand by themselves. Whoever
+  is too near is told to step back, however the sensor is tilted; and to tilt it up or down only if they would fit then and a short step
+  wouldn't do (`cut_off` in `player.c`). Going down and up again, they are asked one thing, not now this and now that (`ASKED_LEAST`).
+- **A sensor that was tilted still stands as high as it did** (`FLOOR_KEPT`, `Outline.stood_at`), until something speaks against it: what is
+  lowest of the player may be where a table hides the rest of them (`legs_hidden_for`). One that was on the move for longer than it takes to
+  tilt it was carried, and nothing is held of it (`outline_carried`).
+- **A squat goes by the hips as well as by the coach's posture:** one of which a leg can't be seen by them alone (`Reps.hips`, `had_all`),
+  and none counts for which they didn't come down (`hips_went`), else whoever leans forward on a sofa does squats.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
   steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
 - **The camera starts with the app** if the settings say so ("Kinect camera", off at first), by `lead.c`. The camera's thread

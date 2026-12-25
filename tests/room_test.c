@@ -575,6 +575,130 @@ static void go_nudged(float seconds, Pose *pose)
 	exercise(MOVE_SQUAT, seconds, 5.0f, pose);
 }
 
+// On a low shelf, with something before the player that hides their legs: tilted up until none of the floor is in sight, as the camera of
+// whoever wants their head in the picture is.
+static void begin_stool_low(void)
+{
+	scene.high = 0.6f;
+	scene.down = -0.09f;
+	scene.away = 2.5f;
+	put_box(vec(-0.25f, 0.0f, 1.20f), vec(0.45f, 0.50f, 1.50f));
+}
+
+static void go_tilted_up(float seconds, Pose *pose)
+{
+	scene.down = -0.09f - 0.15f * ease((seconds - 3.0f) / 0.6f);
+	exercise(MOVE_SQUAT, seconds, 5.0f, pose);
+}
+
+// Nothing of the floor is to be seen for half a minute after that.
+static void go_tilted_long(float seconds, Pose *pose)
+{
+	scene.down = -0.09f - 0.15f * ease((seconds - 3.0f) / 0.6f);
+	exercise(MOVE_SQUAT, seconds, 33.0f, pose);
+}
+
+// In four goes, with a look at the screen after each; the floor is still in sight after the first two.
+static void go_tilted_in_goes(float seconds, Pose *pose)
+{
+	scene.down = -0.09f;
+	for (uint32_t i = 0; i < 4; i++)
+		scene.down -= 0.0375f * ease((seconds - 3.0f - 2.0f * (float)i) / 0.5f);
+	exercise(MOVE_SQUAT, seconds, 12.0f, pose);
+}
+
+// Their hands above their head, there is as much to be seen of them above the stool as of somebody whole.
+static void go_tilted_up_jacks(float seconds, Pose *pose)
+{
+	scene.down = -0.09f - 0.15f * ease((seconds - 3.0f) / 0.6f);
+	exercise(MOVE_JACKS, seconds, 6.0f, pose);
+}
+
+// The sensor is taken off its shelf, held in the hands for some seconds, and put back so that it looks up by more.
+static void lift(float seconds, float high, float from, float to)
+{
+	const float share = ease((seconds - 1.0f) / 1.2f) - ease((seconds - 4.2f) / 1.2f);
+	scene.high = 0.6f + (high - 0.6f) * share;
+	scene.down = from + (to - from) * ease((seconds - 4.0f) / 1.4f) + share * 0.05f * sinf(4.5f * seconds);
+}
+
+static void begin_low_near(void)
+{
+	scene.high = 0.6f;
+	scene.down = -0.05f;
+	scene.away = 1.6f;
+}
+
+static void go_lifted(float seconds, Pose *pose)
+{
+	lift(seconds, 1.0f, -0.05f, -0.12f);
+	exercise(MOVE_SQUAT, seconds, 8.0f, pose);
+}
+
+static void go_lifted_before_stool(float seconds, Pose *pose)
+{
+	lift(seconds, 0.95f, -0.09f, -0.24f);
+	exercise(MOVE_SQUAT, seconds, 8.0f, pose);
+}
+
+// It comes to stand higher, in hands that sway, and nothing of the floor is in sight from there.
+static void begin_low_wall_near(void)
+{
+	scene.high = 0.6f;
+	scene.down = -0.03f;
+	scene.away = 2.1f;
+	scene.wall = 3.0f;
+}
+
+static void go_put_higher(float seconds, Pose *pose)
+{
+	const float share = ease((seconds - 2.0f) / 4.0f);
+	scene.high = 0.6f + 0.4f * share;
+	scene.down = -0.03f - 0.10f * share + 0.12f * sinf(5.0f * seconds) * share * (1.0f - share);
+	exercise(MOVE_SQUAT, seconds, 8.0f, pose);
+}
+
+// So quickly and so smoothly that it seems to have been tilted only.
+static void go_put_lower_quickly(float seconds, Pose *pose)
+{
+	const float share = ease((seconds - 2.0f) / 1.2f);
+	scene.high = 1.0f - 0.4f * share;
+	scene.down = 0.05f - 0.145f * share;
+	exercise(MOVE_SQUAT, seconds, 9.0f, pose);
+}
+
+static void begin_near_high(void)
+{
+	scene.high = 1.0f;
+	scene.down = 0.05f;
+	scene.away = 1.7f;
+}
+
+// A sofa stands behind them, and the sensor is tilted up: then the sofa's seat is the lowest thing in sight that lies level.
+static void begin_sofa_behind(void)
+{
+	scene.high = 0.9f;
+	scene.down = 0.02f;
+	scene.away = 1.7f;
+	scene.wall = 3.1f;
+	scene.sofa = true;
+}
+
+static void go_tilted_to_sofa(float seconds, Pose *pose)
+{
+	scene.down = 0.02f - 0.18f * ease((seconds - 3.0f) / 0.8f);
+	exercise(MOVE_SQUAT, seconds, 24.0f, pose);
+}
+
+// It is taken from one shelf to a lower one, by somebody whose hands sway.
+static void go_put_lower(float seconds, Pose *pose)
+{
+	const float share = ease((seconds - 2.0f) / 3.5f);
+	scene.high = 1.0f - 0.4f * share;
+	scene.down = 0.05f - 0.15f * share + 0.12f * sinf(5.0f * seconds) * share * (1.0f - share);
+	exercise(MOVE_SQUAT, seconds, 11.5f, pose);
+}
+
 static void begin_level_low(void)
 {
 	scene.down = 0.0f;
@@ -770,6 +894,28 @@ static const Story stories[] = {
 		MOVE_SQUAT, 2, 0, false },
 	{ "a low sensor is nudged", begin_level_low, go_nudged, { { 4.5f, 11.1f, 8, 2, 0.07f, 0.05f, 0.05f, 1 } }, PLAYER_WELL,
 		MOVE_SQUAT, 2, 0, false },
+	{ "a stool before their legs, and the sensor is tilted up", begin_stool_low, go_tilted_up, { { 4.5f, 11.1f, 25, 12, 0.10f, 0.05f, 0.05f, 1 } },
+		PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
+	{ "a stool before their legs, half a minute after the tilt", begin_stool_low, go_tilted_long, { { 32.5f, 39.1f, 25, 12, 0.10f, 0.05f, 0.05f, 1 } },
+		PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
+	{ "a stool before their legs, and it is tilted up in four goes", begin_stool_low, go_tilted_in_goes,
+		{ { 11.0f, 18.1f, 25, 12, 0.10f, 0.05f, 0.05f, 1 } }, PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
+	{ "a stool before their legs, the sensor tilted up, and jacks", begin_stool_low, go_tilted_up_jacks,
+		{ { 5.0f, 14.0f, 30, 12, 0.14f, 0.05f, 0.08f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, false },
+	{ "the sensor is held in the hands and put back", begin_low_near, go_lifted, { { 7.5f, 14.1f, 10, 3, 0.15f, 0.06f, 0.10f, 1 } },
+		PLAYER_NEAR, MOVE_NONE, 0, 0, false },
+	{ "a stool before their legs, and it is held in the hands", begin_stool_low, go_lifted_before_stool,
+		{ { 7.5f, 14.1f, 25, 12, 0.12f, 0.10f, 0.08f, 1 } }, PLAYER_WELL, MOVE_NONE, 0, 0, false },
+	{ "the sensor is put on a higher shelf, and sees no floor", begin_low_wall_near, go_put_higher,
+		{ { 8.5f, 14.0f, 10, 3, 0.15f, 0.12f, 0.10f, 1 } }, PLAYER_FEET_OUT, MOVE_NONE, 0, 0, false },
+	{ "the sensor is put on a lower shelf", begin_nothing, go_put_lower, { { 11.0f, 17.6f, 8, 2, 0.07f, 0.05f, 0.06f, 1 } }, PLAYER_WELL,
+		MOVE_SQUAT, 2, 0, false },
+	{ "the sensor is put on a lower shelf in no time", begin_nothing, go_put_lower_quickly, { { 8.5f, 15.1f, 8, 2, 0.07f, 0.05f, 0.06f, 1 } },
+		PLAYER_WELL, MOVE_SQUAT, 2, 0, false },
+	{ "in no time, and they stand too near to be seen whole", begin_near_high, go_put_lower_quickly,
+		{ { 5.0f, 15.1f, 10, 3, 0.15f, 0.05f, 0.10f, 1 } }, PLAYER_NEAR, MOVE_NONE, 0, 0, false },
+	{ "before a sofa, and the sensor is tilted up to its seat", begin_sofa_behind, go_tilted_to_sofa,
+		{ { 5.0f, 30.1f, 15, 3, 0.15f, 0.06f, 0.10f, 1 } }, PLAYER_FEET_OUT, MOVE_NONE, 0, 0, false },
 	{ "they sit still for long, and somebody walks through", begin_mat, go_sits_long,
 		{ { 3.0f, 8.0f, 10, 2, 0.12f, 0.05f, 0.05f, 1 }, { 65.0f, 70.0f, 12, 4, 0.12f, 0.05f, 0.05f, 1 } }, PLAYER_FEET_OUT, MOVE_NONE,
 		0, 0, false },

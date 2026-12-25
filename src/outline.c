@@ -33,6 +33,10 @@ enum {
 	FLOOR_FIRST = 30,
 	FLOOR_EVERY = 15,
 	UNDER_MOST = 10,
+	// The lens is as high as the floor that is seen tells once the sensor has stood there for so many pictures.
+	STOOD_LEAST = 300,
+	// Whoever's legs furniture has hidden has them hidden until they have been seen in as many pictures again, or in so many.
+	LEGS_HIDDEN_MOST = 30,
 	// Heights from the lens in steps of 2 cm, from this far below it.
 	HEIGHTS = 160,
 	// Heights in steps of 1 cm, from a metre below the floor on.
@@ -68,6 +72,10 @@ static const float LIKELIER = 1.5f;
 static const float TOP_SUPPOSED = 1.72f;
 // So far under the floor are the feet of whoever stands on another one, metres.
 static const float UNDER_LEAST = 0.12f;
+// Of whoever is seen from top to toe this much shows, metres.
+static const float WHOLE_LEAST = 1.55f;
+// Two readings of how high the lens is are of one place where they are no farther apart than this, metres.
+static const float STOOD_WITHIN = 0.15f;
 // Beyond this a room that was silent may begin to say something while nobody is there, metres.
 static const float SILENT_FROM = 3.5f;
 // Nobody moves a limb farther than this from one picture to the next, metres.
@@ -100,6 +108,8 @@ void outline_start(Outline *outline)
 	outline->up = vec(0.0f, 1.0f, 0.0f);
 	outline->away = vec(0.0f, 0.0f, 1.0f);
 	outline->high = 1.0f;
+	// Nobody has just carried it in: the first floor that is seen tells how high it stands.
+	outline->stood_for = STOOD_LEAST;
 	outline->unseen = UNSEEN_MOST;
 }
 
@@ -109,13 +119,26 @@ void outline_expect(Outline *outline, const OutlineLimb *limbs, uint32_t count)
 	memcpy(outline->limb, limbs, sizeof *limbs * outline->limbs);
 }
 
+void outline_carried(Outline *outline)
+{
+	outline->stood_at = 0.0f;
+	outline->stood_for = 0;
+	outline->floor = outline->floor == FLOOR_KEPT ? FLOOR_SUPPOSED : outline->floor;
+}
+
 void outline_forget_room(Outline *outline)
 {
 	memset(outline->room, 0, sizeof outline->room);
 	memset(outline->next, 0, sizeof outline->next);
 	memset(outline->stood, 0, sizeof outline->stood);
 	memset(outline->silent, 0, sizeof outline->silent);
-	outline->floor = FLOOR_SUPPOSED;
+	// Whoever tilts a sensor leaves it as high as it stood, unless it has been seen to be elsewhere meanwhile.
+	const bool there = outline->floor == FLOOR_KEPT ||
+		(outline->floor == FLOOR_SEEN && fabsf(outline->high - outline->stood_at) < STOOD_WITHIN);
+	outline->stood_at = there ? outline->stood_at : 0.0f;
+	outline->high = outline->stood_at > 0.0f ? outline->stood_at : outline->high;
+	outline->floor = outline->stood_at > 0.0f ? FLOOR_KEPT : FLOOR_SUPPOSED;
+	outline->stood_for = 0;
 	outline->under = 0;
 	outline->pictures = 0;
 	// A sensor that is turned makes a tree sway, too.
@@ -179,14 +202,69 @@ static bool solve_plane(double n, const double sums[8], double plane[3])
 	return true;
 }
 
+// Whether a place of the picture lies on a plane, whose heights are from the lens.
+static bool lies_on(const Outline *outline, uint32_t place, const double plane[3])
+{
+	static const double THICK = 0.04;
+	const double y = outline->y[place] - outline->high;
+	return outline->mm[place] && fabs(y - plane[0] - plane[1] * outline->x[place] - plane[2] * outline->z[place]) <= THICK;
+}
+
+// Whether a plane that is higher than the floor was is the floor for certain, as the sensor was put lower down: so much of it is seen, square
+// metres, and so far from side to side and from near to far, metres squared in the mean, as of no table, seat or bed. Or much of what is taken for
+// the player lies on it: they stand on it, and it has been taken for a part of them. A wall goes through every height. So a place counts only if what
+// is above it in the picture, by as many rows as take a wall out of the plane, lies on it as well.
+static bool is_floor(const Outline *outline, const double plane[3])
+{
+	static const double AREA_LEAST = 1.2;
+	static const double ACROSS_LEAST = 0.25;
+	static const double DEEP_LEAST = 0.05;
+	static const double WALL_OUT = 0.085;
+	float unused;
+	float upper;
+	float lower;
+	depth_place(0.0f, 0.0f, 1.0f, &unused, &upper, &unused);
+	depth_place(0.0f, 1.0f, 1.0f, &unused, &lower, &unused);
+	const double row = upper - lower;
+	double area = 0.0;
+	double n = 0.0;
+	double sums[4] = { 0.0 };
+	uint32_t theirs = 0;
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
+		if (!lies_on(outline, place, plane))
+			continue;
+		// A row is so high there, metres.
+		const double high = row * outline->mm[place];
+		const uint32_t up = (1 + (uint32_t)(WALL_OUT / high)) * DEPTH_COLUMNS;
+		if (place < up || !lies_on(outline, place - up, plane))
+			continue;
+		const double x = outline->x[place];
+		const double z = outline->z[place];
+		n += 1.0;
+		theirs += outline->player[place];
+		// The flatter it is looked at, the more of it a place shows.
+		area += high * high * outline->mm[place] / (1000.0 * -plane[0]);
+		sums[0] += x;
+		sums[1] += z;
+		sums[2] += x * x;
+		sums[3] += z * z;
+	}
+	if (outline->count > 0 && theirs * 4 > outline->count)
+		return true;
+	return area > AREA_LEAST && sums[2] / n - sums[0] / n * (sums[0] / n) > ACROSS_LEAST &&
+		sums[3] / n - sums[1] / n * (sums[1] / n) > DEEP_LEAST;
+}
+
 // The lowest height at which much of the picture lies, then the plane through it, which also puts right what the
 // accelerometer is off by. Heights are from the lens here.
 static bool find_floor(Outline *outline)
 {
 	uint32_t heights[HEIGHTS] = { 0 };
 	uint32_t said = 0;
+	// What is taken for the player isn't the floor, unless it only seems to be higher than it was.
+	const bool theirs = outline->floor == FLOOR_KEPT;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (!outline->mm[place] || outline->player[place])
+		if (!outline->mm[place] || (outline->player[place] && !theirs))
 			continue;
 		const float step = (outline->y[place] - outline->high - BELOW) / HEIGHT_STEP;
 		said++;
@@ -209,7 +287,7 @@ static bool find_floor(Outline *outline)
 		double sums[8] = { 0.0 };
 		double n = 0.0;
 		for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-			if (!outline->mm[place] || outline->player[place])
+			if (!outline->mm[place] || (outline->player[place] && !theirs))
 				continue;
 			const double x = outline->x[place];
 			const double y = outline->y[place] - outline->high;
@@ -235,9 +313,12 @@ static bool find_floor(Outline *outline)
 	const Vec leant = vec_along(outline->up, outline->right, (float)-plane[1]);
 	const Vec up = vec_unit(vec_along(leant, outline->away, (float)plane[2]), outline->up);
 	const float high = (float)(-plane[0] / sqrt(1.0 + plane[1] * plane[1] + plane[2] * plane[2]));
-	// A table, or a sofa's seat, is above where the player stands.
-	const float above = outline->floor == FLOOR_BY_FEET ? UNDER_LEAST : outline->floor == FLOOR_BY_HEAD ? 0.25f : 9.0f;
-	if (high < 0.1f || high > 2.6f || high < outline->high - above)
+	// A table, or a sofa's seat, is above where the player stands; and above where the floor was, unless the sensor was put lower down.
+	const float above = outline->floor == FLOOR_BY_FEET ? UNDER_LEAST
+		: outline->floor == FLOOR_BY_HEAD || outline->floor == FLOOR_KEPT ? 0.25f : 9.0f;
+	if (high < 0.1f || high > 2.6f)
+		return false;
+	if (high < outline->high - above && !(outline->floor == FLOOR_KEPT && is_floor(outline, plane)))
 		return false;
 	set_up(outline, up);
 	outline->high = high;
@@ -652,12 +733,60 @@ static float height_past(const uint32_t talls[TALLS], uint32_t count, bool above
 	return ((float)(above ? TALLS - i : i - 1) + 0.5f - TALLS_BELOW) / 100.0f;
 }
 
+// The place in a column that is the player's own, going by the lowest that was taken for theirs, `below` rows down: at its edge a table is
+// now a little nearer and now what is behind it, and a hand may lie there.
+static uint32_t own_place(const Outline *outline, uint32_t column, uint32_t below)
+{
+	enum { EDGE = 3 };
+	static const float BEFORE = 0.30f;
+	uint32_t own = (below - 1) * DEPTH_COLUMNS + column;
+	for (uint32_t i = 0; i < EDGE && own >= DEPTH_COLUMNS && outline->z[own] > outline->middle.z + BEFORE; i++)
+		own -= DEPTH_COLUMNS;
+	return own;
+}
+
+// What begins right below the player, by what is lowest of them in each column: whether most of it is nearer than they are, as furniture is
+// that hides their legs, or far behind them, so that they don't end there either; and whether it is the floor, if they stand on that.
+// What says nothing is neither.
+static void look_below(const Outline *outline, const uint8_t lowest[DEPTH_COLUMNS], bool *hides, bool *floor)
+{
+	enum { NEARER = 150 };
+	// Hands that hang down end higher than this above what is lowest, metres.
+	static const float LOWEST = 0.12f;
+	uint32_t all = 0;
+	uint32_t before = 0;
+	uint32_t under = 0;
+	for (uint32_t column = outline->first; column <= outline->last; column++) {
+		const uint32_t below = lowest[column];
+		if (!below || outline->y[(below - 1) * DEPTH_COLUMNS + column] > outline->low + LOWEST)
+			continue;
+		all++;
+		uint32_t row = below;
+		while (row < DEPTH_ROWS && row < below + SHADOW_MOST && !outline->mm[row * DEPTH_COLUMNS + column])
+			row++;
+		const uint32_t place = row * DEPTH_COLUMNS + column;
+		if (row >= DEPTH_ROWS || !outline->mm[place])
+			continue;
+		// The way there comes down to where they stand so far off.
+		const float there = (float)outline->mm[place];
+		const float drop = outline->high - outline->y[place];
+		const float stands = drop > 0.01f ? there * (outline->high - outline->low) / drop : 1e9f;
+		const float theirs = (float)outline->mm[own_place(outline, column, below)];
+		const bool other = there + NEARER < fminf(stands, theirs) || there > theirs + NEARER;
+		before += other;
+		under += !other && fabsf(stands - there) <= NEARER;
+	}
+	*hides = before * 5 > all * 3;
+	*floor = under * 5 > all * 3;
+}
+
 static void mark_player(Outline *outline, const Group *groups, uint32_t count, uint32_t player, bool new)
 {
 	bool is[GROUPS_MAX] = { false };
 	for (uint32_t i = 1; i <= count; i++)
 		is[i] = i == player || belongs(outline, &groups[i], &groups[player], new);
 	uint32_t talls[TALLS] = { 0 };
+	uint8_t lowest[DEPTH_COLUMNS] = { 0 };
 	Vec sum = vec(0.0f, 0.0f, 0.0f);
 	outline->least = vec(1e9f, 1e9f, 1e9f);
 	outline->most = vec(-1e9f, -1e9f, -1e9f);
@@ -683,6 +812,7 @@ static void mark_player(Outline *outline, const Group *groups, uint32_t count, u
 		const uint32_t column = place % DEPTH_COLUMNS;
 		outline->first = column < outline->first ? column : outline->first;
 		outline->last = column > outline->last ? column : outline->last;
+		lowest[column] = (uint8_t)(place / DEPTH_COLUMNS + 1);
 	}
 	outline->area = 0.0f;
 	for (uint32_t i = 1; i <= count; i++)
@@ -690,6 +820,13 @@ static void mark_player(Outline *outline, const Group *groups, uint32_t count, u
 	outline->middle = vec_scale(sum, 1.0f / (float)(outline->count ? outline->count : 1));
 	outline->top = height_past(talls, outline->count, true);
 	outline->low = height_past(talls, outline->count, false);
+	bool hides;
+	look_below(outline, lowest, &hides, &outline->stands);
+	outline->legs_hidden_for = new ? 0 : outline->legs_hidden_for;
+	if (hides)
+		outline->legs_hidden_for += outline->legs_hidden_for < LEGS_HIDDEN_MOST;
+	else if (outline->legs_hidden_for)
+		outline->legs_hidden_for--;
 }
 
 // Marks the places of those who look like a person and aren't the player, and of whatever has come to stand before a room that
@@ -799,15 +936,21 @@ static void raise(Outline *outline, float by)
 // Of somebody whose feet can't be seen either, the head says about where it is.
 static void stand_on_floor(Outline *outline)
 {
-	outline->under = outline->low < -UNDER_LEAST ? outline->under + 1 : 0;
-	if (outline->floor == FLOOR_SEEN) {
+	const float seen = outline->top - outline->low;
+	// What is lowest of somebody behind a table isn't their feet, however much of them there is with their hands up.
+	const bool hidden = outline->legs_hidden_for > 0;
+	// Whoever is seen whole, and to stand on something above the floor, stands on that: the sensor was put lower down.
+	const bool floats = outline->floor == FLOOR_KEPT && !outline->low_cut && !outline->top_cut && seen > WHOLE_LEAST &&
+		outline->low > UNDER_LEAST && !hidden && outline->stands;
+	outline->under = outline->low < -UNDER_LEAST || floats ? outline->under + 1 : 0;
+	if (outline->floor >= FLOOR_KEPT) {
 		if (outline->under < UNDER_MOST)
 			return;
+		outline_carried(outline);
 		outline->floor = FLOOR_SUPPOSED;
 	}
-	const float seen = outline->top - outline->low;
 	const bool known = outline->floor == FLOOR_BY_FEET;
-	if (!outline->low_cut && (known || seen > 1.1f)) {
+	if (!outline->low_cut && !hidden && (known || seen > 1.1f)) {
 		// Down to them at once, and up only slowly, as whoever jumps isn't standing on it.
 		raise(outline, !known || outline->low < 0.0f ? -outline->low : -0.02f * outline->low);
 		outline->floor = FLOOR_BY_FEET;
@@ -928,6 +1071,7 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 	const uint32_t player = find_player(outline, groups, count);
 	if (!player && floor_came_nearer(outline, groups, count)) {
 		// The next picture finds the floor and the player again.
+		outline_carried(outline);
 		outline_forget_room(outline);
 		return outline->seen;
 	}
@@ -966,6 +1110,9 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 			stand_on_floor(outline);
 		learn_room(outline);
 	}
+	if (outline->floor == FLOOR_SEEN && outline->stood_for >= STOOD_LEAST)
+		outline->stood_at = outline->high;
+	outline->stood_for += outline->stood_for < STOOD_LEAST;
 	outline->pictures++;
 	return outline->seen;
 }

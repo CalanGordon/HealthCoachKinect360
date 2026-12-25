@@ -49,8 +49,9 @@ static const float FITS_WALL = 0.11f;
 // Whoever is less like any of the coach's poses than this, metres for each part of the posture that is seen, does
 // something else.
 static const float UNLIKE_MOST = 0.24f;
-// The share of the way that must be seen to tell where on it the player is.
+// The share of the way that must be seen to tell where on it the player is; and where how far the hips have come down tells it all.
 static const float SEEN_LEAST = 0.25f;
+static const float SEEN_HIPS = 0.08f;
 // Whoever comes back after so much of the coach's way has tried, and they are back once they have come so much of that again; it is
 // over once they are as near as this to where it began. Going only some of the way with one of the things that are looked for is a
 // try as well, but counts for less, as each by itself is less sure than all of them together. Where a try began is forgotten
@@ -71,6 +72,11 @@ static const float TRY_SHOWS = 0.40f;
 // Whoever has all that is looked for, and never comes to where the coach's posture is counted, is told so from this try on: the
 // first one to either side may only have been under way as the counting began.
 enum { TRIES_SURE = 3 };
+// But nobody is who has more than that by so much, where their hips tell it: then it is the tracker that has lost them. And where a leg
+// couldn't be seen, the hips have to come down by so many times what is asked for.
+static const float TRY_PLENTY = 0.25f;
+static const float HIPS_SURE = 1.15f;
+static const float HIPS_UNSEEN = 1e9f;
 // Whoever goes out and back on their feet begins wherever they are: the coach goes on all through the pause before, and so may they. On the
 // mat they begin where the coach does, give or take so much of the way; or anywhere else once they have kept still for so many seconds,
 // give or take less, or have turned back by so much: whoever is still on their way down to the mat comes past there. Whoever has kept
@@ -292,6 +298,20 @@ static void start_hold(Reps *reps)
 	}
 }
 
+// Whether how far the hips have come down tells an exercise by itself, for whoever's legs can't be seen: they stand, and all that must go
+// somewhere goes down with them.
+static bool told_by_hips(const Reps *reps)
+{
+	bool hips = false;
+	for (uint32_t i = 0; i < reps->form.count; i++) {
+		const Want *const want = &reps->form.wants[i];
+		if (want->kind == WANT_GOES && want->sign != SIGN_THIGHS && want->sign != SIGN_HIPS_HIGH)
+			return false;
+		hips = hips || (want->kind == WANT_GOES && want->sign == SIGN_HIPS_HIGH);
+	}
+	return hips && reps->counts && !reps->swaps && !move_get(reps->move)->mat;
+}
+
 // The next one goes from nothing.
 static void went_nowhere(Reps *reps)
 {
@@ -360,6 +380,7 @@ void reps_start(Reps *reps, MoveId id, int side)
 		start_form(reps, reps->swaps ? middle : reps->near);
 	else if (id != MOVE_NONE && move->reps == 0)
 		start_hold(reps);
+	reps->hips = told_by_hips(reps);
 }
 
 // Takes down for the log how the one under way goes: how far each thing has come, hundredths of the coach's way, or what a thing with
@@ -397,6 +418,27 @@ static void keep_still(Reps *reps, float passed)
 	reps->rested = rests ? 0.0f : reps->rested + passed;
 }
 
+// How far down the hips are now, share of the coach's way, where they tell the exercise by themselves; or more than anybody goes.
+static float hips_now(const Reps *reps)
+{
+	for (uint32_t i = 0; reps->hips && i < reps->form.count; i++) {
+		if (reps->form.wants[i].sign == SIGN_HIPS_HIGH && reps->seen_form.seen[i])
+			return fmaxf(form_gone(&reps->form, &reps->seen_form, i, true), 0.0f);
+	}
+	return HIPS_UNSEEN;
+}
+
+// Whether the hips have come down since the player was last where it begins, as far as they must have for anything to be said of it.
+static bool hips_went(const Reps *reps)
+{
+	for (uint32_t i = 0; reps->hips && i < reps->form.count; i++) {
+		const Want *const want = &reps->form.wants[i];
+		if (want->sign == SIGN_HIPS_HIGH && reps->seen_form.seen[i])
+			return hips_now(reps) - reps->hips_least >= TRY_SHOWS * want->much;
+	}
+	return true;
+}
+
 // Whoever has got somewhere begins there; until then it begins wherever they are.
 static void settle(Reps *reps, float rest)
 {
@@ -421,7 +463,7 @@ static int come_to(Reps *reps)
 		return end && (end != reps->end || again) && right ? end : 0;
 	}
 	const float swing = reps->form.count ? SWING_LISTED : SWING_LEAST;
-	if (reps->end <= 0 && at - reps->least >= swing && right)
+	if (reps->end <= 0 && at - reps->least >= swing && right && hips_went(reps))
 		return 1;
 	// Whoever stretched out for a moment, far beyond where the coach is at rest, needn't go back there each time.
 	if (reps->end >= 0 && reps->most - at >= fmaxf(swing, BACK_SHARE * (reps->most - fmaxf(reps->least, 0.0f))))
@@ -558,16 +600,67 @@ static uint32_t lacked(const Reps *reps)
 			worst = i;
 		}
 	}
-	return shows && (short_ > 0.0f || reps->tries >= TRIES_SURE) ? worst : WANTS_MAX;
+	const bool lost = reps->hips && short_ <= -TRY_PLENTY;
+	return shows && (short_ > 0.0f || (!lost && reps->tries >= TRIES_SURE)) ? worst : WANTS_MAX;
 }
 
-static void end_try(Reps *reps)
+// Whether a try that is over was one, where the hips tell it, though the player never seemed as far along the coach's way as is counted:
+// nothing was wrong, all that must go somewhere went as far as is asked but for a leg that was out of sight then, and the hips came down
+// so far in this very try. Whoever is down already, and only leans or bounces there, hasn't done another.
+static bool had_all(const Reps *reps)
+{
+	const Try *const try_ = &reps->try_;
+	if (!reps->hips || try_->wrong < WANTS_MAX || try_->lasts < TRY_LASTS || reps->ways != try_->ways || still_out(reps))
+		return false;
+	bool hidden = false;
+	for (uint32_t i = 0; i < reps->form.count; i++)
+		hidden = hidden || (reps->form.wants[i].kind == WANT_GOES && !try_->saw[i]);
+	if (try_->unlike > (hidden ? TRY_UNLIKE : UNLIKE_MOST))
+		return false;
+	for (uint32_t i = 0; i < reps->form.count; i++) {
+		const Want *const want = &reps->form.wants[i];
+		if (want->kind != WANT_GOES)
+			continue;
+		if (try_->saw[i] && try_->most[i] < want->much * (hidden ? HIPS_SURE : 1.0f))
+			return false;
+		if (want->sign == SIGN_HIPS_HIGH && (!try_->saw[i] || try_->rise[i] < want->much))
+			return false;
+	}
+	return true;
+}
+
+// The player has come to an end so many times more. Returns whether that finished a repetition.
+static bool gone_ways(Reps *reps, uint32_t ways)
+{
+	reps->ways += ways;
+	const uint32_t count = (uint32_t)((float)reps->ways * reps->each + 0.001f);
+	const bool one_more = count > reps->count;
+	if (one_more) {
+		reps->count = count;
+		reps->missed = WANTS_MAX;
+		reps->missed_on_end = 0;
+		tell(reps, reps->went);
+	}
+	return one_more;
+}
+
+// Returns whether it was a repetition after all.
+static bool end_try(Reps *reps)
 {
 	reps->tries += reps->try_.out >= TRY_LEAST;
-	const uint32_t what = lacked(reps);
 	reps->try_.over = true;
+	if (had_all(reps)) {
+		// Out and back; the next one goes out from here.
+		reps->end = -1;
+		reps->coming = 0;
+		reps->least = reps->at;
+		reps->hips_least = hips_now(reps);
+		reps->most = reps->at;
+		return gone_ways(reps, 2);
+	}
+	const uint32_t what = lacked(reps);
 	if (what == WANTS_MAX)
-		return;
+		return false;
 	reps->missed = what;
 	reps->misses++;
 	reps->missed_on_end++;
@@ -577,11 +670,14 @@ static void end_try(Reps *reps)
 		how[i] = goes ? fmaxf(100.0f * reps->try_.most[i], TOLD_UNSEEN) : reps->try_.saw[i] ? fmaxf(reps->try_.sign[i], 0.0f) : TOLD_UNSEEN;
 	}
 	tell(reps, how);
+	return false;
 }
 
-// Whoever goes some of the way and comes back without having done one has lacked something: what, at the farthest of it.
-static void watch_try(Reps *reps, float passed)
+// Whoever goes some of the way and comes back without having done one has lacked something: what, at the farthest of it. Returns whether
+// it was one after all.
+static bool watch_try(Reps *reps, float passed)
 {
+	bool one_more = false;
 	Try *const try_ = &reps->try_;
 	const bool far = !reps->swaps || reps->at > 0.5f;
 	reps->try_from = try_->on ? fminf(reps->at, reps->try_from + (reps->at - reps->try_from) * passed / TRY_FORGET) : reps->at;
@@ -589,13 +685,13 @@ static void watch_try(Reps *reps, float passed)
 	const float gone = gone_out(reps, &side);
 	const bool turned = try_->on && try_->side && side == -try_->side;
 	if (turned && !try_->over)
-		end_try(reps);
+		one_more = end_try(reps);
 	const float signs = follow_signs(reps, !try_->on || turned, far, passed);
 	const float out = fmaxf(gone, TRY_SIGN * signs);
 	follow_went(reps, out, far);
 	const bool back = out < TRY_OVER || (out < TRY_BACK * try_->out && signs < fmaxf(TRY_BACK * try_->signs, TRY_OVER));
 	if (try_->on && !try_->over && !turned && back) {
-		end_try(reps);
+		one_more = end_try(reps);
 		try_->near = out;
 	}
 	if (!try_->on || turned || out < TRY_OVER || (try_->over && out > try_->near + TRY_LEAST)) {
@@ -604,12 +700,12 @@ static void watch_try(Reps *reps, float passed)
 	}
 	try_->near = fminf(try_->near, out);
 	if (try_->over)
-		return;
+		return one_more;
 	try_->side = side ? side : try_->side;
 	try_->signs = fmaxf(try_->signs, signs);
 	try_->lasts += out >= TRY_OVER ? passed : 0.0f;
 	if (out <= try_->out)
-		return;
+		return one_more;
 	try_->out = out;
 	try_->wrong = form_wrong(&reps->form, &reps->seen_form, far);
 	try_->unlike = reps->unlike;
@@ -617,6 +713,7 @@ static void watch_try(Reps *reps, float passed)
 		try_->saw[i] = reps->seen_form.seen[i];
 		try_->sign[i] = reps->seen_form.sign[i];
 	}
+	return one_more;
 }
 
 // One more picture of somebody who holds a pose, or keeps something up. Nothing is said, and no time goes by, where it can't be told.
@@ -678,7 +775,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	if (reps->placed)
 		reps->at = fminf(fmaxf(reps->at, last - step), last + step);
 	reps->unlike = unlike(reps, which, &posture, body->seen);
-	reps->seen = share >= SEEN_LEAST;
+	reps->seen = share >= (reps->hips ? SEEN_HIPS : SEEN_LEAST);
 	keep_still(reps, passed);
 	const bool goes = goes_about(reps, body->joint[JOINT_HIPS], passed);
 	reps->placed = true;
@@ -698,10 +795,12 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		return false;
 	}
 	reps->lacks = form_lacks(&reps->form, &reps->seen_form, !reps->swaps || reps->at > 0.5f);
-	if (reps->counts && reps->seen && !goes && fits)
-		watch_try(reps, passed);
-	else
+	if (reps->counts && reps->seen && !goes && fits) {
+		if (watch_try(reps, passed))
+			return true;
+	} else {
 		reps->try_.on = false;
+	}
 	if (!reps->seen || !reps->counts || reps->unlike > UNLIKE_MOST || goes || !fits)
 		return false;
 	const float at = reps->at;
@@ -710,6 +809,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		went_nowhere(reps);
 		reps->begun = true;
 		reps->least = at;
+		reps->hips_least = hips_now(reps);
 		reps->most = at;
 		reps->rest_least = rest;
 		reps->rest_most = rest;
@@ -721,6 +821,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		reps->settled = reps->swaps || !move_get(reps->move)->mat || fabsf(at) <= BEGINS_NEAR || reps->rested <= RESTED_LATELY;
 	}
 	reps->least = fminf(reps->least, at);
+	reps->hips_least = fminf(reps->hips_least, hips_now(reps));
 	reps->most = fmaxf(reps->most, at);
 	if (!reps->settled)
 		settle(reps, rest);
@@ -742,23 +843,16 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	if (before)
 		reps->reach = reps->most - reps->least;
 	// How far they go at this end is measured anew.
-	if (end > 0)
+	if (end > 0) {
 		reps->most = at;
-	else
+	} else {
 		reps->least = at;
+		reps->hips_least = hips_now(reps);
+	}
 	reps->rest_least = rest;
 	reps->rest_most = rest;
 	// Going out is the first half of one. Whoever comes from the far end as it begins only gets where it begins.
 	if (!reps->swaps && end < 0 && !before)
 		return false;
-	reps->ways++;
-	const uint32_t count = (uint32_t)((float)reps->ways * reps->each + 0.001f);
-	const bool one_more = count > reps->count;
-	if (one_more) {
-		reps->count = count;
-		reps->missed = WANTS_MAX;
-		reps->missed_on_end = 0;
-		tell(reps, reps->went);
-	}
-	return one_more;
+	return gone_ways(reps, 1);
 }
