@@ -186,6 +186,8 @@ static uint32_t mean_of(const uint32_t dots[4])
 
 typedef struct {
 	uint32_t dots, right, corners, corners_right, points, green;
+	// Dots about the edge that aren't of the colour that their corner was given: what was seen there may be the wall's.
+	uint32_t strange;
 } Seen;
 
 // Of this picture, as the mirror has it: the dots that lie deep among the player's, and the skin's corners there; and all of the
@@ -203,16 +205,21 @@ static void look(Seen *seen)
 				seen->points++;
 				seen->green += green(mirror->rgb[point]);
 			}
-			if (skin.kind[place] != 3)
-				continue;
 			uint32_t there[4];
 			for (uint32_t i = 0; i < 4; i++) {
 				const uint32_t down = 2 * place_row + i / 2;
 				const uint32_t across = 2 * place_column + i % 2;
+				const uint32_t dot = mirror->dots[down * MIRROR_DOTS_ACROSS + across];
+				if (skin.kind[place] != 3) {
+					seen->strange += dot != mirror->rgb[point];
+					continue;
+				}
 				there[i] = square(truth, down, across);
 				seen->dots++;
-				seen->right += alike(mirror->dots[down * MIRROR_DOTS_ACROSS + across], there[i]);
+				seen->right += alike(dot, there[i]);
 			}
+			if (skin.kind[place] != 3)
+				continue;
 			seen->corners++;
 			seen->corners_right += alike(mirror->rgb[point], mean_of(there));
 		}
@@ -255,6 +262,7 @@ static void test_known(const char *how, float off, double late, float right_leas
 		all.corners_right += seen.corners_right;
 		all.points += seen.points;
 		all.green += seen.green;
+		all.strange += seen.strange;
 	}
 	// A corner's colour is the mean of what lies about it, which two colours that meet there make a third.
 	const float corners_least = right_least - 1.5f;
@@ -262,9 +270,9 @@ static void test_known(const char *how, float off, double late, float right_leas
 	const float corners = of_100(all.corners_right, all.corners);
 	const float greens = of_100(all.green, all.points);
 	(void)put_more(what, sizeof what, used, " in all %.1f of 100 of %u dots right, at least %.1f; %.1f of the corners, at least "
-		"%.1f; %.1f green, at most %.1f", (double)right, (unsigned)all.dots, (double)right_least, (double)corners,
-		(double)corners_least, (double)greens, (double)green_most);
-	check(all.dots > 1000000 && right >= right_least && corners >= corners_least && greens <= green_most, what);
+		"%.1f; %.1f green, at most %.1f; %u strange at the edge", (double)right, (unsigned)all.dots, (double)right_least,
+		(double)corners, (double)corners_least, (double)greens, (double)green_most, (unsigned)all.strange);
+	check(all.dots > 1000000 && right >= right_least && corners >= corners_least && greens <= green_most && all.strange == 0, what);
 }
 
 // How far apart two lenses have the player's places, on average, places of the colour picture.
@@ -338,12 +346,18 @@ static void others_about(uint32_t which, float seconds)
 	film.scene.other = &other;
 }
 
+// How a sensor's pictures come: how many have come, how much earlier a colour picture is than the depth picture that it comes with,
+// seconds, how much of the next one's time is over already, and how light they are.
+typedef struct {
+	uint32_t pictures;
+	double late, ahead;
+	float light, exposed;
+} Coming;
+
 // Somebody before a sensor whose lenses lie somehow, in some clothes, room and light.
-static void find(uint32_t which, Outcome *outcome)
+static void any_sensor(uint32_t dice, Coming *coming)
 {
-	enum { STANDS = RATE, DOES = 12 * RATE };
-	const double all = 1.0 / RATE;
-	seed = 77 + which * 7919;
+	seed = dice;
 	for (uint32_t i = 0; i < 5; i++)
 		(void)roll();
 	start();
@@ -361,49 +375,69 @@ static void find(uint32_t which, Outcome *outcome)
 	film.scene.sofa = roll() < 0.3f;
 	film.scene.aside = about(0.0f, 0.4f);
 	film.scene.away = about(2.7f, 0.5f);
-	film.scene.wall = film.scene.away + 0.8f + 0.8f * roll();
-	if (which >= ALONE)
-		film.scene.wall = film.scene.away + 2.4f;
+	// Nobody stands in the sofa, whose front is 0.95 m before the wall.
+	film.scene.wall = film.scene.away + (film.scene.sofa ? 1.15f : 0.8f) + 0.8f * roll();
 	// The two pictures aren't of quite the same moment.
 	const double late = about(0.008f, 0.024f);
-	const float light = about(0.8f, 0.2f);
-	float exposed = 1.0f;
-	double ahead = 0.0;
+	*coming = (Coming){ .late = late, .light = about(0.8f, 0.2f), .exposed = 1.0f };
+}
+
+// The next picture, by which the lens is looked for.
+static void look_on(Coming *coming, Outcome *outcome)
+{
+	const double all = 1.0 / RATE;
+	const double late = coming->late;
+	const uint32_t i = coming->pictures++;
+	// The camera sets itself to the light every so often.
+	if (roll() < 0.05f)
+		coming->exposed = fminf(fmaxf(coming->exposed * about(1.0f, 0.2f), 0.5f), 1.2f);
+	eye.light = coming->exposed * coming->light * (1.0f + 0.05f * sinf((float)i * 0.05f));
+	eye.seed++;
+	static uint16_t mm[OUTLINE_PLACES];
+	Skeleton placed;
+	const bool wants = align_wants(&skin.align);
+	if (wants && late > 0.0) {
+		film_step(&film, all - coming->ahead - late, &placed);
+		scene_colours(&film.scene, &placed, &eye, false, picture);
+	}
+	film_next(&film, wants && late > 0.0 ? late : all - coming->ahead, mm, &placed);
+	coming->ahead = 0.0;
+	if (wants && late <= 0.0) {
+		film_step(&film, -late, &placed);
+		scene_colours(&film.scene, &placed, &eye, false, picture);
+		coming->ahead = -late;
+	}
+	player_take(&player, mm, scene_up(&film.scene), (float)all, &view);
+	if (!align_look(&skin.align, &player.outline, picture, &skin.next) && !outcome->found)
+		return;
+	if (!outcome->found)
+		outcome->after = (float)i / RATE;
+	outcome->found = true;
+	outcome->off = lenses_apart(&skin.next, &eye.lens);
+	outcome->most = fmaxf(outcome->most, outcome->off);
+}
+
+static void sway(const Coming *coming)
+{
+	film.scene.aside += 0.0008f * cosf((float)coming->pictures * 0.04f);
+}
+
+static void find(uint32_t which, Outcome *outcome)
+{
+	enum { STANDS = RATE, DOES = 12 * RATE };
+	Coming coming;
+	any_sensor(77 + which * 7919, &coming);
+	if (which >= ALONE)
+		film.scene.wall = film.scene.away + 2.4f;
 	*outcome = (Outcome){ .found = false };
 	for (uint32_t i = 0; i < STANDS + DOES; i++) {
 		if (i == STANDS)
 			show(move_before(which));
 		if (move_before(which) == MOVE_NONE)
-			film.scene.aside += 0.0008f * cosf((float)i * 0.04f);
-		// The camera sets itself to the light every so often.
-		if (roll() < 0.05f)
-			exposed = fminf(fmaxf(exposed * about(1.0f, 0.2f), 0.5f), 1.2f);
-		eye.light = exposed * light * (1.0f + 0.05f * sinf((float)i * 0.05f));
-		eye.seed++;
+			sway(&coming);
 		if (which >= ALONE)
 			others_about(which, (float)i / RATE);
-		static uint16_t mm[OUTLINE_PLACES];
-		Skeleton placed;
-		const bool wants = align_wants(&skin.align);
-		if (wants && late > 0.0) {
-			film_step(&film, all - ahead - late, &placed);
-			scene_colours(&film.scene, &placed, &eye, false, picture);
-		}
-		film_next(&film, wants && late > 0.0 ? late : all - ahead, mm, &placed);
-		ahead = 0.0;
-		if (wants && late <= 0.0) {
-			film_step(&film, -late, &placed);
-			scene_colours(&film.scene, &placed, &eye, false, picture);
-			ahead = -late;
-		}
-		player_take(&player, mm, scene_up(&film.scene), (float)all, &view);
-		if (!align_look(&skin.align, &player.outline, picture, &skin.next) && !outcome->found)
-			continue;
-		if (!outcome->found)
-			outcome->after = (float)i / RATE;
-		outcome->found = true;
-		outcome->off = lenses_apart(&skin.next, &eye.lens);
-		outcome->most = fmaxf(outcome->most, outcome->off);
+		look_on(&coming, outcome);
 	}
 	outcome->margin = align_margin(&skin.align);
 	outcome->mirror_margin = align_mirror_margin(&skin.align);
@@ -416,13 +450,81 @@ static void find(uint32_t which, Outcome *outcome)
 	outcome->done = true;
 }
 
-static void test_finding(uint32_t sensors)
+// A sensor, what they do before it for twelve seconds, and for how many they stand about before that and after it.
+typedef struct {
+	uint32_t dice;
+	MoveId move;
+	uint32_t before, after;
+} Day;
+
+// Nobody exercises all the time, and whoever only stands about tells hardly anything of how high the lens has them. Before each of
+// these sensors it was once taken to lie up to a hand's width off: while they stood there before they did anything, or later, as
+// what the exercise had told was forgotten.
+static const Day standing[] = {
+	{ 224591, MOVE_MARCH, 0, 65 },
+	{ 256267, MOVE_MARCH, 0, 65 },
+	{ 587083, MOVE_SQUAT, 0, 65 },
+	{ 796541, MOVE_STEP_TOUCH, 25, 0 },
+	{ 875731, MOVE_STEP_TOUCH, 25, 0 },
+	{ 948784, MOVE_HIGH_KNEES, 25, 0 },
+	{ 790404, MOVE_HIGH_KNEES, 25, 0 },
+	{ 602130, MOVE_MARCH, 25, 0 },
+	{ 1069351, MOVE_MARCH, 25, 0 },
+};
+
+// Whoever does the same on both sides looks the same in a mirror. Before each of these sensors the lens fitted them the wrong way
+// round a little better than the right one for a while; then it must not be told.
+static const Day even_sided[] = {
+	{ 6399629, MOVE_SQUAT, 0, 0 },
+	{ 6456844, MOVE_CALF_RAISE, 0, 0 },
+	{ 6610869, MOVE_JACKS, 0, 0 },
+	{ 6604732, MOVE_ARM_CIRCLES, 0, 0 },
+	{ 6559000, MOVE_BREATHE, 0, 0 },
+	{ 6932975, MOVE_CHEST, 0, 0 },
+};
+
+static void live(const Day *day, Outcome *outcome)
 {
-	outcomes = mmap(NULL, sizeof(Outcome) * SENSORS_MOST, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	enum { DOES = 12 * RATE };
+	const uint32_t begins = day->before * RATE;
+	const uint32_t ends = begins + DOES;
+	Coming coming;
+	any_sensor(day->dice, &coming);
+	*outcome = (Outcome){ .found = false };
+	for (uint32_t i = 0; i < ends + day->after * RATE; i++) {
+		if (i == begins)
+			show(day->move);
+		else if (i == 0 || i == ends)
+			show(MOVE_NONE);
+		if (i < begins || i >= ends)
+			sway(&coming);
+		look_on(&coming, outcome);
+	}
+	outcome->looks = skin.align.looks;
+	outcome->mirror_margin = align_mirror_margin(&skin.align);
+	outcome->done = true;
+}
+
+static void stand_about(uint32_t which, Outcome *outcome)
+{
+	live(&standing[which], outcome);
+}
+
+static void do_even_sided(uint32_t which, Outcome *outcome)
+{
+	live(&even_sided[which], outcome);
+}
+
+// Tries so many sensors, as many at once as the machine has processors.
+static void try_all(uint32_t sensors, void (*one)(uint32_t which, Outcome *outcome))
+{
+	if (!outcomes)
+		outcomes = mmap(NULL, sizeof(Outcome) * SENSORS_MOST, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (outcomes == MAP_FAILED) {
 		perror("mmap");
 		exit(1);
 	}
+	memset(outcomes, 0, sizeof(Outcome) * SENSORS_MOST);
 	(void)fflush(stdout);
 	for (uint32_t process = 0; process < PROCESSES; process++) {
 		const pid_t pid = fork();
@@ -433,11 +535,47 @@ static void test_finding(uint32_t sensors)
 		if (pid)
 			continue;
 		for (uint32_t i = process; i < sensors; i += PROCESSES)
-			find(i, &outcomes[i]);
+			one(i, &outcomes[i]);
 		_exit(0);
 	}
 	while (wait(NULL) > 0)
 		;
+}
+
+static void test_standing(void)
+{
+	enum { SENSORS = sizeof standing / sizeof standing[0] };
+	uint32_t right = 0;
+	try_all(SENSORS, stand_about);
+	for (uint32_t i = 0; i < SENSORS; i++) {
+		const Outcome *const outcome = &outcomes[i];
+		printf("stands about for %u s, %s, stands about for %u s: %s after %4.1f s, %5.1f off at the end, %5.1f at most; %u looks\n",
+			(unsigned)standing[i].before, move_key(standing[i].move), (unsigned)standing[i].after,
+			outcome->found ? "found" : "NOT found", (double)outcome->after, (double)outcome->off, (double)outcome->most,
+			(unsigned)outcome->looks);
+		right += outcome->done && outcome->found && outcome->most <= 8.0f;
+	}
+	check(right == SENSORS, "whoever only stands about, before an exercise or after it, doesn't have the lens taken for another");
+}
+
+static void test_even_sided(void)
+{
+	enum { SENSORS = sizeof even_sided / sizeof even_sided[0] };
+	uint32_t right = 0;
+	try_all(SENSORS, do_even_sided);
+	for (uint32_t i = 0; i < SENSORS; i++) {
+		const Outcome *const outcome = &outcomes[i];
+		printf("%s, the same on both sides: %s, %5.1f off at most; the way round by %.2f after %u looks\n", move_key(even_sided[i].move),
+			outcome->found ? "told" : "not told", (double)outcome->most, (double)outcome->mirror_margin, (unsigned)outcome->looks);
+		// The wrong way round it is much farther off.
+		right += outcome->done && outcome->most <= 8.0f;
+	}
+	check(right == SENSORS, "whoever does the same on both sides is never told the wrong way round");
+}
+
+static void test_finding(uint32_t sensors)
+{
+	try_all(sensors, find);
 	// Those before whom somebody moves alone, and those with others about.
 	uint32_t moving[2] = { 0, 0 };
 	uint32_t near[2] = { 0, 0 };
@@ -500,7 +638,7 @@ static void test_together(MoveId move, bool late, uint32_t seconds)
 		(double)lenses_apart(&skin.lens, &eye.lens), (unsigned)skin.align.looks, (double)of_100(seen.right, seen.dots),
 		(double)of_100(seen.green, seen.points));
 	check(view.mirror.own == 1.0f && view.mirror.coloured && lenses_apart(&skin.lens, &eye.lens) < 4.0f &&
-		of_100(seen.right, seen.dots) > 97.0f && of_100(seen.green, seen.points) < 0.5f, what);
+		of_100(seen.right, seen.dots) > 97.0f && of_100(seen.green, seen.points) < 0.5f && seen.strange == 0, what);
 }
 
 // Whether each corner of the picture lies where the skin has the place that it shows.
@@ -539,6 +677,36 @@ static bool as_ever(void)
 	return own.corner_count == pale.corner_count && own.letter_count == pale.letter_count &&
 		own.command_count == pale.command_count && pale.corner_count > 3000 && pale.letter_count == 0 &&
 		memcmp(own.corners, pale.corners, own.corner_count * sizeof own.corners[0]) == 0;
+}
+
+// Which diagonal the greens lie on, in a room that is all but grey: once told it stays, until the other is told as clearly.
+static void test_diagonal(void)
+{
+	enum { EACH = 4 * RATE };
+	// By how much the places of the one diagonal and of the other are lighter or darker than the rest.
+	static const uint8_t differ[][2] = { { 12, 10 }, { 10, 10 }, { 9, 10 }, { 30, 29 } };
+	bool told[4];
+	start();
+	show(MOVE_SQUAT);
+	for (uint32_t i = 0; i < 4 * EACH; i++) {
+		const uint8_t *const by = differ[i / EACH];
+		for (uint32_t row = 0; row < COLOUR_HEIGHT && i % EACH == 0; row += 2) {
+			uint8_t *const above = picture + row * COLOUR_WIDTH;
+			for (uint32_t at = 0; at < COLOUR_WIDTH; at += 2) {
+				above[at] = (uint8_t)(100 + by[0]);
+				above[at + COLOUR_WIDTH + 1] = (uint8_t)(100 - by[0]);
+				above[at + 1] = (uint8_t)(100 + by[1]);
+				above[at + COLOUR_WIDTH] = (uint8_t)(100 - by[1]);
+			}
+		}
+		static uint16_t mm[OUTLINE_PLACES];
+		Skeleton placed;
+		film_next(&film, 1.0 / RATE, mm, &placed);
+		player_take(&player, mm, scene_up(&film.scene), 1.0f / RATE, &view);
+		(void)align_look(&skin.align, &player.outline, picture, &skin.next);
+		told[i / EACH] = align_swapped(&skin.align);
+	}
+	check(told[0] && told[1] && !told[2] && !told[3], "the greens' diagonal doesn't change to and fro where there is little colour");
 }
 
 static void test_light(void)
@@ -634,11 +802,16 @@ int main(int argc, char **argv)
 	// Whose height a march hardly tells.
 	test_together(MOVE_MARCH, false, 10);
 	test_light();
+	test_diagonal();
 	for (uint32_t i = 0; i < 2; i++)
 		printf("a picture takes %.2f ms to follow and %.2f ms to colour here, %s a look at the lens\n",
 			1000.0 * took[i].follow / fmax(took[i].pictures, 1.0), 1000.0 * took[i].colour / fmax(took[i].pictures, 1.0),
 			i ? "with" : "without");
 	test_finding(sensors < SENSORS_MOST ? sensors : SENSORS_MOST);
+	if (sensors >= 4) {
+		test_standing();
+		test_even_sided();
+	}
 	printf("checks: %u passed, %u failed\n", passed, failed);
 	return failed != 0;
 }

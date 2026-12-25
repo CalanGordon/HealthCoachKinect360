@@ -56,8 +56,9 @@ typedef struct {
 	float high, down, lean, meter_down;
 	// How far a drawn player's joints are off, metres.
 	float joints_off;
-	// How much of the player's own colours shows, and how long they take; the colour lens as it was found last, if it was, after
-	// so many looks, and by how much it beats any other.
+	// How much of the player's own colours shows, and how long they take; the colour lens as it was found last, if it was; how many
+	// looks have said something; and by how much what fits best by the latest of them beats every other lens, be it shifted
+	// otherwise or mirrored. That may be another one than was found last.
 	float own;
 	uint32_t colour_us;
 	bool lens_found;
@@ -405,7 +406,7 @@ static void *watch(void *context)
 		now.lens_found = skin.found;
 		now.lens = skin.next;
 		now.looks = skin.align.looks;
-		now.margin = align_margin(&skin.align);
+		now.margin = fminf(align_margin(&skin.align), align_mirror_margin(&skin.align));
 		pthread_mutex_lock(&lock);
 		ready = making;
 		ready_at = clock_seconds();

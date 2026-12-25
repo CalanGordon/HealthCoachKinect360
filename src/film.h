@@ -23,10 +23,12 @@ typedef struct {
 	double shown, over;
 	Skeleton before, now;
 	float turned_before;
+	// Since how many seconds they have been there.
+	double there;
 	uint32_t pictures;
 } Film;
 
-// Somebody of 1.86 m, 2.7 m off, who stands there.
+// Somebody of 1.86 m, 2.7 m off, who stands there, and sways a little as everybody does.
 void film_start(Film *film);
 // Has them do a move, or stand if it is MOVE_NONE; nothing if that is what they do.
 void film_show(Film *film, MoveId move, int side);

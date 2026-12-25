@@ -5,17 +5,19 @@
 #include <string.h>
 
 enum {
-	// Every so many pictures there is a look, and once that many have made the lens known, every so many.
+	// Every so many pictures there is a look; and after one that told how the lens lies, until one that says something doesn't,
+	// every so many.
 	EVERY = 8,
 	EVERY_FOUND = 90,
-	LOOKS_ENOUGH = 24,
 	// So many places must have come or gone for a look to say something; at most so many of those are looked at, and at least so
 	// many must be in the colour picture.
 	CHANGED_LEAST = 100,
 	SAMPLES_MOST = 600,
 	SAMPLES_LEAST = 50,
-	// The lens is known after so many looks, once the same shift was the best so many times in a row.
-	LOOKS_LEAST = 6,
+	// A look tells how the lens lies if so many places have come or gone in all looks together, an older one's counting less, and
+	// the same shift has been the best so many times in a row. Of somebody who hardly sways there are some 600: they tell how far
+	// to the side the lens has them, but how high only by chance.
+	TOGETHER_LEAST = 1250,
 	IN_ROW_LEAST = 4,
 	// A look at one square of four in so many tells the greens' diagonal.
 	SQUARES_APART = 7,
@@ -32,13 +34,14 @@ static const float FADES = 0.9f;
 // The best shift must be better by so much than any that is farther from it than so many cells, and than any of a lens that is
 // mirrored the other way: 1 is as much as all the places have to say.
 static const float APART = 3.5f;
-static const float MARGIN_LEAST = 0.12f;
-static const float MIRROR_LEAST = 0.06f;
-// Whoever only sways tells well how far to the side the lens has them, but hardly how high. Where the one is told less than so
-// much as well as the other, it takes LOOKS_ENOUGH to go by it, and there are as many looks as before.
-static const float EVEN_LEAST = 0.2f;
-// The other diagonal must be so much more alike to be the greens'.
-static const float DIAGONAL = 1.25f;
+static const float MARGIN_LEAST = 0.15f;
+// Most sensors are about as the usual one is. For each cell that a shift is off, squared, it is worth so much less of the most
+// that its score could have come to: more for one up or down, by which they differ less and which is told worse.
+static const float LESS_DOWN = 0.008f;
+static const float LESS_ASIDE = 0.0024f;
+// The other diagonal must be so much more alike to be taken for the greens', and as much for the first to be so again: where there
+// is little colour the two come close.
+static const float DIAGONAL = 1.1f;
 
 // A place of the depth picture that is held against the colours, as the usual lens and its mirrored one have it, cells.
 typedef struct {
@@ -53,12 +56,12 @@ void align_start(Align *align)
 
 bool align_swapped(const Align *align)
 {
-	return align->unlike[0] > DIAGONAL * align->unlike[1];
+	return align->swapped;
 }
 
 bool align_wants(const Align *align)
 {
-	return align->waited + 1 >= (align->found && align->even && align->looks >= LOOKS_ENOUGH ? EVERY_FOUND : EVERY);
+	return align->waited + 1 >= (align->told ? EVERY_FOUND : EVERY);
 }
 
 // Two of each cell's four squares: enough, as the grain of a colour picture is fine.
@@ -95,6 +98,8 @@ static void look_at_diagonals(Align *align, const uint8_t *picture)
 	}
 	for (uint32_t i = 0; i < 2; i++)
 		align->unlike[i] = FADES * align->unlike[i] + (float)unlike[i];
+	if (align->unlike[align->swapped] > DIAGONAL * align->unlike[!align->swapped])
+		align->swapped = !align->swapped;
 }
 
 static void keep(Align *align, const Outline *outline)
@@ -284,13 +289,27 @@ static bool compare(Align *align, const Outline *outline, uint32_t changed)
 	return true;
 }
 
-static void best_of(const float scores[ALIGN_SHIFTS][ALIGN_SHIFTS], uint32_t *down, uint32_t *aside)
+static void weigh_shifts(Align *align)
+{
+	for (uint32_t mirrored = 0; mirrored < 2; mirrored++) {
+		for (uint32_t i = 0; i < ALIGN_SHIFTS; i++) {
+			for (uint32_t k = 0; k < ALIGN_SHIFTS; k++) {
+				const float down = (float)i - ALIGN_REACH;
+				const float aside = (float)k - ALIGN_REACH;
+				align->worth[mirrored][i][k] = align->scores[mirrored][i][k] -
+					align->weight * (LESS_DOWN * down * down + LESS_ASIDE * aside * aside);
+			}
+		}
+	}
+}
+
+static void best_of(const float worth[ALIGN_SHIFTS][ALIGN_SHIFTS], uint32_t *down, uint32_t *aside)
 {
 	*down = 0;
 	*aside = 0;
 	for (uint32_t i = 0; i < ALIGN_SHIFTS; i++) {
 		for (uint32_t k = 0; k < ALIGN_SHIFTS; k++) {
-			if (scores[i][k] > scores[*down][*aside]) {
+			if (worth[i][k] > worth[*down][*aside]) {
 				*down = i;
 				*aside = k;
 			}
@@ -304,46 +323,25 @@ static uint32_t apart(uint32_t one, uint32_t other)
 }
 
 // The best of all shifts that are far from the one that was found.
-static float next_best(const float scores[ALIGN_SHIFTS][ALIGN_SHIFTS], uint32_t down, uint32_t aside)
+static float next_best(const float worth[ALIGN_SHIFTS][ALIGN_SHIFTS], uint32_t down, uint32_t aside)
 {
 	float next = -1e30f;
 	for (uint32_t i = 0; i < ALIGN_SHIFTS; i++) {
 		for (uint32_t k = 0; k < ALIGN_SHIFTS; k++) {
 			const float far = (float)(apart(i, down) * apart(i, down) + apart(k, aside) * apart(k, aside));
 			if (far > APART * APART)
-				next = fmaxf(next, scores[i][k]);
+				next = fmaxf(next, worth[i][k]);
 		}
 	}
 	return next;
-}
-
-// Whether the best shift is told about as well up and down as it is to the sides, by how much worse those are that lie two cells
-// off each way.
-static bool told_evenly(const Align *align)
-{
-	const float(*const scores)[ALIGN_SHIFTS] = align->scores[align->mirrored];
-	float next[2] = { -1e30f, -1e30f };
-	for (uint32_t i = 0; i < ALIGN_SHIFTS; i++) {
-		for (uint32_t k = 0; k < ALIGN_SHIFTS; k++) {
-			const uint32_t down = apart(i, align->down);
-			const uint32_t aside = apart(k, align->aside);
-			if (down == 2 && aside <= 1)
-				next[0] = fmaxf(next[0], scores[i][k]);
-			if (aside == 2 && down <= 1)
-				next[1] = fmaxf(next[1], scores[i][k]);
-		}
-	}
-	const float best = scores[align->down][align->aside];
-	const float worse[2] = { best - next[0], best - next[1] };
-	return worse[0] >= EVEN_LEAST * worse[1] && worse[1] >= EVEN_LEAST * worse[0];
 }
 
 float align_margin(const Align *align)
 {
 	if (align->looks == 0)
 		return 0.0f;
-	const float(*const scores)[ALIGN_SHIFTS] = align->scores[align->mirrored];
-	return (scores[align->down][align->aside] - next_best(scores, align->down, align->aside)) / align->weight;
+	const float(*const worth)[ALIGN_SHIFTS] = align->worth[align->mirrored];
+	return (worth[align->down][align->aside] - next_best(worth, align->down, align->aside)) / align->weight;
 }
 
 float align_mirror_margin(const Align *align)
@@ -352,8 +350,8 @@ float align_mirror_margin(const Align *align)
 		return 0.0f;
 	uint32_t down;
 	uint32_t aside;
-	best_of(align->scores[!align->mirrored], &down, &aside);
-	return (align->scores[align->mirrored][align->down][align->aside] - align->scores[!align->mirrored][down][aside]) / align->weight;
+	best_of(align->worth[!align->mirrored], &down, &aside);
+	return (align->worth[align->mirrored][align->down][align->aside] - align->worth[!align->mirrored][down][aside]) / align->weight;
 }
 
 // How far from the middle one of three the top of a parabola through them lies, in steps.
@@ -372,11 +370,11 @@ bool align_best(const Align *align, ColourLens *lens)
 	// At the edge of all that is tried it may as well lie beyond.
 	if (align->looks == 0 || i == 0 || k == 0 || i + 1 == ALIGN_SHIFTS || k + 1 == ALIGN_SHIFTS)
 		return false;
-	const float(*const scores)[ALIGN_SHIFTS] = align->scores[align->mirrored];
-	const float right = 4.0f * ((float)k - ALIGN_REACH + top_of(scores[i][k - 1], scores[i][k], scores[i][k + 1]));
+	const float(*const worth)[ALIGN_SHIFTS] = align->worth[align->mirrored];
+	const float right = 4.0f * ((float)k - ALIGN_REACH + top_of(worth[i][k - 1], worth[i][k], worth[i][k + 1]));
 	// What lies farther right in a mirrored picture lies farther left in the lens's own.
 	lens->aside += align->mirrored ? -right : right;
-	lens->down += 4.0f * ((float)i - ALIGN_REACH + top_of(scores[i - 1][k], scores[i][k], scores[i + 1][k]));
+	lens->down += 4.0f * ((float)i - ALIGN_REACH + top_of(worth[i - 1][k], worth[i][k], worth[i + 1][k]));
 	return true;
 }
 
@@ -386,9 +384,10 @@ static bool settle(Align *align, ColourLens *lens)
 	uint32_t down[2];
 	uint32_t aside[2];
 	float best[2];
+	weigh_shifts(align);
 	for (uint32_t i = 0; i < 2; i++) {
-		best_of(align->scores[i], &down[i], &aside[i]);
-		best[i] = align->scores[i][down[i]][aside[i]];
+		best_of(align->worth[i], &down[i], &aside[i]);
+		best[i] = align->worth[i][down[i]][aside[i]];
 	}
 	const uint32_t mirrored = best[1] > best[0];
 	const bool same = align->in_row > 0 && mirrored == align->mirrored && apart(down[mirrored], align->down) <= 1 &&
@@ -397,13 +396,12 @@ static bool settle(Align *align, ColourLens *lens)
 	align->mirrored = mirrored;
 	align->down = down[mirrored];
 	align->aside = aside[mirrored];
-	align->even = told_evenly(align);
 	ColourLens now;
-	if (!align_best(align, &now) || align->looks < (align->even ? LOOKS_LEAST : LOOKS_ENOUGH) || align->in_row < IN_ROW_LEAST ||
-		align_margin(align) < MARGIN_LEAST || align_mirror_margin(align) < MIRROR_LEAST)
-		return false;
-	*lens = now;
-	return true;
+	align->told = align_best(align, &now) && align->weight >= (float)(TOGETHER_LEAST * FULL) && align->in_row >= IN_ROW_LEAST &&
+		align_margin(align) >= MARGIN_LEAST && align_mirror_margin(align) >= MARGIN_LEAST;
+	if (align->told)
+		*lens = now;
+	return align->told;
 }
 
 bool align_look(Align *align, const Outline *outline, const uint8_t picture[COLOUR_BYTES], ColourLens *lens)
@@ -423,8 +421,5 @@ bool align_look(Align *align, const Outline *outline, const uint8_t picture[COLO
 	look_at_diagonals(align, picture);
 	const bool said = align->kept && compare(align, outline, changed);
 	keep(align, outline);
-	if (!said || !settle(align, lens))
-		return false;
-	align->found = true;
-	return true;
+	return said && settle(align, lens);
 }

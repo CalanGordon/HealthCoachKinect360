@@ -122,6 +122,17 @@ static void test_standing(void)
 	check(!view.body.found, "nor their joints");
 }
 
+// Whoever stands as still as a post for half a minute is taken for a piece of furniture; people sway, and so does somebody drawn.
+static void test_standing_long(void)
+{
+	start();
+	run(1200);
+	char what[120];
+	(void)put(what, sizeof what, "somebody drawn who only stands there is still seen after 40 s: %s, joints %.3f m off",
+		player_stand_name(view.stand), (double)joints_off());
+	check(view.stand == PLAYER_WELL && joints_off() < 0.06f, what);
+}
+
 typedef struct {
 	const char *name;
 	float away, aside, high, down;
@@ -409,6 +420,7 @@ static void test_in_front(void)
 int main(void)
 {
 	test_standing();
+	test_standing_long();
 	test_places();
 	test_arms_up();
 	test_counting();

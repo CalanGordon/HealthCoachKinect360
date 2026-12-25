@@ -39,21 +39,24 @@ typedef struct {
 	// shift down and aside; the sums of all looks, an older one counting less; and the most that they could have come to.
 	float scores[2][ALIGN_SHIFTS][ALIGN_SHIFTS];
 	float weight;
+	// The same, but that a shift is worth less the farther it is from the usual lens's.
+	float worth[2][ALIGN_SHIFTS][ALIGN_SHIFTS];
 	// The shift that was the best of the last look, and how many times in a row it has been.
 	uint32_t mirrored, down, aside;
 	uint32_t in_row;
-	// Whether it is told about as well up and down as it is to the sides.
-	bool even;
-	// How much the two places of each of a square's diagonals differ; the two greens hardly do.
+	// Whether the last look that said something told how the lens lies.
+	bool told;
+	// How much the two places of each of a square's diagonals differ, of which the two greens do the least; and whether those are
+	// on the other one than src/colour.h has them.
 	float unlike[2];
-	bool found;
+	bool swapped;
 	// Room for a look: its cells, and what each says of whether it has changed.
 	AlignCell now[ALIGN_CELLS];
 	int8_t says[ALIGN_CELLS];
 } Align;
 
 void align_start(Align *align);
-// Takes a colour picture and the depth picture that `outline` took at about the same time. True if it says how the lens lies:
+// Takes a colour picture and the depth picture that `outline` took at about the same time. True if it tells how the lens lies:
 // then it is in `lens`. It is to be asked with every picture and looks at some of them.
 bool align_look(Align *align, const Outline *outline, const uint8_t picture[COLOUR_BYTES], ColourLens *lens);
 // Whether it will look at the next picture; any other needn't be there.

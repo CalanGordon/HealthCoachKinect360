@@ -7,6 +7,12 @@ static const double OVER_SECONDS = 1.0;
 static const double DOWN_SECONDS = 2.4;
 static const double LATE_SECONDS = 0.3;
 static const float PI = 3.14159265f;
+// Nobody stands quite still: how far they sway to the sensor and back, and to the sides, metres, and how fast, radians a second.
+// Whoever didn't would be taken for a piece of furniture after half a minute (src/outline.c).
+static const float SWAYS_AWAY = 0.012f;
+static const float SWAYS_ASIDE = 0.008f;
+static const double AWAY_FAST = 1.1;
+static const double ASIDE_FAST = 0.7;
 
 static float ease(float t)
 {
@@ -85,7 +91,11 @@ void film_step(Film *film, double passed, Skeleton *placed)
 	else
 		film->now = there;
 	film->scene.turned = film->turned_before + (turned_at(film->move, film->side) - film->turned_before) * over;
-	scene_place(&film->scene, &film->now, placed);
+	film->there += passed;
+	Scene sways = film->scene;
+	sways.away += SWAYS_AWAY * (float)sin(AWAY_FAST * film->there);
+	sways.aside += SWAYS_ASIDE * (float)sin(ASIDE_FAST * film->there);
+	scene_place(&sways, &film->now, placed);
 }
 
 void film_next(Film *film, double passed, uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS], Skeleton *placed)

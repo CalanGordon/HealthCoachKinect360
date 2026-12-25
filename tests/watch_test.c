@@ -7,6 +7,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../src/app_log.h"
 #include "../src/camera.h"
 #include "../src/clock.h"
 #include "../src/film.h"
@@ -23,11 +24,13 @@ static uint16_t taken[OUTLINE_PLACES];
 static uint32_t number;
 static int32_t gravity[3];
 // The camera's colour picture is one colour all over; whether it is lent, how often it was asked for, and whether it was asked
-// for again before it was given back.
+// for again before it was given back, or for another moment than that of the depth picture that was given last.
 static uint8_t coloured[COLOUR_BYTES];
+static uint32_t given_us;
 static bool lent;
 static uint32_t asked;
 static bool twice;
+static bool strange;
 
 int32_t xsdk_thread_sleep(uint32_t milliseconds)
 {
@@ -63,6 +66,7 @@ uint32_t camera_depth(uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS], uint32_t after, u
 	if (last != after)
 		memcpy(to, taken, sizeof taken);
 	*came_us = last * 33333;
+	given_us = *came_us;
 	pthread_mutex_unlock(&lock);
 	return last;
 }
@@ -71,7 +75,8 @@ const uint8_t *camera_colour(uint32_t came_us)
 {
 	pthread_mutex_lock(&lock);
 	twice = twice || lent;
-	lent = came_us == number * 33333;
+	strange = strange || came_us != given_us;
+	lent = came_us == given_us;
 	const bool have = lent;
 	asked++;
 	pthread_mutex_unlock(&lock);
@@ -193,6 +198,12 @@ int main(void)
 			(void)xsdk_thread_sleep(100);
 		}
 	}
+	// At the 239th picture the app checks how far off somebody drawn has their joints: a busy machine may still be on its way there.
+	for (uint32_t i = 0; i < 300 && last < 240; i++) {
+		(void)xsdk_thread_sleep(100);
+		view = player_watch_see();
+		last = view ? view->number : last;
+	}
 	view = player_watch_see();
 	check(view && view->stand == PLAYER_WELL && view->body.found, "they are seen");
 	// It takes them 1.3 s to begin; and however long the machine has taken for all this, the last may not be counted yet.
@@ -200,7 +211,7 @@ int main(void)
 	check(view && view->counts && view->turn == 1 && (float)view->count > squats - 1.3f && (float)view->count < squats + 0.5f,
 		"and counted");
 	const uint32_t done = view ? view->count : 0;
-	check(looks > 80 && changed == 0 && forward && last > 50, "what the coach looks at stands still");
+	check(looks > 80 && changed == 0 && forward && last >= 240, "what the coach looks at stands still");
 	size_t length = player_watch_describe(text, sizeof text);
 	check(length < 800 && strstr(text, "\"from\":\"drawing\"") && strstr(text, "\"stand\":\"well\"") && strstr(text, "\"floor\":true"),
 		"it says how it goes");
@@ -268,8 +279,14 @@ int main(void)
 	check(!own && view && view->mirror.own < 0.01f && !view->mirror.coloured, "and they go");
 	(void)player_watch_command("drawn", "off");
 	check(says("\"from\":\"camera\"", true) && times_asked() == before_off, "nor is the camera asked for any");
-	check(!twice, "each picture that was lent was given back");
 	player_watch_stop();
+	check(!twice && !lent, "each picture that was lent was given back");
+	check(!strange, "and was asked for by the moment of its depth picture");
+	uint32_t good;
+	uint32_t bad;
+	app_check_counts(&good, &bad);
+	// Their joints, and the lens they are seen through.
+	check(bad == 0 && good == 2, "what the app checks of itself is right as well");
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;
 }
