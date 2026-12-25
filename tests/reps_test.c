@@ -105,8 +105,9 @@ static Body body;
 static float least;
 static float most;
 static float unlike;
-// What they were told last.
+// What they were told last; and how many were counted of which the log would say that something hadn't come far enough.
 static const char *said;
+static uint32_t told_short;
 
 // The joints as the tracker has them, a centimetre or so off and swimming a little.
 static void take(Reps *reps, const Vec joint[JOINTS])
@@ -119,7 +120,11 @@ static void take(Reps *reps, const Vec joint[JOINTS])
 		body.joint[i] = vec_add(joint[i], off[i]);
 		body.seen[i] = 1.0f;
 	}
-	(void)reps_take(reps, &body, PICTURE_SECONDS);
+	const bool one_more = reps_take(reps, &body, PICTURE_SECONDS);
+	uint32_t wants;
+	const Want *const list = form_wants(reps->move, &wants);
+	for (uint32_t i = 0; i < wants; i++)
+		told_short += one_more && list[i].kind == WANT_GOES && reps->told[i] < 100.0f * list[i].much - 0.01f;
 	said = reps_say(reps) ? reps_say(reps) : said;
 	least = fminf(least, reps->at);
 	most = fmaxf(most, reps->at);
@@ -135,6 +140,7 @@ static void begin(Reps *reps, MoveId move, uint32_t number)
 	most = -9.0f;
 	unlike = 0.0f;
 	said = NULL;
+	told_short = 0;
 }
 
 // How many of `rounds` rounds are counted, as repetitions.
@@ -229,15 +235,20 @@ static void test_ways(void)
 		printf("%-14s", move_key(move));
 		const uint32_t done = ROUNDS * coach->reps;
 		uint32_t counted[WAYS];
+		uint32_t shorts = 0;
 		char how[WAYS][60];
 		for (uint32_t i = 0; i < WAYS; i++) {
 			const bool sensible = (ways[i].arms == ARMS_AS_COACH || (!coach->mat && move != MOVE_BOXING)) &&
 				(!ways[i].other_side || coach->sided);
 			counted[i] = sensible ? play(move, &ways[i], ROUNDS, NULL) : done;
+			shorts += sensible ? told_short : 0;
 			(void)put(how[i], sizeof how[i], "%.2f to %.2f of the way, unlike %.2f", (double)least, (double)most, (double)unlike);
 			printf(sensible ? "%5u" : "    -", (unsigned)counted[i]);
 		}
 		printf("  of %u\n", (unsigned)done);
+		char log[160];
+		(void)put(log, sizeof log, "%s: the log has %u counted that came less far than is asked for", coach->name, (unsigned)shorts);
+		check(shorts == 0, log);
 		for (uint32_t i = 0; i < WAYS; i++) {
 			char what[160];
 			(void)put(what, sizeof what, "%s, %s: %u counted of %u, %s", coach->name, ways[i].what, (unsigned)counted[i], (unsigned)done,

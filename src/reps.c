@@ -283,6 +283,14 @@ static void start_hold(Reps *reps)
 	}
 }
 
+// The next one goes from nothing.
+static void went_nowhere(Reps *reps)
+{
+	reps->went_out = -1e9f;
+	for (uint32_t i = 0; i < WANTS_MAX; i++)
+		reps->went[i] = TOLD_UNSEEN;
+}
+
 void reps_start(Reps *reps, MoveId id, int side)
 {
 	memset(reps, 0, sizeof *reps);
@@ -291,6 +299,7 @@ void reps_start(Reps *reps, MoveId id, int side)
 	reps->lacks = WANTS_MAX;
 	reps->missed = WANTS_MAX;
 	reps->rested = 1e6f;
+	went_nowhere(reps);
 	const Move *const move = move_get(id);
 	reps->sides = move->sided && move->reps ? 2 : 1;
 	if (reps->sides > 1)
@@ -344,12 +353,27 @@ void reps_start(Reps *reps, MoveId id, int side)
 		start_hold(reps);
 }
 
-// Takes down for the log how far each thing came in the try, hundredths of the coach's way, or what a thing with a limit was at the
-// farthest.
-static void tell(Reps *reps)
+// Takes down for the log how the one under way goes: how far each thing has come, hundredths of the coach's way, or what a thing with
+// a limit was at the farthest.
+static void follow_went(Reps *reps, float out, bool far)
 {
-	for (uint32_t i = 0; i < reps->form.count; i++)
-		reps->told[i] = reps->form.wants[i].kind == WANT_GOES ? 100.0f * fmaxf(reps->try_.most[i], 0.0f) : reps->try_.sign[i];
+	const bool farther = out > reps->went_out;
+	reps->went_out = fmaxf(reps->went_out, out);
+	for (uint32_t i = 0; i < reps->form.count; i++) {
+		if (!reps->seen_form.seen[i])
+			continue;
+		if (reps->form.wants[i].kind == WANT_GOES)
+			reps->went[i] = fmaxf(reps->went[i], 100.0f * fmaxf(form_gone(&reps->form, &reps->seen_form, i, far), 0.0f));
+		else if (farther)
+			reps->went[i] = fmaxf(reps->seen_form.sign[i], 0.0f);
+	}
+}
+
+// That one is over.
+static void tell(Reps *reps, const float how[WANTS_MAX])
+{
+	memcpy(reps->told, how, sizeof reps->told);
+	went_nowhere(reps);
 }
 
 // For how long they have kept where they are, and since when they last did where the coach begins.
@@ -530,7 +554,12 @@ static void end_try(Reps *reps)
 	reps->missed = what;
 	reps->misses++;
 	reps->missed_on_end++;
-	tell(reps);
+	float how[WANTS_MAX];
+	for (uint32_t i = 0; i < WANTS_MAX; i++) {
+		const bool goes = reps->form.wants[i].kind == WANT_GOES;
+		how[i] = goes ? fmaxf(100.0f * reps->try_.most[i], TOLD_UNSEEN) : reps->try_.saw[i] ? fmaxf(reps->try_.sign[i], 0.0f) : TOLD_UNSEEN;
+	}
+	tell(reps, how);
 }
 
 // Whoever goes some of the way and comes back without having done one has lacked something: what, at the farthest of it.
@@ -546,6 +575,7 @@ static void watch_try(Reps *reps, float passed)
 		end_try(reps);
 	const float signs = follow_signs(reps, !try_->on || turned, far, passed);
 	const float out = fmaxf(gone, TRY_SIGN * signs);
+	follow_went(reps, out, far);
 	const bool back = out < TRY_OVER || (out < TRY_BACK * try_->out && signs < fmaxf(TRY_BACK * try_->signs, TRY_OVER));
 	if (try_->on && !try_->over && !turned && back) {
 		end_try(reps);
@@ -653,6 +683,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	const float at = reps->at;
 	const float rest = along(reps, which, &posture, body->seen, 0.0f, &share);
 	if (!reps->begun) {
+		went_nowhere(reps);
 		reps->begun = true;
 		reps->least = at;
 		reps->most = at;
@@ -703,7 +734,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		reps->count = count;
 		reps->missed = WANTS_MAX;
 		reps->missed_on_end = 0;
-		tell(reps);
+		tell(reps, reps->went);
 	}
 	return one_more;
 }

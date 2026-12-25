@@ -104,11 +104,15 @@ typedef struct {
 	float try_from;
 	// How many tries weren't one; what the last of them lacked, WANTS_MAX if one has been counted since; how many there have been
 	// since one was; and how far each thing came in the last try, be it counted or not: hundredths of the coach's way for what must go
-	// somewhere, else the sign itself.
+	// somewhere, else the sign itself; TOLD_UNSEEN if it wasn't seen.
 	uint32_t misses;
 	uint32_t missed;
 	uint32_t missed_on_end;
 	float told[WANTS_MAX];
+	// The same of the one under way, all since the last was told: how far each has come, or what it was when they were farthest out;
+	// and how far that was.
+	float went[WANTS_MAX];
+	float went_out;
 	// Of a pose that is held, or an exercise that is only kept up: whether it can be told that it is; for how many seconds it has
 	// been; since how many each thing looked for was last as it should be, and for how many the coach leaves it at the most; what each
 	// is on average over the last moments, and whether it was seen in the last picture; and for how many seconds on end something has
@@ -125,6 +129,8 @@ typedef struct {
 	Vec where;
 	float goes;
 } Reps;
+
+#define TOLD_UNSEEN (-1.0f)
 
 void reps_start(Reps *reps, MoveId move, int side);
 // The player's joints a picture on, `passed` seconds after the last. Returns whether that finished a repetition.
