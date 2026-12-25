@@ -399,7 +399,19 @@ static void seen(void)
 	order("start", "stretch", 0.5);
 	order("step", "5", 4.0);
 	until_said("seen-22-stretch-too-little");
-	film.far = 1.0f;
+	// A sensor on a low shelf that looks down a little: heads are out of its picture.
+	film_start(&film);
+	player_start(&player);
+	film.scene.high = 0.6f;
+	film.scene.down = 0.025f;
+	order("screen", "home", 0.5);
+	order("screen", "kinect", 6.0);
+	shoot("seen-23-kinect-looks-down");
+	order("start", "full-body", 0.5);
+	order("step", "5", 7.0);
+	shoot("seen-24-squats-looks-down");
+	film_start(&film);
+	player_start(&player);
 }
 
 // Somebody else, who stands there, or walks across the room, so tall, so far off and so far to the player's right.
