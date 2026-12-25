@@ -585,6 +585,72 @@ static bool same_shapes(const DrawList *one, const DrawList *other)
 		memcmp(one->corners, other->corners, one->corner_count * sizeof one->corners[0]) == 0;
 }
 
+// The light behind the player, all that a frame in their colours has of shapes besides, has so many corners.
+enum { LIGHT = 48 * 7 * 3 };
+
+// From which corner on a list that has the light differs from one that hasn't.
+static uint32_t light_from(const DrawList *own, const DrawList *pale)
+{
+	uint32_t at = 0;
+	while (at < pale->corner_count && memcmp(&own->corners[at], &pale->corners[at], sizeof own->corners[0]) == 0)
+		at++;
+	return at;
+}
+
+// How strong it is, 0 to 255, in a list that has it from its corner `at` on.
+static uint32_t light_at(const DrawList *of, uint32_t at)
+{
+	return of->corners[at].argb >> 24;
+}
+
+// It comes before the coach, whose hands may be raised into it, and flares up as a repetition is counted.
+static void look_at_light(const DrawList *own, const DrawList *pale, bool beside_coach)
+{
+	const uint32_t at = light_from(own, pale);
+	check(own->corner_count == pale->corner_count + LIGHT && light_at(own, at) > 60, "a light is behind them");
+	if (own->corner_count < at + LIGHT)
+		return;
+	if (beside_coach) {
+		static DrawList figure;
+		draw_start(&figure);
+		stage_draw(&coach.stage, &figure);
+		check(figure.corner_count > 1000 && own->corner_count >= at + LIGHT + figure.corner_count &&
+			memcmp(&own->corners[at + LIGHT], figure.corners, figure.corner_count * sizeof figure.corners[0]) == 0, "and behind the coach");
+	}
+	answer(view.count + 1);
+	static DrawList counted;
+	draw_now(&counted);
+	check(light_at(&counted, at) > light_at(own, at) + 50, "it flares up with a repetition");
+}
+
+// It comes once it is sure that somebody is there, whether for the first time or again, and goes with them: either little by little.
+static void look_at_coming(void)
+{
+	enum { COMES = 60, GOES = 30 };
+	static DrawList own;
+	static DrawList pale;
+	uint32_t before = 0;
+	uint32_t most = 0;
+	uint32_t steps = 0;
+	for (int i = 0; i < COMES + GOES; i++) {
+		view.stand = i < COMES ? PLAYER_WELL : PLAYER_NOBODY;
+		(void)frame(0, 1.0 / 60.0);
+		paint(false);
+		draw_now(&pale);
+		paint(true);
+		draw_now(&own);
+		const uint32_t now = own.corner_count == pale.corner_count + LIGHT ? light_at(&own, light_from(&own, &pale)) : 0;
+		const uint32_t by = now > before ? now - before : before - now;
+		most = now > most ? now : most;
+		steps = by > steps ? by : steps;
+		before = now;
+	}
+	char what[120];
+	(void)put(what, sizeof what, "it comes and goes little by little: up to %u, down to %u, by %u a frame at the most", (unsigned)most,
+		(unsigned)before, (unsigned)steps);
+	check(most > 60 && before == 0 && steps < 20, what);
+}
+
 // In their own colours on every page that shows them, but in none that the owner's computer asks a picture of.
 static void test_coloured(void)
 {
@@ -604,6 +670,8 @@ static void test_coloured(void)
 			(void)frame(0, 1.0 / 60.0);
 		look(page ? "squats, in colour" : "kinect, in colour");
 		check(holds_picture(), "the player is seen in their own colours");
+		static DrawList own;
+		own = list;
 		input.pale = true;
 		(void)frame(0, 0.0);
 		look(page ? "squats, for a picture" : "kinect, for a picture");
@@ -618,23 +686,22 @@ static void test_coloured(void)
 		draw_now(&list);
 		check(pale.corner_count > 3000 && same_shapes(&pale, &list), "nor any of their colours");
 		input.pale = false;
-		// Until it is sure that somebody is there nothing is drawn of them. Whoever has just gone leaves their light to fade.
+		paint(true);
+		look_at_light(&own, &pale, page == 1);
+		// Until it is sure that somebody is there nothing is drawn of them, nor any light.
 		static DrawList nobody;
 		view.stand = PLAYER_NOBODY;
+		for (int i = 0; i < 30; i++)
+			(void)frame(0, 1.0 / 60.0);
+		paint(false);
 		draw_now(&nobody);
 		paint(true);
 		draw_now(&list);
 		check(same_shapes(&nobody, &list), "nobody's light is there before them");
-		view.mirror.coloured = false;
-		draw_now(&list);
-		check(same_shapes(&nobody, &list), "nor if a picture has no colours in between");
-		const uint32_t columns = view.mirror.columns;
-		view.mirror.columns = 0;
-		draw_now(&list);
-		check(!same_shapes(&nobody, &list), "but it fades after them");
-		view.mirror.columns = columns;
+		look_at_coming();
 		view.stand = PLAYER_WELL;
-		paint(true);
+		for (int i = 0; i < 30; i++)
+			(void)frame(0, 1.0 / 60.0);
 	}
 	paint(false);
 }

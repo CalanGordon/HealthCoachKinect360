@@ -169,6 +169,7 @@ static void watch_player(Coach *coach, CoachOutput *output)
 	const float passed = (float)coach->input.passed;
 	const MoveId move = coach->screen == SCREEN_PLAYER ? session_step(&coach->session)->move : MOVE_NONE;
 	coach->seen_share = towards(coach->seen_share, view != NULL, passed, 0.4f);
+	coach->there_share = towards(coach->there_share, view && view->stand != PLAYER_NOBODY, passed, 0.3f);
 	coach->lying_share = towards(coach->lying_share, move != MOVE_NONE && lies(move), passed, 0.6f);
 	coach->raised_share = towards(coach->raised_share, move == MOVE_SIDE_PLANK, passed, 0.6f);
 	watch_turns(coach);

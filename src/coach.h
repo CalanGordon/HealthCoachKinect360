@@ -169,10 +169,12 @@ typedef struct {
 	double rep_age;
 	uint32_t counted;
 	uint32_t reps_before;
-	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; how far it has
-	// gone over to where it is for a move that both lie down for, and farther up for one that the coach reaches up in.
+	// How much of the player's own picture there is, 0 to 1, and the place on the floor it is drawn about; how much of the light
+	// behind them, which comes once it is sure that they are there and fades after them; how far the picture has gone over to where
+	// it is for a move that both lie down for, and farther up for one that the coach reaches up in.
 	float seen_share;
 	Vec seen_at;
+	float there_share;
 	float lying_share;
 	float raised_share;
 	// How it went, and how it felt.

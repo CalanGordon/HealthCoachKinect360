@@ -374,15 +374,12 @@ static float fresh_rep(const Coach *coach)
 }
 
 // A light behind somebody in their own colours, by which dark clothes stand out from the dark page. It flares up with every
-// repetition, and fades where somebody has just gone.
+// repetition, comes no sooner than the player themselves, and fades where somebody has just gone.
 static void draw_light(const Coach *coach, DrawList *list, const MirrorView *view, uint32_t skin)
 {
 	const PlayerView *const seen = coach->input.player;
-	const float own = own_colours(coach);
-	// Nobody is drawn before it is sure that they are there, and so has no light yet either. Of whoever has gone nothing shows
-	// any more, and theirs fades.
-	const bool shows = seen->mirror.columns > 0 && seen->mirror.shown > 0.0f;
-	if (!seen->body.found || own <= 0.0f || (shows && seen->stand == PLAYER_NOBODY))
+	const float own = own_colours(coach) * ui_ease(coach->there_share);
+	if (!seen->body.found || own <= 0.0f)
 		return;
 	float x;
 	float y;
