@@ -30,7 +30,7 @@ parts="src/aim.c src/app_log.c src/files.c src/guard.c src/lead.c src/link_proto
 coach="src/coach.c src/draw.c src/figure.c src/font.c src/form.c src/mirror.c src/moves.c src/plan.c src/player.c src/pulse.c \
 	src/put.c src/reps.c src/screens.c src/session.c src/sight.c src/stage.c src/store.c src/thud.c src/ui.c"
 # What finds the player in the Kinect's pictures, and somebody drawn to be found.
-eyes="src/depth.c src/follow.c src/outline.c"
+eyes="src/depth.c src/follow.c src/outline.c src/touch.c"
 # The player in their own colours.
 hues="src/align.c src/colour.c src/skin.c"
 drawn="src/film.c src/scene.c $hues"
@@ -44,6 +44,9 @@ link_test() {
 	cc $flags -Itests/host -pthread -o "$work/link_host" tests/link_host.c src/app_log.c src/files.c src/guard.c \
 		src/link.c src/link_proto.c src/put.c src/sha256.c src/tune.c src/update.c src/colour.c src/depth.c -lm &&
 		tests/link_test.sh "$work/link_host"
+}
+four_test() {
+	cc $flags -o "$work/four_test" tests/four_test.c src/app_log.c src/touch.c -lm && "$work/four_test"
 }
 depth_test() {
 	cc $flags -o "$work/depth_test" tests/depth_test.c src/app_log.c src/colour.c src/depth.c -lm &&
@@ -91,7 +94,8 @@ reps_test() {
 count_test() {
 	fast_eyes count &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/count_test" tests/count_test.c src/film.c src/scene.c src/colour.c $coach $font \
-			"$work/count_outline.o" "$work/count_follow.o" "$work/count_depth.o" -lm && patiently "$work/count_test" ${COUNTS:-}
+			"$work/count_outline.o" "$work/count_follow.o" "$work/count_touch.o" "$work/count_depth.o" -lm &&
+		patiently "$work/count_test" ${COUNTS:-}
 }
 sight_test() {
 	cc $flags -o "$work/sight_test" tests/sight_test.c $coach $eyes $drawn $font -lm && patiently "$work/sight_test"
@@ -112,7 +116,7 @@ threads_test() {
 # The tracker at its full speed, through every exercise and through homes furnished at random; and through some of the exercises
 # with the sanitizers.
 fast_eyes() {
-	for file in outline follow depth; do
+	for file in outline follow touch depth; do
 		cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
 			-c -o "$work/$1_$file.o" "src/$file.c" || return 1
 	done
@@ -121,12 +125,14 @@ tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c src/colour.
 body_test() {
 	fast_eyes body &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
-			"$work/body_outline.o" "$work/body_follow.o" "$work/body_depth.o" -lm && patiently "$work/body_test" "$pictures"
+			"$work/body_outline.o" "$work/body_follow.o" "$work/body_touch.o" "$work/body_depth.o" -lm &&
+		patiently "$work/body_test" "$pictures"
 }
 home_test() {
 	fast_eyes home &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/home_test" tests/home_test.c src/scene.c src/colour.c $coach $font \
-			"$work/home_outline.o" "$work/home_follow.o" "$work/home_depth.o" -lm && patiently "$work/home_test" "${HOMES:-100}"
+			"$work/home_outline.o" "$work/home_follow.o" "$work/home_touch.o" "$work/home_depth.o" -lm &&
+		patiently "$work/home_test" "${HOMES:-100}"
 }
 body_check() {
 	mkdir -p "$work/unseen" &&
@@ -150,7 +156,7 @@ preview() {
 		patiently "$work/preview" "$pictures"
 }
 
-jobs="host_test link_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test count_test room_test player_test sight_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
+jobs="host_test link_test four_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test count_test room_test player_test sight_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

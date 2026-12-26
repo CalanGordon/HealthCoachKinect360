@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "four.h"
+
 enum {
 	GROUPS_MAX = 200,
 	// A group of fewer places is nothing.
@@ -158,41 +160,61 @@ static void set_up(Outline *outline, Vec up)
 	outline->right = vec_cross(outline->up, outline->away);
 }
 
-// Where each place is, for its row and column at once: a row's share and a column's are only added.
+static inline void place_four(Outline *outline, uint32_t place, Four mm, const OutlineColumns *columns, uint32_t column,
+	const Four row[3], Four high)
+{
+	four_store(mm * (row[0] + four_load(&columns->x[column])), &outline->x[place]);
+	four_store(mm * (row[1] + four_load(&columns->y[column])) + high, &outline->y[place]);
+	four_store(mm * (row[2] + four_load(&columns->z[column])), &outline->z[place]);
+}
+
 static void place_all(Outline *outline)
 {
-	float across[DEPTH_COLUMNS];
-	float unused;
-	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++)
-		depth_place((float)column, 0.0f, 1.0f, &across[column], &unused, &unused);
+	OutlineColumns columns;
+	outline_columns(outline, &columns);
+	const Four high = four_all(outline->high);
 	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
-		float upward;
-		float ahead;
-		depth_place(0.0f, (float)row, 1.0f, &unused, &upward, &ahead);
-		const float x = upward * outline->right.y + ahead * outline->right.z;
-		const float y = upward * outline->up.y + ahead * outline->up.z;
-		const float z = upward * outline->away.y + ahead * outline->away.z;
-		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+		const Vec way = outline_row(outline, row);
+		const Four ways[3] = { four_all(way.x), four_all(way.y), four_all(way.z) };
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 8) {
 			const uint32_t place = row * DEPTH_COLUMNS + column;
-			const float mm = (float)outline->mm[place];
-			outline->x[place] = mm * (x + across[column] * outline->right.x);
-			outline->y[place] = mm * (y + across[column] * outline->up.x) + outline->high;
-			outline->z[place] = -mm * (z + across[column] * outline->away.x);
+			const Eight mm = eight_load(&outline->mm[place]);
+			place_four(outline, place, four_from_whole(eight_first(mm)), &columns, column, ways, high);
+			place_four(outline, place + 4, four_from_whole(eight_last(mm)), &columns, column + 4, ways, high);
 		}
 	}
 }
 
-// Solves for the plane y = a + b x + c z through the sums of its points, or false if they don't lie widely enough.
-static bool solve_plane(double n, const double sums[8], double plane[3])
+// Counts how often each number comes in a list. Neighbours are often the same: those are counted before they are added, as the
+// console's processor is slow to read what it has only just written.
+static void count_alike(const uint32_t *list, uint32_t count, uint32_t *counts)
 {
-	const double x = sums[0] / n;
-	const double y = sums[1] / n;
-	const double z = sums[2] / n;
-	const double xx = sums[3] / n - x * x;
-	const double xz = sums[4] / n - x * z;
-	const double zz = sums[5] / n - z * z;
-	const double xy = sums[6] / n - x * y;
-	const double zy = sums[7] / n - z * y;
+	uint32_t alike = 1;
+	for (uint32_t i = 1; i < count; i++) {
+		if (list[i] != list[i - 1]) {
+			counts[list[i - 1]] += alike;
+			alike = 0;
+		}
+		alike++;
+	}
+	counts[list[count - 1]] += alike;
+}
+
+// What the points of a plane add up to: x, y and z, their products, and how many there are.
+enum { SUM_X, SUM_Y, SUM_Z, SUM_XX, SUM_XZ, SUM_ZZ, SUM_XY, SUM_ZY, SUM_ONES, SUMS };
+
+// Solves for the plane y = a + b x + c z through the sums of its points, or false if they don't lie widely enough.
+static bool solve_plane(const double sums[SUMS], double plane[3])
+{
+	const double n = sums[SUM_ONES];
+	const double x = sums[SUM_X] / n;
+	const double y = sums[SUM_Y] / n;
+	const double z = sums[SUM_Z] / n;
+	const double xx = sums[SUM_XX] / n - x * x;
+	const double xz = sums[SUM_XZ] / n - x * z;
+	const double zz = sums[SUM_ZZ] / n - z * z;
+	const double xy = sums[SUM_XY] / n - x * y;
+	const double zy = sums[SUM_ZY] / n - z * y;
 	const double whole = xx * zz - xz * xz;
 	if (xx < 0.02 || zz < 0.02 || whole < 1e-5)
 		return false;
@@ -255,56 +277,133 @@ static bool is_floor(const Outline *outline, const double plane[3])
 		sums[3] / n - sums[1] / n * (sums[1] / n) > DEEP_LEAST;
 }
 
+// Which of eight places say something that isn't the player's, `player` being theirs of outline->player; or that is, with `theirs`.
+static inline Eight others_at(const Outline *outline, uint32_t place, Eight player, Eight theirs)
+{
+	const Eight none = eight_all(0);
+	return eight_more(eight_load(&outline->mm[place]), none) & (eight_same(player, none) | theirs);
+}
+
+// What is taken for the player isn't the floor, unless it only seems to be higher than it was.
+static inline Eight theirs_too(const Outline *outline)
+{
+	return eight_all(outline->floor == FLOOR_KEPT ? UINT16_MAX : 0);
+}
+
+// Which of `HEIGHTS` steps up from BELOW four places are in, from the lens; or HEIGHTS for those that aren't asked for, or in none.
+static inline FourBits step_of(const Outline *outline, uint32_t place, FourBits which, Four from)
+{
+	const Four all = four_all(HEIGHTS);
+	const Four step = (four_load(&outline->y[place]) - from) * four_all(1.0f / HEIGHT_STEP);
+	const FourBits in = which & ~four_more(four_all(0.0f), step) & four_more(all, step);
+	return four_whole(four_pick(in, step, all));
+}
+
+// The middle of the lowest of these steps in which much of the picture lies that may be the floor, metres from the lens; or 0.
+static double find_level(const Outline *outline)
+{
+	uint32_t heights[HEIGHTS + 1] = { 0 };
+	const Eight theirs = theirs_too(outline);
+	Eight counts = eight_all(0);
+	const Four from = four_all(outline->high + BELOW);
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		_Alignas(16) uint32_t steps[DEPTH_COLUMNS];
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const uint32_t place = row * DEPTH_COLUMNS + column;
+			const Sixteen player = sixteen_load(&outline->player[place]);
+			const Eight first = others_at(outline, place, sixteen_first(player), theirs);
+			const Eight last = others_at(outline, place + 8, sixteen_last(player), theirs);
+			counts -= first;
+			counts -= last;
+			four_store_bits(step_of(outline, place, eight_first_which(first), from), &steps[column]);
+			four_store_bits(step_of(outline, place + 4, eight_last_which(first), from), &steps[column + 4]);
+			four_store_bits(step_of(outline, place + 8, eight_first_which(last), from), &steps[column + 8]);
+			four_store_bits(step_of(outline, place + 12, eight_last_which(last), from), &steps[column + 12]);
+		}
+		count_alike(steps, DEPTH_COLUMNS, heights);
+	}
+	const uint32_t said = eight_total(counts);
+	uint32_t below = 0;
+	for (uint32_t i = 1; i + 1 < HEIGHTS; i++) {
+		const uint32_t here = heights[i - 1] + heights[i] + heights[i + 1];
+		if (here >= 80 && here * 100 >= said && below * 4 < here && heights[i] >= heights[i + 1])
+			return BELOW + ((double)i + 0.5) * HEIGHT_STEP;
+		below += heights[i - 1];
+	}
+	return 0.0;
+}
+
+// A plane, how far off it a point may be and the lens's height, for four places at once; and their sums, as solve_plane's.
+typedef struct {
+	Four a, b, c, thick, high;
+} WidePlane;
+
+typedef struct {
+	Four x, y, z, xx, xz, zz, xy, zy, ones;
+} WideSums;
+
+static inline void add_near(WideSums *sums, const WidePlane *plane, const Outline *outline, uint32_t place, FourBits which)
+{
+	const Four x = four_load(&outline->x[place]);
+	const Four y = four_load(&outline->y[place]) - plane->high;
+	const Four z = four_load(&outline->z[place]);
+	const Four off = four_size(y - plane->a - plane->b * x - plane->c * z);
+	const FourBits near = which & ~four_more(off, plane->thick);
+	const Four its_x = four_only(x, near);
+	const Four its_y = four_only(y, near);
+	const Four its_z = four_only(z, near);
+	sums->x += its_x;
+	sums->y += its_y;
+	sums->z += its_z;
+	sums->xx += its_x * x;
+	sums->xz += its_x * z;
+	sums->zz += its_z * z;
+	sums->xy += its_x * y;
+	sums->zy += its_z * y;
+	sums->ones += four_only(four_all(1.0f), near);
+}
+
+// Adds up the places near a plane that may be the floor's.
+static void add_all_near(const Outline *outline, const double plane[3], float thick, double sums[SUMS])
+{
+	const WidePlane wide = { four_all((float)plane[0]), four_all((float)plane[1]), four_all((float)plane[2]), four_all(thick),
+		four_all(outline->high) };
+	const Four zero = four_all(0.0f);
+	const Eight theirs = theirs_too(outline);
+	memset(sums, 0, sizeof *sums * SUMS);
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		WideSums its = { zero, zero, zero, zero, zero, zero, zero, zero, zero };
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const uint32_t place = row * DEPTH_COLUMNS + column;
+			const Sixteen player = sixteen_load(&outline->player[place]);
+			const Eight first = others_at(outline, place, sixteen_first(player), theirs);
+			const Eight last = others_at(outline, place + 8, sixteen_last(player), theirs);
+			add_near(&its, &wide, outline, place, eight_first_which(first));
+			add_near(&its, &wide, outline, place + 4, eight_last_which(first));
+			add_near(&its, &wide, outline, place + 8, eight_first_which(last));
+			add_near(&its, &wide, outline, place + 12, eight_last_which(last));
+		}
+		// Only a row's are few enough for numbers as small as these to add them up well.
+		_Alignas(16) float row_sums[12];
+		four_store(four_sums(its.x, its.y, its.z, its.xx), &row_sums[SUM_X]);
+		four_store(four_sums(its.xz, its.zz, its.xy, its.zy), &row_sums[SUM_XZ]);
+		four_store(four_sums(its.ones, zero, zero, zero), &row_sums[SUM_ONES]);
+		for (uint32_t i = 0; i < SUMS; i++)
+			sums[i] += row_sums[i];
+	}
+}
+
 // The lowest height at which much of the picture lies, then the plane through it, which also puts right what the
 // accelerometer is off by. Heights are from the lens here.
 static bool find_floor(Outline *outline)
 {
-	uint32_t heights[HEIGHTS] = { 0 };
-	uint32_t said = 0;
-	// What is taken for the player isn't the floor, unless it only seems to be higher than it was.
-	const bool theirs = outline->floor == FLOOR_KEPT;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (!outline->mm[place] || (outline->player[place] && !theirs))
-			continue;
-		const float step = (outline->y[place] - outline->high - BELOW) / HEIGHT_STEP;
-		said++;
-		if (step >= 0.0f && step < HEIGHTS)
-			heights[(uint32_t)step]++;
-	}
-	uint32_t at = 0;
-	uint32_t below = 0;
-	for (uint32_t i = 1; i + 1 < HEIGHTS && !at; i++) {
-		const uint32_t here = heights[i - 1] + heights[i] + heights[i + 1];
-		if (here >= 80 && here * 100 >= said && below * 4 < here && heights[i] >= heights[i + 1])
-			at = i;
-		below += heights[i - 1];
-	}
-	if (!at)
+	double plane[3] = { find_level(outline), 0.0, 0.0 };
+	if (plane[0] == 0.0)
 		return false;
-	double plane[3] = { BELOW + ((double)at + 0.5) * HEIGHT_STEP, 0.0, 0.0 };
 	for (uint32_t round = 0; round < 3; round++) {
-		const double thick = round == 0 ? 0.08 : 0.04;
-		double sums[8] = { 0.0 };
-		double n = 0.0;
-		for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-			if (!outline->mm[place] || (outline->player[place] && !theirs))
-				continue;
-			const double x = outline->x[place];
-			const double y = outline->y[place] - outline->high;
-			const double z = outline->z[place];
-			if (fabs(y - plane[0] - plane[1] * x - plane[2] * z) > thick)
-				continue;
-			sums[0] += x;
-			sums[1] += y;
-			sums[2] += z;
-			sums[3] += x * x;
-			sums[4] += x * z;
-			sums[5] += z * z;
-			sums[6] += x * y;
-			sums[7] += z * y;
-			n += 1.0;
-		}
-		if (n < 60.0 || !solve_plane(n, sums, plane))
+		double sums[SUMS];
+		add_all_near(outline, plane, round == 0 ? 0.08f : 0.04f, sums);
+		if (sums[SUM_ONES] < 60.0 || !solve_plane(sums, plane))
 			return false;
 		if (fabs(plane[1]) > LEAN_MOST || fabs(plane[2]) > LEAN_MOST)
 			return false;
@@ -325,17 +424,27 @@ static bool find_floor(Outline *outline)
 	return true;
 }
 
-// How far apart two readings of one thing may be: some three of the sensor's own steps, which grow with the distance: 9.2
-// millionths of its square, millimetres. In whole numbers, as the console's processor is slow to go from those to others.
-static uint32_t slack(uint32_t mm)
+// How far apart two readings of one thing may be: some three of the sensor's own steps, which grow with the distance, by 9.2
+// millionths of its square. Millimetres, for four places at once.
+static const float SLACK_LEAST = 12.0f;
+static const float SLACK_GROWS = 39514.0f / 4294967296.0f;
+
+static inline Four slack(Four mm)
 {
-	return 12 + (uint32_t)((uint64_t)(mm * mm) * 39514 >> 32);
+	return four_all(SLACK_LEAST) + mm * mm * four_all(SLACK_GROWS);
 }
 
-static bool same(uint32_t a, uint32_t b)
+static inline FourBits past_slack(FourBits apart, FourBits larger)
 {
-	const uint32_t apart = a > b ? a - b : b - a;
-	return apart <= slack(a > b ? a : b);
+	return four_more(four_from_whole(apart), slack(four_from_whole(larger)));
+}
+
+// Whether eight places show the same thing in one picture and in another.
+static inline Eight same(Eight a, Eight b)
+{
+	const Eight larger = eight_most(a, b);
+	const Eight apart = larger - eight_least(a, b);
+	return ~eight_of(past_slack(eight_first(apart), eight_first(larger)), past_slack(eight_last(apart), eight_last(larger)));
 }
 
 // Neighbours belong together that are no farther apart than this.
@@ -344,42 +453,117 @@ static uint32_t link(uint32_t mm)
 	return 70 + mm * 6 / 1000;
 }
 
-// Whether a place may be somebody: before the room, or, where that isn't known, above the floor. What is farther off than the
-// room was says that this was none, but somebody, or a door: while there is a player, it may be theirs.
-static bool may_be(const Outline *outline, uint32_t place)
+// Whether four places may be somebody: before the room, or, where that isn't known, above the floor. What is farther off than the
+// room was says that this was none, but somebody, or a door: while there is a player, it may be theirs. There is `nobody`, or
+// the floor isn't known and it may be `anywhere`: all bits or none.
+static inline FourBits may_be(FourBits mm, FourBits room, Four y, Four z, FourBits nobody, FourBits anywhere)
 {
-	const uint32_t mm = outline->mm[place];
-	const uint32_t room = outline->room[place];
-	if (!mm || -outline->z[place] > FARTHEST || outline->y[place] > 2.6f)
-		return false;
-	if (room && room != OUTLINE_SILENT && (mm <= room + slack(mm) || outline->unseen >= UNSEEN_MOST))
-		return mm + slack(room) < room;
-	return outline->floor == FLOOR_SUPPOSED || outline->y[place] > FLOOR_THICK;
+	const Four none = four_all(0.0f);
+	const Four here = four_from_whole(mm);
+	const Four there = four_from_whole(room);
+	const FourBits seen = four_more(here, none) & ~four_more(four_all(-FARTHEST), z) & ~four_more(y, four_all(2.6f));
+	const FourBits known = four_more(there, none) & four_more(four_all(OUTLINE_SILENT), there);
+	const FourBits before = four_more(there - here, slack(there));
+	const FourBits beyond = four_more(here - there, slack(here)) & ~nobody;
+	return seen & four_pick_bits(known & ~beyond, before, anywhere | four_more(y, four_all(FLOOR_THICK)));
 }
 
-static void take_in(Group *group, const Outline *outline, uint32_t place, float across)
+static inline Eight may_be_eight(const Outline *outline, uint32_t place, FourBits nobody, FourBits anywhere)
 {
-	const Vec at = vec(outline->x[place], outline->y[place], outline->z[place]);
-	const float side = (float)outline->mm[place] * across;
-	group->count++;
-	group->before += outline->player[place];
-	group->ahead += outline->room[place] != 0;
-	group->area += side * side;
-	group->sum = vec_add(group->sum, at);
-	group->least = vec(fminf(group->least.x, at.x), fminf(group->least.y, at.y), fminf(group->least.z, at.z));
-	group->most = vec(fmaxf(group->most.x, at.x), fmaxf(group->most.y, at.y), fmaxf(group->most.z, at.z));
+	const Eight mm = eight_load(&outline->mm[place]);
+	const Eight room = eight_load(&outline->room[place]);
+	const float *const y = &outline->y[place];
+	const float *const z = &outline->z[place];
+	return eight_of(may_be(eight_first(mm), eight_first(room), four_load(y), four_load(z), nobody, anywhere),
+		may_be(eight_last(mm), eight_last(room), four_load(y + 4), four_load(z + 4), nobody, anywhere));
+}
+
+// What is known of a place before its group is looked for: whether it may be somebody, and whether the picture ends there.
+enum { POSSIBLE = 1, RIM = 2 };
+
+static void look_at_all(const Outline *outline, uint8_t looks[OUTLINE_PLACES])
+{
+	const FourBits nobody = four_whether(outline->unseen >= UNSEEN_MOST);
+	const FourBits anywhere = four_whether(outline->floor == FLOOR_SUPPOSED);
+	const Sixteen possible = sixteen_all(POSSIBLE);
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place += 16) {
+		const Sixteen may = sixteen_of(may_be_eight(outline, place, nobody, anywhere),
+			may_be_eight(outline, place + 8, nobody, anywhere));
+		sixteen_store(may & possible, &looks[place]);
+	}
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+		looks[column] |= RIM;
+		looks[OUTLINE_PLACES - 1 - column] |= RIM;
+	}
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		looks[row * DEPTH_COLUMNS] |= RIM;
+		looks[row * DEPTH_COLUMNS + DEPTH_COLUMNS - 1] |= RIM;
+	}
+}
+
+// What the places of a group are together. `across` is how wide a place is for every millimetre that it is off, metres.
+static void take_in(Group *group, const Outline *outline, const uint16_t *places, uint32_t count, float across)
+{
+	Vec sum = vec(0.0f, 0.0f, 0.0f);
+	Vec least = vec(1e9f, 1e9f, 1e9f);
+	Vec most = vec(-1e9f, -1e9f, -1e9f);
+	uint32_t before = 0;
+	uint32_t ahead = 0;
+	uint64_t squares = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		const uint32_t place = places[i];
+		const uint32_t mm = outline->mm[place];
+		const Vec at = vec(outline->x[place], outline->y[place], outline->z[place]);
+		before += outline->player[place];
+		ahead += outline->room[place] != 0;
+		squares += mm * mm;
+		sum = vec_add(sum, at);
+		least = vec(fminf(least.x, at.x), fminf(least.y, at.y), fminf(least.z, at.z));
+		most = vec(fmaxf(most.x, at.x), fmaxf(most.y, at.y), fmaxf(most.z, at.z));
+	}
+	group->count = count;
+	group->before = before;
+	group->ahead = ahead;
+	group->area = (float)squares * across * across;
+	group->sum = sum;
+	group->least = least;
+	group->most = most;
+}
+
+// How wide a place of the picture is for every millimetre that it is off, metres.
+static float place_width(void)
+{
+	float left;
+	float right;
+	float unused;
+	depth_place(0.0f, 0.0f, 1.0f, &left, &unused, &unused);
+	depth_place(1.0f, 0.0f, 1.0f, &right, &unused, &unused);
+	return left - right;
+}
+
+// The ways to a place's neighbours: columns and rows, and places.
+typedef struct {
+	int32_t column, row, places;
+} Step;
+
+static const Step beside[4] = { { 1, 0, 1 }, { -1, 0, -1 }, { 0, 1, DEPTH_COLUMNS }, { 0, -1, -DEPTH_COLUMNS } };
+
+// Whether the picture ends before so many steps from a place.
+static bool ends_before(uint32_t place, const Step *step, uint32_t many)
+{
+	const int32_t column = (int32_t)(place % DEPTH_COLUMNS) + step->column * (int32_t)many;
+	const int32_t row = (int32_t)(place / DEPTH_COLUMNS) + step->row * (int32_t)many;
+	return column < 0 || row < 0 || column >= DEPTH_COLUMNS || row >= DEPTH_ROWS;
 }
 
 // How far off the first place is that says something, from one on that says nothing, going on by a step; or 0 if the next ones say
 // nothing either. The shadow beside a hand or a chair is only a few places wide, and tells nothing of what lies behind.
-static uint32_t across_silence(const Outline *outline, int32_t column, int32_t row, const int32_t step[2])
+static uint32_t across_silence(const Outline *outline, uint32_t place, const Step *step)
 {
-	for (uint32_t i = 0; i < SHADOW_MOST; i++) {
-		column += step[0];
-		row += step[1];
-		if (column < 0 || row < 0 || column >= DEPTH_COLUMNS || row >= DEPTH_ROWS)
+	for (uint32_t i = 1; i <= SHADOW_MOST; i++) {
+		if (ends_before(place, step, i))
 			return 0;
-		const uint32_t mm = outline->mm[(uint32_t)(row * DEPTH_COLUMNS + column)];
+		const uint32_t mm = outline->mm[(int32_t)place + step->places * (int32_t)i];
 		if (mm)
 			return mm;
 	}
@@ -389,56 +573,54 @@ static uint32_t across_silence(const Outline *outline, int32_t column, int32_t r
 // The groups of places that hang together, from 1; returns how many there are.
 static uint32_t find_groups(Outline *outline, Group groups[GROUPS_MAX])
 {
-	static const int32_t beside[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-	float left;
-	float right;
-	float unused;
-	depth_place(0.0f, 0.0f, 1.0f, &left, &unused, &unused);
-	depth_place(1.0f, 0.0f, 1.0f, &right, &unused, &unused);
+	static _Alignas(16) uint8_t looks[OUTLINE_PLACES];
+	look_at_all(outline, looks);
+	const float across = place_width();
 	uint32_t count = 1;
 	memset(outline->group, 0, sizeof outline->group);
 	for (uint32_t first = 0; first < OUTLINE_PLACES && count < GROUPS_MAX; first++) {
-		if (outline->group[first] || !may_be(outline, first))
+		if (!(looks[first] & POSSIBLE) || outline->group[first])
 			continue;
-		Group *const group = &groups[count];
-		*group = (Group){ .least = { 1e9f, 1e9f, 1e9f }, .most = { -1e9f, -1e9f, -1e9f } };
+		uint32_t farther = 0;
+		uint32_t nearer = 0;
+		uint32_t level = 0;
 		uint32_t head = 0;
 		uint32_t tail = 0;
 		outline->queue[tail++] = (uint16_t)first;
 		outline->group[first] = (uint16_t)count;
 		while (head < tail) {
 			const uint32_t place = outline->queue[head++];
-			const int32_t column = (int32_t)(place % DEPTH_COLUMNS);
-			const int32_t row = (int32_t)(place / DEPTH_COLUMNS);
+			const bool rim = looks[place] & RIM;
 			const uint32_t mm = outline->mm[place];
-			take_in(group, outline, place, left - right);
+			const uint32_t linked = link(mm);
 			for (uint32_t i = 0; i < 4; i++) {
-				const int32_t x = column + beside[i][0];
-				const int32_t y = row + beside[i][1];
-				if (x < 0 || y < 0 || x >= DEPTH_COLUMNS || y >= DEPTH_ROWS)
+				if (rim && ends_before(place, &beside[i], 1))
 					continue;
-				const uint32_t other = (uint32_t)(y * DEPTH_COLUMNS + x);
-				if (outline->group[other] == count)
+				const uint32_t other = place + (uint32_t)beside[i].places;
+				const uint32_t group = outline->group[other];
+				if (group == count)
 					continue;
-				const bool silent = !outline->mm[other];
-				const uint32_t there = silent ? across_silence(outline, x, y, beside[i]) : outline->mm[other];
-				if (!there || there > mm + link(mm)) {
-					group->farther++;
-				} else if (there + link(mm) < mm) {
-					group->nearer++;
-				} else if (silent) {
+				const uint32_t here = outline->mm[other];
+				const uint32_t there = here ? here : across_silence(outline, other, &beside[i]);
+				if (!there || there > mm + linked) {
+					farther++;
+				} else if (there + linked < mm) {
+					nearer++;
+				} else if (!here) {
 					// A hole in it.
 					continue;
-				} else if (!outline->group[other] && may_be(outline, other)) {
+				} else if (!group && looks[other] & POSSIBLE) {
 					outline->group[other] = (uint16_t)count;
 					outline->queue[tail++] = (uint16_t)other;
 				} else {
-					group->level++;
+					level++;
 				}
 			}
 		}
-		if (group->count >= GROUP_LEAST) {
-			count++;
+		if (tail >= GROUP_LEAST) {
+			Group *const group = &groups[count++];
+			*group = (Group){ .farther = farther, .nearer = nearer, .level = level };
+			take_in(group, outline, outline->queue, tail, across);
 			continue;
 		}
 		// Too few: they stay marked so that they aren't gone through again.
@@ -633,6 +815,64 @@ static float off_limbs(const Outline *outline, Vec at)
 	return least;
 }
 
+// A limb for four places at once: `over` is `along` over the square of its length, and `reach` the square of how far from its
+// axis a place can be that it has moved to.
+typedef struct {
+	Four x, y, z;
+	Four along_x, along_y, along_z;
+	Four over_x, over_y, over_z;
+	Four reach;
+} WideLimb;
+
+static void widen(const OutlineLimb *limb, WideLimb *wide)
+{
+	const Vec along = vec_sub(limb->to, limb->from);
+	const Vec over = vec_scale(along, 1.0f / (vec_dot(along, along) + 1e-6f));
+	const float reach = limb->thick + LIMB_MOVES;
+	*wide = (WideLimb){ four_all(limb->from.x), four_all(limb->from.y), four_all(limb->from.z),
+		four_all(along.x), four_all(along.y), four_all(along.z), four_all(over.x), four_all(over.y), four_all(over.z),
+		four_all(reach * reach) };
+}
+
+// Which of four places a limb can't have come to since the last picture.
+static inline FourBits out_of_reach(const WideLimb *limb, const Outline *outline, uint32_t place)
+{
+	const Four x = four_load(&outline->x[place]) - limb->x;
+	const Four y = four_load(&outline->y[place]) - limb->y;
+	const Four z = four_load(&outline->z[place]) - limb->z;
+	const Four along = x * limb->over_x + y * limb->over_y + z * limb->over_z;
+	const Four t = four_least(four_most(along, four_all(0.0f)), four_all(1.0f));
+	const Four out_x = x - limb->along_x * t;
+	const Four out_y = y - limb->along_y * t;
+	const Four out_z = z - limb->along_z * t;
+	return four_more(out_x * out_x + out_y * out_y + out_z * out_z, limb->reach);
+}
+
+// Marks the places of a group that are farther from where the player's limbs were than those move from one picture to the next.
+static void find_far(const Outline *outline, uint32_t group, uint8_t far[OUTLINE_PLACES])
+{
+	WideLimb limbs[OUTLINE_LIMBS];
+	for (uint32_t i = 0; i < outline->limbs; i++)
+		widen(&outline->limb[i], &limbs[i]);
+	const Eight its = eight_all((uint16_t)group);
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place += 16) {
+		const Eight first = eight_same(eight_load(&outline->group[place]), its);
+		const Eight last = eight_same(eight_load(&outline->group[place + 8]), its);
+		Sixteen out = sixteen_of(first, last);
+		if (sixteen_any(out)) {
+			FourBits a = four_whether(true), b = a, c = a, d = a;
+			for (uint32_t i = 0; i < outline->limbs; i++) {
+				a &= out_of_reach(&limbs[i], outline, place);
+				b &= out_of_reach(&limbs[i], outline, place + 4);
+				c &= out_of_reach(&limbs[i], outline, place + 8);
+				d &= out_of_reach(&limbs[i], outline, place + 12);
+			}
+			out &= sixteen_of(eight_of(a, b), eight_of(c, d));
+		}
+		sixteen_store(out, &far[place]);
+	}
+}
+
 // Parts the player from whoever or whatever has come to touch them: what is farther from where their limbs were than a limb
 // moves from one picture to the next goes into a group of its own. Returns how many groups there are now.
 static uint32_t part_from_others(Outline *outline, Group *groups, uint32_t count, uint32_t player)
@@ -642,32 +882,25 @@ static uint32_t part_from_others(Outline *outline, Group *groups, uint32_t count
 	const bool newer = whole->before * 10 < whole->count * 7;
 	if (!outline->limbs || (!larger && !newer) || count + 1 >= GROUPS_MAX)
 		return count;
-	float left;
-	float right;
-	float unused;
-	depth_place(0.0f, 0.0f, 1.0f, &left, &unused, &unused);
-	depth_place(1.0f, 0.0f, 1.0f, &right, &unused, &unused);
-	Group theirs = { .least = { 1e9f, 1e9f, 1e9f }, .most = { -1e9f, -1e9f, -1e9f } };
-	Group other = theirs;
+	static _Alignas(16) uint8_t far[OUTLINE_PLACES];
+	find_far(outline, player, far);
+	// Theirs from the front of the list on, and the others' from its back.
+	uint16_t *const places = outline->queue;
+	uint32_t near = 0;
+	uint32_t others = OUTLINE_PLACES;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (outline->group[place] != player)
-			continue;
-		const bool far = off_limbs(outline, vec(outline->x[place], outline->y[place], outline->z[place])) > LIMB_MOVES;
-		take_in(far ? &other : &theirs, outline, place, left - right);
-		outline->queue[place] = far;
+		if (outline->group[place] == player)
+			places[far[place] ? --others : near++] = (uint16_t)place;
 	}
 	// All of it is somewhere else: then it is they who have moved, or never were where they were thought to be.
-	if (!other.count || !theirs.count)
+	if (!near || others == OUTLINE_PLACES)
 		return count;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (outline->group[place] == player && outline->queue[place])
-			outline->group[place] = (uint16_t)(count + 1);
-	}
-	other.farther = whole->farther;
-	theirs.farther = whole->farther;
-	theirs.nearer = whole->nearer;
-	other.level = whole->level;
-	theirs.level = whole->level;
+	Group theirs = { .farther = whole->farther, .nearer = whole->nearer, .level = whole->level };
+	Group other = { .farther = whole->farther, .level = whole->level };
+	take_in(&theirs, outline, places, near, place_width());
+	take_in(&other, outline, &places[others], OUTLINE_PLACES - others, place_width());
+	for (uint32_t i = others; i < OUTLINE_PLACES; i++)
+		outline->group[places[i]] = (uint16_t)(count + 1);
 	groups[player] = theirs;
 	groups[count + 1] = other;
 	return count + 1;
@@ -780,46 +1013,122 @@ static void look_below(const Outline *outline, const uint8_t lowest[DEPTH_COLUMN
 	*floor = under * 5 > all * 3;
 }
 
+// The row below the lowest place of each column that is the player's, or 0; and the first and the last of the columns that they are in.
+static void find_columns(Outline *outline, uint8_t lowest[DEPTH_COLUMNS])
+{
+	const Sixteen none = sixteen_all(0);
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		Sixteen below = none;
+		for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+			const Sixteen theirs = sixteen_more(sixteen_load(&outline->player[row * DEPTH_COLUMNS + column]), none);
+			below = sixteen_pick(theirs, sixteen_all((uint8_t)(row + 1)), below);
+		}
+		sixteen_store(below, &lowest[column]);
+	}
+	outline->first = 0;
+	while (outline->first < DEPTH_COLUMNS && !lowest[outline->first])
+		outline->first++;
+	outline->last = DEPTH_COLUMNS - 1;
+	while (outline->last > 0 && !lowest[outline->last])
+		outline->last--;
+}
+
+// Which of eight places are in one of some groups; `some` has the number of each eight times.
+static inline Eight in_any(Eight group, const Eight *some, uint32_t count)
+{
+	Eight in = eight_all(0);
+	for (uint32_t i = 0; i < count; i++)
+		in |= eight_same(group, some[i]);
+	return in;
+}
+
+// What the player's places are together, four sums, least ones and most ones side by side.
+typedef struct {
+	Four x, y, z;
+	Four least_x, least_y, least_z;
+	Four most_x, most_y, most_z;
+} Span;
+
+// Takes in those of four places that are the player's. Returns which step of the heights each of them is in, TALLS for the others.
+static inline FourBits span_four(Span *span, const Outline *outline, uint32_t place, FourBits theirs)
+{
+	const Four far = four_all(1e9f);
+	const Four x = four_load(&outline->x[place]);
+	const Four y = four_load(&outline->y[place]);
+	const Four z = four_load(&outline->z[place]);
+	span->x += four_only(x, theirs);
+	span->y += four_only(y, theirs);
+	span->z += four_only(z, theirs);
+	span->least_x = four_least(span->least_x, four_pick(theirs, x, far));
+	span->least_y = four_least(span->least_y, four_pick(theirs, y, far));
+	span->least_z = four_least(span->least_z, four_pick(theirs, z, far));
+	span->most_x = four_most(span->most_x, four_pick(theirs, x, -far));
+	span->most_y = four_most(span->most_y, four_pick(theirs, y, -far));
+	span->most_z = four_most(span->most_z, four_pick(theirs, z, -far));
+	const Four tall = four_least(four_most(y * four_all(100.0f) + four_all(TALLS_BELOW), four_all(0.0f)), four_all(TALLS - 1));
+	return four_whole(four_pick(theirs, tall, four_all(TALLS)));
+}
+
+static Vec first_three(Four of)
+{
+	_Alignas(16) float each[4];
+	four_store(of, each);
+	return vec(each[0], each[1], each[2]);
+}
+
 static void mark_player(Outline *outline, const Group *groups, uint32_t count, uint32_t player, bool new)
 {
-	bool is[GROUPS_MAX] = { false };
-	for (uint32_t i = 1; i <= count; i++)
-		is[i] = i == player || belongs(outline, &groups[i], &groups[player], new);
-	uint32_t talls[TALLS] = { 0 };
-	uint8_t lowest[DEPTH_COLUMNS] = { 0 };
-	Vec sum = vec(0.0f, 0.0f, 0.0f);
-	outline->least = vec(1e9f, 1e9f, 1e9f);
-	outline->most = vec(-1e9f, -1e9f, -1e9f);
-	outline->count = 0;
+	Eight theirs[GROUPS_MAX];
+	uint32_t many = 0;
+	float area = 0.0f;
+	for (uint32_t i = 1; i <= count; i++) {
+		if (i != player && !belongs(outline, &groups[i], &groups[player], new))
+			continue;
+		theirs[many++] = eight_all((uint16_t)i);
+		area += groups[i].area;
+	}
+	const Four none = four_all(0.0f);
+	const Four far = four_all(1e9f);
+	Span span = { none, none, none, far, far, far, -far, -far, -far };
+	Eight found = eight_all(0);
+	uint32_t talls[TALLS + 1] = { 0 };
 	outline->top_cut = false;
 	outline->low_cut = false;
-	outline->first = DEPTH_COLUMNS;
-	outline->last = 0;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		const uint32_t group = outline->group[place];
-		outline->player[place] = group && group <= count && is[group];
-		if (!outline->player[place])
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		_Alignas(16) uint32_t steps[DEPTH_COLUMNS];
+		uint32_t some = 0;
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const uint32_t place = row * DEPTH_COLUMNS + column;
+			const Eight first = in_any(eight_load(&outline->group[place]), theirs, many);
+			const Eight last = in_any(eight_load(&outline->group[place + 8]), theirs, many);
+			const Sixteen all = sixteen_of(first, last);
+			sixteen_store(all & sixteen_all(1), &outline->player[place]);
+			if (!sixteen_any(all))
+				continue;
+			found -= first;
+			found -= last;
+			four_store_bits(span_four(&span, outline, place, eight_first_which(first)), &steps[some]);
+			four_store_bits(span_four(&span, outline, place + 4, eight_last_which(first)), &steps[some + 4]);
+			four_store_bits(span_four(&span, outline, place + 8, eight_first_which(last)), &steps[some + 8]);
+			four_store_bits(span_four(&span, outline, place + 12, eight_last_which(last)), &steps[some + 12]);
+			some += 16;
+		}
+		if (!some)
 			continue;
-		const Vec at = vec(outline->x[place], outline->y[place], outline->z[place]);
-		outline->count++;
-		sum = vec_add(sum, at);
-		outline->least = vec(fminf(outline->least.x, at.x), fminf(outline->least.y, at.y), fminf(outline->least.z, at.z));
-		outline->most = vec(fmaxf(outline->most.x, at.x), fmaxf(outline->most.y, at.y), fmaxf(outline->most.z, at.z));
-		const float tall = at.y * 100.0f + TALLS_BELOW;
-		talls[tall <= 0.0f ? 0 : tall >= TALLS - 1 ? TALLS - 1 : (uint32_t)tall]++;
-		outline->top_cut = outline->top_cut || place < 2 * DEPTH_COLUMNS;
-		outline->low_cut = outline->low_cut || place >= (DEPTH_ROWS - 2) * DEPTH_COLUMNS;
-		const uint32_t column = place % DEPTH_COLUMNS;
-		outline->first = column < outline->first ? column : outline->first;
-		outline->last = column > outline->last ? column : outline->last;
-		lowest[column] = (uint8_t)(place / DEPTH_COLUMNS + 1);
+		count_alike(steps, some, talls);
+		outline->top_cut = outline->top_cut || row < 2;
+		outline->low_cut = outline->low_cut || row >= DEPTH_ROWS - 2;
 	}
-	outline->area = 0.0f;
-	for (uint32_t i = 1; i <= count; i++)
-		outline->area += is[i] ? groups[i].area : 0.0f;
+	outline->count = eight_total(found);
+	outline->area = area;
+	const Vec sum = first_three(four_sums(span.x, span.y, span.z, none));
 	outline->middle = vec_scale(sum, 1.0f / (float)(outline->count ? outline->count : 1));
+	outline->least = first_three(four_leasts(span.least_x, span.least_y, span.least_z, none));
+	outline->most = first_three(four_mosts(span.most_x, span.most_y, span.most_z, none));
 	outline->top = height_past(talls, outline->count, true);
 	outline->low = height_past(talls, outline->count, false);
+	_Alignas(16) uint8_t lowest[DEPTH_COLUMNS];
+	find_columns(outline, lowest);
 	bool hides;
 	look_below(outline, lowest, &hides, &outline->stands);
 	outline->legs_hidden_for = new ? 0 : outline->legs_hidden_for;
@@ -829,44 +1138,100 @@ static void mark_player(Outline *outline, const Group *groups, uint32_t count, u
 		outline->legs_hidden_for--;
 }
 
+// Those of eight places that are in one of some groups, and aren't the player's, get another instead.
+static inline void regroup(uint16_t *groups, Eight player, const Eight *some, const Eight *instead, uint32_t count)
+{
+	const Eight none = eight_all(0);
+	const Eight group = eight_load(groups);
+	Eight now = none;
+	for (uint32_t i = 0; i < count; i++)
+		now |= eight_same(group, some[i]) & instead[i];
+	now &= eight_same(player, none);
+	eight_store(eight_pick(eight_more(now, none), now, group), groups);
+}
+
 // Marks the places of those who look like a person and aren't the player, and of whatever has come to stand before a room that
 // is known: none of it is the room, wherever that isn't known yet. But only what is both is somebody: else it may be a tree that
 // has stood there from the first picture on.
 static void mark_others(Outline *outline, const Group *groups, uint32_t count)
 {
-	uint16_t is[GROUPS_MAX] = { 0 };
-	bool any = false;
+	Eight others[GROUPS_MAX];
+	Eight are[GROUPS_MAX];
+	uint32_t many = 0;
 	for (uint32_t i = 1; i <= count; i++) {
 		if (groups[i].area <= 0.08f)
 			continue;
 		const Group whole = whole_of(groups, count, i);
 		const bool person = like_a_person(outline, &whole);
 		const bool came = person ? whole.ahead * 2 > whole.count : groups[i].ahead * 2 > groups[i].count;
-		is[i] = person && came ? OUTLINE_SOMEBODY : person || came ? OUTLINE_THING : 0;
-		any = any || is[i];
+		if (!person && !came)
+			continue;
+		others[many] = eight_all((uint16_t)i);
+		are[many++] = eight_all(person && came ? OUTLINE_SOMEBODY : OUTLINE_THING);
 	}
-	for (uint32_t place = 0; any && place < OUTLINE_PLACES; place++) {
-		const uint32_t group = outline->group[place];
-		if (group && group <= count && is[group] && !outline->player[place])
-			outline->group[place] = is[group];
+	for (uint32_t place = 0; many && place < OUTLINE_PLACES; place += 16) {
+		const Sixteen player = sixteen_load(&outline->player[place]);
+		regroup(&outline->group[place], sixteen_first(player), others, are, many);
+		regroup(&outline->group[place + 8], sixteen_last(player), others, are, many);
 	}
 }
 
-// Whether the player was at a place's distance here, or hardly beside it, when they were last seen to move: at the edge of
-// whatever stands before something else the sensor says now the one and now the other.
-static bool was_here(const Outline *outline, uint32_t place)
+static inline Eight reaches(Eight mm, Eight from, Eight span)
+{
+	return ~eight_more(mm - from, span);
+}
+
+// The largest reading that may be of the same thing as a lesser one: that which is just its own slack larger. By the root of a
+// square equation, whose other one is beyond anything that the sensor says.
+static inline FourBits farthest_alike(Four mm)
+{
+	const Four past = mm + four_all(SLACK_LEAST);
+	const Four square = four_all(1.0f) - past * four_all(4.0f * SLACK_GROWS);
+	return four_whole((past + past) * four_over(four_all(1.0f) + square * four_over_root(square)));
+}
+
+// Whether the player was at the distances of eight places here, or hardly beside them, when they were last seen to move: at the
+// edge of whatever stands before something else the sensor says now the one and now the other.
+static inline Eight were_here(const Outline *outline, uint32_t row, uint32_t column)
 {
 	enum { BESIDE = 2 };
-	const uint32_t mm = outline->mm[place];
-	const int32_t column = (int32_t)(place % DEPTH_COLUMNS);
-	const int32_t row = (int32_t)(place / DEPTH_COLUMNS);
-	for (int32_t y = row - BESIDE; y <= row + BESIDE; y++) {
-		for (int32_t x = column - BESIDE; x <= column + BESIDE; x++) {
-			if (x >= 0 && y >= 0 && x < DEPTH_COLUMNS && y < DEPTH_ROWS && same(mm, outline->next[(uint32_t)(y * DEPTH_COLUMNS + x)]))
-				return true;
-		}
+	const Eight none = eight_all(0);
+	const Eight mm = eight_load(&outline->mm[row * DEPTH_COLUMNS + column]);
+	const Four first = four_from_whole(eight_first(mm));
+	const Four last = four_from_whole(eight_last(mm));
+	const Eight from = mm - eight_of(four_whole(slack(first)), four_whole(slack(last)));
+	const Eight span = eight_of(farthest_alike(first), farthest_alike(last)) - from;
+	Eight were = none;
+	for (uint32_t y = row < BESIDE ? 0 : row - BESIDE; y <= row + BESIDE && y < DEPTH_ROWS; y++) {
+		const uint16_t *const next = &outline->next[y * DEPTH_COLUMNS + column];
+		const Eight before = column > 0 ? eight_load(next - 8) : none;
+		const Eight here = eight_load(next);
+		const Eight after = column + 8 < DEPTH_COLUMNS ? eight_load(next + 8) : none;
+		were |= reaches(here, from, span) | reaches(eight_slid(before, here, 6), from, span) |
+			reaches(eight_slid(before, here, 7), from, span) | reaches(eight_slid(here, after, 1), from, span) |
+			reaches(eight_slid(here, after, 2), from, span);
 	}
-	return false;
+	return were;
+}
+
+// Of the player's places, those that are as far off as when the player was last seen to move, how far all of these are now and
+// were then, and those that are where something else was.
+typedef struct {
+	Eight stayed, moved;
+	FourBits now, then;
+} Stays;
+
+static inline void watch_eight(const Outline *outline, uint32_t row, uint32_t column, Eight theirs, Stays *stays)
+{
+	const Eight mm = eight_load(&outline->mm[row * DEPTH_COLUMNS + column]);
+	const Eight next = eight_load(&outline->next[row * DEPTH_COLUMNS + column]);
+	const Eight stayed = theirs & same(mm, next);
+	stays->stayed -= stayed;
+	stays->now += eight_first(mm & stayed) + eight_last(mm & stayed);
+	stays->then += eight_first(next & stayed) + eight_last(next & stayed);
+	const Eight elsewhere = theirs & ~stayed;
+	if (eight_any(elsewhere))
+		stays->moved -= elsewhere & ~were_here(outline, row, column);
 }
 
 // Whether the player has moved since that was last seen: a quarter of them is where something else was, or nothing. Even
@@ -876,22 +1241,21 @@ static void watch_still(Outline *outline, bool new)
 	// Once the room has been forgotten, so has where they were when they moved last; and that is no longer where a sensor that is
 	// turned sees them.
 	const bool first = outline->pictures == 0 || outline->turns;
-	uint32_t moved = 0;
-	int32_t nearer = 0;
-	uint32_t stayed = 0;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (!outline->player[place])
-			continue;
-		if (same(outline->mm[place], outline->next[place])) {
-			nearer += (int32_t)outline->next[place] - (int32_t)outline->mm[place];
-			stayed++;
-		} else {
-			moved += !was_here(outline, place);
+	const Eight none = eight_all(0);
+	Stays stays = { none, none, eight_first(none), eight_first(none) };
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const Sixteen theirs = sixteen_load(&outline->player[row * DEPTH_COLUMNS + column]);
+			if (!sixteen_any(theirs))
+				continue;
+			watch_eight(outline, row, column, eight_more(sixteen_first(theirs), none), &stays);
+			watch_eight(outline, row, column + 8, eight_more(sixteen_last(theirs), none), &stays);
 		}
 	}
-	const bool moves = !first && moved * 4 > outline->count;
+	const uint32_t stayed = eight_total(stays.stayed);
+	const float nearer_now = (float)(int32_t)(four_total(stays.then) - four_total(stays.now)) / (float)(stayed ? stayed : 1);
+	const bool moves = !first && eight_total(stays.moved) * 4 > outline->count;
 	outline->since = new ? 0 : outline->since + 1;
-	const float nearer_now = (float)nearer / (float)(stayed ? stayed : 1);
 	outline->sways = new || moves || first ? 0.0f : outline->sways + 0.2f * (nearer_now - outline->sways);
 	outline->alive = !new && (outline->alive || moves || fabsf(outline->sways) > SWAYS_LEAST);
 	const bool sways = fabsf(outline->sways - outline->swayed) > SWAYS_LEAST;
@@ -922,9 +1286,10 @@ static void give_back(Outline *outline)
 
 static void raise(Outline *outline, float by)
 {
+	const Four all = four_all(by);
 	outline->high += by;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)
-		outline->y[place] += by;
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place += 4)
+		four_store(four_load(&outline->y[place]) + all, &outline->y[place]);
 	outline->middle.y += by;
 	outline->least.y += by;
 	outline->most.y += by;
@@ -965,92 +1330,131 @@ static void stand_on_floor(Outline *outline)
 	}
 }
 
-// Whether a room of which nothing was known shows itself at a place, and not somebody who passes before it: it is the floor,
-// or farther off than the player.
-static bool shows_room(const Outline *outline, uint32_t place)
+// What is the same for every place while the room is learnt. A room of which nothing was known shows itself at a place, and not
+// somebody who passes before it, where that is the floor, or farther off than the player; the floor counts only where it is known
+// to be: all bits or none.
+typedef struct {
+	Four farther;
+	FourBits floor;
+} Shows;
+
+static inline FourBits shows_room(const Shows *shows, const float *y, const float *z)
 {
-	const float far = -outline->z[place];
-	return far > (outline->seen ? 0.2f - outline->least.z : SILENT_FROM) ||
-		(outline->floor != FLOOR_SUPPOSED && outline->y[place] < FLOOR_THICK);
+	return four_more(shows->farther, four_load(z)) | (shows->floor & four_more(four_all(FLOOR_THICK), four_load(y)));
 }
 
-static void learn_place(Outline *outline, uint32_t place)
+// What eight places learn, those of them that are to; `theirs` may be hidden by the player, and `silent` is outline->silent's.
+// Each step is taken for all of them and kept where it holds.
+static inline void learn_eight(Outline *outline, uint32_t place, const Shows *shows, Eight learnt, Eight theirs, Eight *silent)
 {
-	const uint32_t mm = outline->mm[place];
-	const uint32_t room = outline->room[place];
-	if (!mm) {
-		// Above or below the player it may be they who say nothing, by what they wear.
-		const uint32_t column = place % DEPTH_COLUMNS;
-		const bool theirs = outline->seen && column + 2 >= outline->first && column <= outline->last + 2;
-		if (room != OUTLINE_SILENT && !theirs && ++outline->silent[place] >= (room ? WAIT_SILENCED : WAIT_SILENT)) {
-			outline->room[place] = OUTLINE_SILENT;
-			outline->next[place] = 0;
-			outline->stood[place] = 0;
-			outline->silent[place] = 0;
+	const Eight none = eight_all(0);
+	const Eight one = eight_all(1);
+	const Eight nothing = eight_all(OUTLINE_SILENT);
+	const Eight mm = eight_load(&outline->mm[place]);
+	const Eight room = eight_load(&outline->room[place]);
+	const Eight next = eight_load(&outline->next[place]);
+	const Eight stood = eight_load(&outline->stood[place]);
+	const Eight group = eight_load(&outline->group[place]);
+	const Eight says = learnt & eight_more(mm, none);
+	const Eight known = eight_more(room, none);
+	const Eight still = eight_same(room, nothing);
+
+	// Nothing is said. Above or below the player it may be they who say nothing, by what they wear.
+	const Eight longer = learnt & ~says & ~still & ~theirs;
+	const Eight waited = *silent + (longer & one);
+	const Eight silenced = longer & ~eight_more(eight_pick(known, eight_all(WAIT_SILENCED), eight_all(WAIT_SILENT)), waited);
+	*silent = waited & ~(says | silenced);
+
+	// It is the room as it was, or a little nearer or farther: a sixteenth of that is taken.
+	const Eight as_was = says & known & ~still & same(mm, room);
+	const Eight smoothed = room + ((mm - room + eight_all(256 * 16 + 8)) >> 4) - eight_all(256);
+
+	// Something else, which was there in the last picture, too, and stays.
+	const Eight again = says & ~as_was & eight_more(next, none) & same(mm, next);
+	const Eight others = eight_same(group, eight_all(OUTLINE_SOMEBODY)) | eight_same(group, eight_all(OUTLINE_THING));
+	const Eight shown = eight_of(shows_room(shows, &outline->y[place], &outline->z[place]),
+		shows_room(shows, &outline->y[place + 4], &outline->z[place + 4]));
+	const Eight farther = eight_pick(still, shown, eight_more(mm, room));
+	const Eight nearer = eight_all(WAIT_NEARER);
+	const Eight wait = eight_pick(known, eight_pick(farther, eight_all(WAIT_FARTHER), nearer),
+		eight_pick(others, nearer, eight_all(WAIT_FIRST)));
+	const Eight longer_stood = stood + one;
+	const Eight taken = again & ~eight_more(wait, longer_stood);
+	const Eight new = says & ~as_was & ~again;
+
+	const Eight room_now = eight_pick(as_was, smoothed, eight_pick(taken, mm, room)) | silenced;
+	eight_store(room_now, &outline->room[place]);
+	eight_store(eight_pick(new, mm, next) & ~silenced, &outline->next[place]);
+	eight_store(eight_pick(again, longer_stood, stood) & ~(as_was | new | taken | silenced), &outline->stood[place]);
+}
+
+// Marks what is marked, and whatever lies right beside, above or below that.
+static void grow(const uint8_t from[OUTLINE_PLACES], uint8_t to[OUTLINE_PLACES])
+{
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		const uint8_t *const line = &from[row * DEPTH_COLUMNS];
+		const uint8_t *const above = row > 0 ? line - DEPTH_COLUMNS : line;
+		const uint8_t *const below = row + 1 < DEPTH_ROWS ? line + DEPTH_COLUMNS : line;
+		Sixteen before = sixteen_all(0);
+		Sixteen here = sixteen_load(line);
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const Sixteen after = column + 16 < DEPTH_COLUMNS ? sixteen_load(&line[column + 16]) : sixteen_all(0);
+			const Sixteen beside = sixteen_slid(before, here, 15) | sixteen_slid(here, after, 1);
+			sixteen_store(here | beside | sixteen_load(&above[column]) | sixteen_load(&below[column]),
+				&to[row * DEPTH_COLUMNS + column]);
+			before = here;
+			here = after;
 		}
-		return;
-	}
-	outline->silent[place] = 0;
-	if (room && room != OUTLINE_SILENT && same(mm, room)) {
-		outline->room[place] = (uint16_t)((room * 15 + mm + 8) / 16);
-		outline->stood[place] = 0;
-		return;
-	}
-	if (!outline->next[place] || !same(mm, outline->next[place])) {
-		outline->next[place] = (uint16_t)mm;
-		outline->stood[place] = 0;
-		return;
-	}
-	const bool farther = room == OUTLINE_SILENT ? shows_room(outline, place) : mm > room;
-	const bool others = outline->group[place] == OUTLINE_SOMEBODY || outline->group[place] == OUTLINE_THING;
-	const uint32_t wait = !room && !others ? WAIT_FIRST : room && farther ? WAIT_FARTHER : WAIT_NEARER;
-	if (++outline->stood[place] >= wait) {
-		outline->room[place] = (uint16_t)mm;
-		outline->stood[place] = 0;
 	}
 }
 
-// The room, wherever the player isn't, nor beside them, where the sensor says now this and now that.
+// The room, wherever the player isn't, nor within two steps of them, where the sensor says now this and now that.
 static void learn_room(Outline *outline)
 {
-	enum { BESIDE = 3 };
+	const Eight none = eight_all(0);
+	// The queue has done its work, and has room for twice as many marks as there are places.
 	uint8_t *const beside = (uint8_t *)outline->queue;
-	// The last place's steps are kept in hand: the console's processor is slow to read what it has only just written.
-	uint32_t last = BESIDE;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		uint32_t steps = outline->player[place] ? 0 : BESIDE;
-		if (steps && place % DEPTH_COLUMNS && last + 1u < steps)
-			steps = last + 1u;
-		if (steps && place >= DEPTH_COLUMNS && beside[place - DEPTH_COLUMNS] + 1u < steps)
-			steps = beside[place - DEPTH_COLUMNS] + 1u;
-		beside[place] = (uint8_t)steps;
-		last = steps;
+	uint8_t *const near = &beside[OUTLINE_PLACES];
+	grow(outline->player, beside);
+	grow(beside, near);
+	_Alignas(16) uint16_t theirs[DEPTH_COLUMNS];
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++)
+		theirs[column] = outline->seen && column + 2 >= outline->first && column <= outline->last + 2 ? UINT16_MAX : 0;
+	const Shows shows = { four_all(outline->seen ? outline->least.z - 0.2f : -SILENT_FROM),
+		four_whether(outline->floor != FLOOR_SUPPOSED) };
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const uint32_t place = row * DEPTH_COLUMNS + column;
+			const Sixteen left_out = sixteen_load(&near[place]);
+			const Sixteen silent = sixteen_load(&outline->silent[place]);
+			Eight first = sixteen_first(silent);
+			Eight last = sixteen_last(silent);
+			learn_eight(outline, place, &shows, eight_same(sixteen_first(left_out), none), eight_load(&theirs[column]), &first);
+			learn_eight(outline, place + 8, &shows, eight_same(sixteen_last(left_out), none), eight_load(&theirs[column + 8]),
+				&last);
+			sixteen_store(sixteen_of(first, last), &outline->silent[place]);
+		}
 	}
-	last = BESIDE;
-	for (uint32_t place = OUTLINE_PLACES; place-- > 0;) {
-		uint32_t steps = beside[place];
-		if (steps && place % DEPTH_COLUMNS != DEPTH_COLUMNS - 1 && last + 1u < steps)
-			steps = last + 1u;
-		if (steps && place + DEPTH_COLUMNS < OUTLINE_PLACES && beside[place + DEPTH_COLUMNS] + 1u < steps)
-			steps = beside[place + DEPTH_COLUMNS] + 1u;
-		beside[place] = (uint8_t)steps;
-		last = steps;
-		if (steps == BESIDE)
-			learn_place(outline, place);
-	}
+}
+
+// Which of eight of the player's places show something else now: it has come before them, or they have gone. Adds up in `said`
+// how many say anything.
+static inline Eight have_gone(Eight before, Eight now, Eight *said)
+{
+	const Eight says = eight_more(now, eight_all(0));
+	*said -= says;
+	return eight_more(now, before + eight_all(FARTHER_MOST)) | (says & eight_more(before, now + eight_all(NEARER_MOST)));
 }
 
 bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 {
-	uint32_t said = 0;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		const uint32_t before = outline->mm[place];
-		const uint32_t now = mm[place];
-		said += now != 0;
-		if (now > before + FARTHER_MOST || (now && now + NEARER_MOST < before))
-			outline->player[place] = 0;
+	Eight said = eight_all(0);
+	for (uint32_t place = 0; place < OUTLINE_PLACES; place += 16) {
+		const Eight first = have_gone(eight_load(&outline->mm[place]), eight_load_loose(&mm[place]), &said);
+		const Eight last = have_gone(eight_load(&outline->mm[place + 8]), eight_load_loose(&mm[place + 8]), &said);
+		sixteen_store(sixteen_load(&outline->player[place]) & ~sixteen_of(first, last), &outline->player[place]);
 	}
-	outline->dark = said < SAID_LEAST;
+	outline->dark = eight_total(said) < SAID_LEAST;
 	if (outline->dark) {
 		outline->seen = false;
 		outline->unseen++;
@@ -1115,6 +1519,28 @@ bool outline_take(Outline *outline, const uint16_t mm[OUTLINE_PLACES], Vec up)
 	outline->stood_for += outline->stood_for < STOOD_LEAST;
 	outline->pictures++;
 	return outline->seen;
+}
+
+void outline_columns(const Outline *outline, OutlineColumns *columns)
+{
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+		float across;
+		float unused;
+		depth_place((float)column, 0.0f, 1.0f, &across, &unused, &unused);
+		columns->x[column] = across * outline->right.x;
+		columns->y[column] = across * outline->up.x;
+		columns->z[column] = -across * outline->away.x;
+	}
+}
+
+Vec outline_row(const Outline *outline, uint32_t row)
+{
+	float unused;
+	float upward;
+	float ahead;
+	depth_place(0.0f, (float)row, 1.0f, &unused, &upward, &ahead);
+	return vec(upward * outline->right.y + ahead * outline->right.z, upward * outline->up.y + ahead * outline->up.z,
+		-upward * outline->away.y - ahead * outline->away.z);
 }
 
 Vec outline_place(const Outline *outline, uint32_t column, uint32_t row, float mm)

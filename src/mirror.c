@@ -3,6 +3,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "four.h"
+
 enum {
 	// How far the smoothing reaches, places each way.
 	REACH = 2,
@@ -43,26 +45,38 @@ static uint32_t most_of(uint32_t a, uint32_t b)
 	return a > b ? a : b;
 }
 
+static bool any_in(const Outline *outline, uint32_t row)
+{
+	Sixteen any = sixteen_all(0);
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16)
+		any |= sixteen_load(&outline->player[row * DEPTH_COLUMNS + column]);
+	return sixteen_any(any);
+}
+
 // The part of the picture that the player is in, with room for the smoothing. False if they aren't in it at all.
 static bool find_part(const Outline *outline, uint32_t part[4])
 {
-	part[0] = DEPTH_COLUMNS;
-	part[1] = 0;
-	part[2] = DEPTH_ROWS;
-	part[3] = 0;
-	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
-		const uint8_t *const player = &outline->player[row * DEPTH_COLUMNS];
-		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
-			if (!player[column])
-				continue;
-			part[0] = least_of(part[0], column);
-			part[1] = most_of(part[1], column);
-			part[2] = least_of(part[2], row);
-			part[3] = row;
-		}
+	_Alignas(16) uint8_t columns[DEPTH_COLUMNS];
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		Sixteen any = sixteen_all(0);
+		for (uint32_t row = 0; row < DEPTH_ROWS; row++)
+			any |= sixteen_load(&outline->player[row * DEPTH_COLUMNS + column]);
+		sixteen_store(any, &columns[column]);
 	}
-	if (part[0] > part[1])
+	part[0] = 0;
+	while (part[0] < DEPTH_COLUMNS && !columns[part[0]])
+		part[0]++;
+	if (part[0] == DEPTH_COLUMNS)
 		return false;
+	part[1] = DEPTH_COLUMNS - 1;
+	while (!columns[part[1]])
+		part[1]--;
+	part[2] = 0;
+	while (!any_in(outline, part[2]))
+		part[2]++;
+	part[3] = DEPTH_ROWS - 1;
+	while (!any_in(outline, part[3]))
+		part[3]--;
 	part[0] -= least_of(part[0], REACH);
 	part[1] = least_of(part[1] + REACH, DEPTH_COLUMNS - 1);
 	part[2] -= least_of(part[2], REACH);
@@ -70,122 +84,285 @@ static bool find_part(const Outline *outline, uint32_t part[4])
 	return true;
 }
 
-// Each place with its neighbours along one way, `step` places apart, the nearer ones the more. Beyond the edge is nothing.
-static void smooth_line(const float *from, float *to, uint32_t count, uint32_t step)
+// Four places with their neighbours along one way, the nearer ones the more.
+static inline Four smooth(Four second_before, Four before, Four here, Four after, Four second_after)
 {
-	static const float weights[REACH + 1] = { 0.375f, 0.25f, 0.0625f };
-	for (uint32_t i = 0; i < count; i++) {
-		float sum = from[i * step] * weights[0];
-		for (uint32_t off = 1; off <= REACH; off++) {
-			sum += i >= off ? from[(i - off) * step] * weights[off] : 0.0f;
-			sum += i + off < count ? from[(i + off) * step] * weights[off] : 0.0f;
-		}
-		to[i * step] = sum;
+	return here * four_all(0.375f) + (before + after) * four_all(0.25f) + (second_before + second_after) * four_all(0.0625f);
+}
+
+static inline Four smooth_across(Four before, Four here, Four after)
+{
+	return smooth(four_slid(before, here, 2), four_slid(before, here, 3), here, four_slid(here, after, 1),
+		four_slid(here, after, 2));
+}
+
+static inline Four smooth_down(const float *here)
+{
+	return smooth(four_load(here - 2 * DEPTH_COLUMNS), four_load(here - DEPTH_COLUMNS), four_load(here),
+		four_load(here + DEPTH_COLUMNS), four_load(here + 2 * DEPTH_COLUMNS));
+}
+
+// Smooths a row of the picture along itself: which share of its places is the player's, and how far off these are, together.
+static void smooth_row(MirrorMaker *maker, const Outline *outline, uint32_t row)
+{
+	const Four none = four_all(0.0f);
+	const Four one = four_all(1.0f);
+	// How far off the player's places are, and 0 for the others and for four beyond the row.
+	_Alignas(16) float line[DEPTH_COLUMNS + 4];
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		const uint32_t place = row * DEPTH_COLUMNS + column;
+		const Sixteen player = sixteen_load(&outline->player[place]);
+		const Eight first = eight_load(&outline->mm[place]) & eight_more(sixteen_first(player), eight_all(0));
+		const Eight last = eight_load(&outline->mm[place + 8]) & eight_more(sixteen_last(player), eight_all(0));
+		four_store(four_from_whole(eight_first(first)), &line[column]);
+		four_store(four_from_whole(eight_last(first)), &line[column + 4]);
+		four_store(four_from_whole(eight_first(last)), &line[column + 8]);
+		four_store(four_from_whole(eight_last(last)), &line[column + 12]);
+	}
+	four_store(none, &line[DEPTH_COLUMNS]);
+	float *const share = &maker->share[(row + REACH) * DEPTH_COLUMNS];
+	float *const sum = &maker->sum[(row + REACH) * DEPTH_COLUMNS];
+	Four before = none;
+	Four here = four_load(line);
+	Four theirs_before = none;
+	Four theirs = four_only(one, four_more(here, none));
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 4) {
+		const Four after = four_load(&line[column + 4]);
+		const Four theirs_after = four_only(one, four_more(after, none));
+		four_store(smooth_across(theirs_before, theirs, theirs_after), &share[column]);
+		four_store(smooth_across(before, here, after), &sum[column]);
+		before = here;
+		here = after;
+		theirs_before = theirs;
+		theirs = theirs_after;
 	}
 }
 
-static void smooth_part(float *of, const uint32_t part[4])
+// Takes what the picture says of four places into what is known of them, which fades where the player has gone from. Returns of
+// which it is known how far off they are.
+static inline FourBits take_four(MirrorMaker *maker, uint32_t place, Four share, Four sum)
 {
-	float line[DEPTH_COLUMNS > DEPTH_ROWS ? DEPTH_COLUMNS : DEPTH_ROWS];
-	const uint32_t columns = part[1] - part[0] + 1;
-	const uint32_t rows = part[3] - part[2] + 1;
+	const Four little = four_all(0.01f);
+	const Four was_solid = four_load(&maker->solid[place]);
+	const Four before = four_load(&maker->far[place]);
+	const FourBits says = four_more(share, little);
+	const Four far = sum * four_over(four_most(share, little));
+	const Four moved = far - before;
+	const FourBits same = four_more(was_solid, four_all(0.05f)) & four_more(four_all(ELSEWHERE), four_size(moved));
+	const Four now = four_pick(same, before + four_all(FRESH) * moved, far);
+	four_store(four_pick(says, now, before), &maker->far[place]);
+	const Four fading = was_solid + four_all(FRESH) * (share - was_solid);
+	const Four solid = four_but(fading, four_more(little, fading));
+	four_store(solid, &maker->solid[place]);
+	return says | four_more(solid, four_all(0.0f));
+}
+
+// Places beside the player, where nothing is known of how far off they are, get it from their neighbours: the skin's edge runs
+// out over them. In a row those after a known one get it from that; and where the row begins without one, from the row above, whose
+// places have theirs from the one numbered `from` on. Returns where that is in this row; `end` if nothing is known yet.
+static uint32_t fill_row(float *far, const float *known, uint32_t first, uint32_t end, uint32_t from)
+{
+	uint32_t at = first;
+	while (at < from && known[at] == 0.0f)
+		at++;
+	if (at == end)
+		return end;
+	float carried = known[at] > 0.0f ? far[at] : far[(int32_t)at - DEPTH_COLUMNS];
+	for (uint32_t column = first; column < at; column++)
+		far[column] = carried;
+	for (uint32_t column = at; column < end; column++) {
+		carried = known[column] > 0.0f ? far[column] : carried;
+		far[column] = carried;
+	}
+	return at;
+}
+
+// Takes the picture's part into what is known; `end` is where its columns end, in fours.
+static void take_part(MirrorMaker *maker, const Outline *outline, const uint32_t part[4], uint32_t end)
+{
+	// Above and below the part are neighbours, too, of whom none is the player's.
+	for (uint32_t row = part[2] - least_of(part[2], REACH); row <= part[3] + REACH && row < DEPTH_ROWS; row++)
+		smooth_row(maker, outline, row);
+	uint32_t from = end;
+	uint32_t empty = 0;
 	for (uint32_t row = part[2]; row <= part[3]; row++) {
-		float *const places = &of[row * DEPTH_COLUMNS + part[0]];
-		smooth_line(places, line, columns, 1);
-		memcpy(places, line, columns * sizeof line[0]);
+		const uint32_t place = row * DEPTH_COLUMNS;
+		const uint32_t in_room = place + REACH * DEPTH_COLUMNS;
+		_Alignas(16) float known[DEPTH_COLUMNS];
+		for (uint32_t column = part[0]; column < end; column += 4) {
+			const FourBits which = take_four(maker, place + column, smooth_down(&maker->share[in_room + column]),
+				smooth_down(&maker->sum[in_room + column]));
+			four_store(four_only(four_all(1.0f), which), &known[column]);
+		}
+		from = fill_row(&maker->far[place], known, part[0], end, from);
+		empty += from == end;
 	}
-	for (uint32_t column = part[0]; column <= part[1]; column++) {
-		float *const places = &of[part[2] * DEPTH_COLUMNS + column];
-		for (uint32_t i = 0; i < rows; i++)
-			line[i] = places[i * DEPTH_COLUMNS];
-		float made[DEPTH_COLUMNS > DEPTH_ROWS ? DEPTH_COLUMNS : DEPTH_ROWS];
-		smooth_line(line, made, rows, 1);
-		for (uint32_t i = 0; i < rows; i++)
-			places[i * DEPTH_COLUMNS] = made[i];
+	// The rows above the first of which anything is known have it from that one's end.
+	for (uint32_t row = part[2]; from < end && row < part[2] + empty; row++) {
+		for (uint32_t column = part[0]; column < end; column++)
+			maker->far[row * DEPTH_COLUMNS + column] = maker->far[(part[2] + empty) * DEPTH_COLUMNS + end - 1];
 	}
 }
 
-// Takes the picture's part into what is known, which fades where the player has gone from.
-static void take_part(MirrorMaker *maker, const Outline *outline, const uint32_t part[4])
+// A row of the skin's points: where they are in the room, and how solid each is, 0 to 255; and room for four more, which aren't
+// there and so are 0.
+typedef struct {
+	_Alignas(16) float x[DEPTH_COLUMNS + 4], y[DEPTH_COLUMNS + 4], z[DEPTH_COLUMNS + 4];
+	_Alignas(16) uint32_t solid[DEPTH_COLUMNS + 4];
+} PointRow;
+
+// What all rows come to: how many points show, and how far off these are, all together, in four sums each; and in which columns and
+// rows anything is known to be solid.
+typedef struct {
+	FourBits shown;
+	Four fars;
+	_Alignas(16) uint32_t columns[DEPTH_COLUMNS];
+	uint32_t first_row, last_row;
+} Extent;
+
+static inline Four within(Four share)
 {
-	for (uint32_t row = part[2]; row <= part[3]; row++) {
-		for (uint32_t column = part[0]; column <= part[1]; column++) {
-			const uint32_t place = row * DEPTH_COLUMNS + column;
-			const bool theirs = outline->player[place] && outline->mm[place];
-			maker->share[place] = theirs ? 1.0f : 0.0f;
-			maker->sum[place] = theirs ? (float)outline->mm[place] : 0.0f;
-		}
+	return four_least(four_most(share, four_all(0.0f)), four_all(1.0f));
+}
+
+// Shares of 0 to 1 as whole numbers up to 255.
+static inline FourBits to_bytes(Four share)
+{
+	return four_whole(within(share) * four_all(255.0f) + four_all(0.5f));
+}
+
+// Finds out where the points of a row are and how solid each is.
+static void place_row(const MirrorMaker *maker, const Outline *outline, const OutlineColumns *columns, uint32_t row, uint32_t first,
+	uint32_t end, PointRow *points, Extent *extent)
+{
+	const FourBits none = four_whether(false);
+	const Vec way = outline_row(outline, row);
+	const Four way_x = four_all(way.x);
+	const Four way_y = four_all(way.y);
+	const Four way_z = four_all(way.z);
+	const Four high = four_all(outline->high);
+	FourBits shown = extent->shown;
+	Four fars = extent->fars;
+	FourBits any = none;
+	for (uint32_t column = first; column < end; column += 4) {
+		const Four far = four_load(&maker->far[row * DEPTH_COLUMNS + column]);
+		const Four solid = four_load(&maker->solid[row * DEPTH_COLUMNS + column]);
+		four_store(far * (way_x + four_load(&columns->x[column])), &points->x[column]);
+		four_store(far * (way_y + four_load(&columns->y[column])) + high, &points->y[column]);
+		four_store(far * (way_z + four_load(&columns->z[column])), &points->z[column]);
+		const Four t = within((solid - four_all(EDGE_FROM)) * four_all(1.0f / (EDGE_TO - EDGE_FROM)));
+		const FourBits shows = to_bytes(t * t * (four_all(3.0f) - four_all(2.0f) * t));
+		four_store_bits(shows, &points->solid[column]);
+		const FourBits hidden = four_same(shows, none);
+		// A yes is as good as less one.
+		shown -= ~hidden;
+		fars += four_but(far, hidden);
+		const FourBits known = four_more(solid, four_all(0.0f));
+		four_store_bits(four_load_bits(&extent->columns[column]) | known, &extent->columns[column]);
+		any |= known;
 	}
-	smooth_part(maker->share, part);
-	smooth_part(maker->sum, part);
-	for (uint32_t row = part[2]; row <= part[3]; row++) {
-		for (uint32_t column = part[0]; column <= part[1]; column++) {
-			const uint32_t place = row * DEPTH_COLUMNS + column;
-			const float share = maker->share[place];
-			if (share > 0.01f) {
-				const float far = maker->sum[place] / share;
-				const float before = maker->far[place];
-				const bool same = maker->solid[place] > 0.05f && fabsf(far - before) < ELSEWHERE;
-				maker->far[place] = same ? before + FRESH * (far - before) : far;
-			}
-			maker->solid[place] += FRESH * (share - maker->solid[place]);
-			if (maker->solid[place] < 0.01f)
-				maker->solid[place] = 0.0f;
-		}
+	extent->shown = shown;
+	extent->fars = fars;
+	if (four_any(any)) {
+		extent->first_row = least_of(extent->first_row, row);
+		extent->last_row = row;
 	}
 }
 
-// Places beside the player, where nothing is known of how far off they are, get it from their neighbours: the skin's edge
-// runs out over them.
-static void fill_beside(MirrorMaker *maker, const uint32_t part[4])
+// Four of the room's directions, or places in it.
+typedef struct {
+	Four x, y, z;
+} WideVec;
+
+static inline WideVec wide_at(const PointRow *row, uint32_t column)
 {
-	// What is known holds a share of 1 from here on.
-	for (uint32_t row = part[2]; row <= part[3]; row++) {
-		for (uint32_t column = part[0]; column <= part[1]; column++) {
-			const uint32_t place = row * DEPTH_COLUMNS + column;
-			const bool known = maker->share[place] > 0.01f || maker->solid[place] > 0.0f;
-			const uint32_t from = known ? place : column > part[0] && maker->share[place - 1] == 1.0f ? place - 1
-				: row > part[2] && maker->share[place - DEPTH_COLUMNS] == 1.0f ? place - DEPTH_COLUMNS : OUTLINE_PLACES;
-			maker->share[place] = from < OUTLINE_PLACES ? 1.0f : 0.0f;
-			if (from < OUTLINE_PLACES)
-				maker->far[place] = maker->far[from];
-		}
-	}
-	for (uint32_t row = part[3] + 1; row-- > part[2];) {
-		for (uint32_t column = part[1] + 1; column-- > part[0];) {
-			const uint32_t place = row * DEPTH_COLUMNS + column;
-			if (maker->share[place] == 1.0f)
-				continue;
-			const uint32_t from = column < part[1] && maker->share[place + 1] == 1.0f ? place + 1
-				: row < part[3] && maker->share[place + DEPTH_COLUMNS] == 1.0f ? place + DEPTH_COLUMNS : OUTLINE_PLACES;
-			if (from == OUTLINE_PLACES)
-				continue;
-			maker->share[place] = 1.0f;
-			maker->far[place] = maker->far[from];
-		}
-	}
+	return (WideVec){ four_load(&row->x[column]), four_load(&row->y[column]), four_load(&row->z[column]) };
 }
 
-static uint8_t to_byte(float share)
+static inline WideVec wide_pick(FourBits which, WideVec yes, WideVec no)
 {
-	return share <= 0.0f ? 0 : share >= 1.0f ? 255 : (uint8_t)(share * 255.0f + 0.5f);
+	return (WideVec){ four_pick(which, yes.x, no.x), four_pick(which, yes.y, no.y), four_pick(which, yes.z, no.z) };
 }
 
-// How the light falls on a point, by its neighbours. Those that aren't the player's have no say.
-static uint8_t light_at(const Mirror *mirror, uint32_t column, uint32_t row)
+static inline WideVec wide_less(WideVec a, WideVec b)
 {
-	const MirrorPoint *const here = &mirror->points[row * mirror->columns + column];
-	const MirrorPoint *const left = column > 0 && here[-1].solid ? here - 1 : here;
-	const MirrorPoint *const right = column + 1 < mirror->columns && here[1].solid ? here + 1 : here;
-	const MirrorPoint *const above = row > 0 && here[-(int32_t)mirror->columns].solid ? here - mirror->columns : here;
-	const MirrorPoint *const below = row + 1 < mirror->rows && here[mirror->columns].solid ? here + mirror->columns : here;
-	// The sensor's columns run to the player's left, as they face it; so the one before is farther to the right.
-	const Vec across = vec_sub(left->at, right->at);
-	const Vec upward = vec_sub(above->at, below->at);
-	const Vec out = vec_unit(vec_cross(across, upward), vec(0.0f, 0.0f, 1.0f));
-	const float lit = vec_dot(out, LIGHT);
+	return (WideVec){ a.x - b.x, a.y - b.y, a.z - b.z };
+}
+
+static inline FourBits shown_at(const PointRow *row, uint32_t column)
+{
+	return ~four_same(four_load_bits(&row->solid[column]), four_whether(false));
+}
+
+// How bright the light makes four points, 0 to 1, by the ways between their neighbours.
+static inline Four light_on(WideVec across, WideVec upward)
+{
+	const Four least = four_all(1e-10f);
+	const Four x = across.y * upward.z - across.z * upward.y;
+	const Four y = across.z * upward.x - across.x * upward.z;
+	const Four z = across.x * upward.y - across.y * upward.x;
+	const Four square = x * x + y * y + z * z;
+	const Four over = four_over_root(four_most(square, least));
+	// Where the neighbours don't tell which way the skin looks, it looks towards the sensor.
+	const FourBits tells = four_more(square, least);
+	const Four towards = x * four_all(LIGHT.x) + y * four_all(LIGHT.y) + z * four_all(LIGHT.z);
+	const Four lit = four_pick(tells, towards * over, four_all(LIGHT.z));
+	const Four ahead = four_pick(tells, z * over, four_all(1.0f));
 	// What faces away from the sensor's side lies in a little shade, which draws the edges of what is in front.
-	return to_byte(0.20f + 0.62f * fmaxf(lit, 0.0f) + 0.18f * fmaxf(out.z, 0.0f));
+	return four_all(0.20f) + four_all(0.62f) * four_most(lit, four_all(0.0f)) + four_all(0.18f) * four_most(ahead, four_all(0.0f));
+}
+
+// How bright a point is and how solid, as the four bytes that come after its place in the room.
+static inline FourBits looks_of(FourBits light, FourBits solid)
+{
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	return light << 24 | solid << 16;
+#else
+	return light | solid << 8;
+#endif
+}
+
+static inline void store_points(MirrorPoint *points, WideVec at, FourBits looks)
+{
+	const Four first_xz = four_first(at.x, at.z);
+	const Four last_xz = four_last(at.x, at.z);
+	const Four first_y = four_first(at.y, (Four)looks);
+	const Four last_y = four_last(at.y, (Four)looks);
+	four_store(four_first(first_xz, first_y), (float *)&points[0]);
+	four_store(four_last(first_xz, first_y), (float *)&points[1]);
+	four_store(four_first(last_xz, last_y), (float *)&points[2]);
+	four_store(four_last(last_xz, last_y), (float *)&points[3]);
+}
+
+// Makes the points of a row, with the light on them, by those of the rows above and below. Neighbours that aren't the player's
+// have no say.
+static void light_row(const PointRow *above, const PointRow *here, const PointRow *below, uint32_t first, uint32_t end,
+	MirrorPoint *points)
+{
+	WideVec now = wide_at(here, first);
+	WideVec before = now;
+	FourBits shown_before = four_whether(false);
+	FourBits shown = shown_at(here, first);
+	for (uint32_t column = first; column < end; column += 4) {
+		const WideVec after = wide_at(here, column + 4);
+		const FourBits shown_after = shown_at(here, column + 4);
+		FourBits light = four_whether(false);
+		if (four_any(shown)) {
+			const WideVec left = { four_slid(before.x, now.x, 3), four_slid(before.y, now.y, 3), four_slid(before.z, now.z, 3) };
+			const WideVec right = { four_slid(now.x, after.x, 1), four_slid(now.y, after.y, 1), four_slid(now.z, after.z, 1) };
+			// The sensor's columns run to the player's left, as they face it; so the one before is farther to the right.
+			const WideVec across = wide_less(wide_pick(four_slid(shown_before, shown, 3), left, now),
+				wide_pick(four_slid(shown, shown_after, 1), right, now));
+			const WideVec upward = wide_less(wide_pick(shown_at(above, column), wide_at(above, column), now),
+				wide_pick(shown_at(below, column), wide_at(below, column), now));
+			light = to_bytes(light_on(across, upward)) & shown;
+		}
+		store_points(&points[column - first], now, looks_of(light, four_load_bits(&here->solid[column])));
+		before = now;
+		shown_before = shown;
+		now = after;
+		shown = shown_after;
+	}
 }
 
 // A measure as it was, unless it has changed by more than a twentieth.
@@ -236,43 +413,53 @@ void mirror_make(MirrorMaker *maker, const Outline *outline, Mirror *mirror)
 	whole[1] = least_of((whole[1] + COARSEST - 1) / COARSEST * COARSEST, DEPTH_COLUMNS - 1);
 	whole[2] -= whole[2] % COARSEST;
 	whole[3] = least_of((whole[3] + COARSEST - 1) / COARSEST * COARSEST, DEPTH_ROWS - 1);
-	take_part(maker, outline, whole);
-	fill_beside(maker, whole);
 	mirror->first_column = whole[0];
 	mirror->first_row = whole[2];
 	mirror->columns = whole[1] - whole[0] + 1;
 	mirror->rows = whole[3] - whole[2] + 1;
 	find_ahead(outline, whole, mirror);
-	uint32_t shown = 0;
-	float far = 0.0f;
+	// Four places are worked on at a time, so that up to three beyond the part are as well. None of them is the player's.
+	const uint32_t first = whole[0];
+	const uint32_t end = whole[1] / 4 * 4 + 4;
+	take_part(maker, outline, whole, end);
+	OutlineColumns columns;
+	outline_columns(outline, &columns);
+	Extent extent;
+	memset(&extent, 0, sizeof extent);
+	extent.first_row = DEPTH_ROWS;
+	// Three rows at a time are enough for the light.
+	PointRow rows[3];
+	memset(rows, 0, sizeof rows);
+	PointRow *above = &rows[0];
+	PointRow *here = &rows[1];
+	PointRow *below = &rows[2];
+	place_row(maker, outline, &columns, whole[2], first, end, here, &extent);
+	for (uint32_t row = 0; row < mirror->rows; row++) {
+		if (row + 1 < mirror->rows)
+			place_row(maker, outline, &columns, whole[2] + row + 1, first, end, below, &extent);
+		else
+			memset(below->solid, 0, sizeof below->solid);
+		// In each row but the last what is beyond the part gives way to the row after it.
+		light_row(above, here, below, first, end, &mirror->points[row * mirror->columns]);
+		PointRow *const spare = above;
+		above = here;
+		here = below;
+		below = spare;
+	}
+	maker->first_row = extent.first_row;
+	maker->last_row = extent.last_row;
 	maker->first_column = DEPTH_COLUMNS;
 	maker->last_column = 0;
-	maker->first_row = DEPTH_ROWS;
-	maker->last_row = 0;
-	for (uint32_t row = whole[2]; row <= whole[3]; row++) {
-		for (uint32_t column = whole[0]; column <= whole[1]; column++) {
-			const uint32_t place = row * DEPTH_COLUMNS + column;
-			MirrorPoint *const point = &mirror->points[(row - whole[2]) * mirror->columns + column - whole[0]];
-			const float t = (maker->solid[place] - EDGE_FROM) / (EDGE_TO - EDGE_FROM);
-			point->solid = to_byte(t <= 0.0f ? 0.0f : t >= 1.0f ? 1.0f : t * t * (3.0f - 2.0f * t));
-			point->at = outline_place(outline, column, row, maker->far[place]);
-			shown += point->solid != 0;
-			far += point->solid ? maker->far[place] : 0.0f;
-			if (maker->solid[place] <= 0.0f)
-				continue;
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+		if (extent.columns[column]) {
 			maker->first_column = least_of(maker->first_column, column);
-			maker->last_column = most_of(maker->last_column, column);
-			maker->first_row = least_of(maker->first_row, row);
-			maker->last_row = row;
+			maker->last_column = column;
 		}
 	}
-	for (uint32_t row = 0; row < mirror->rows; row++) {
-		for (uint32_t column = 0; column < mirror->columns; column++) {
-			MirrorPoint *const point = &mirror->points[row * mirror->columns + column];
-			point->light = point->solid ? light_at(mirror, column, row) : 0;
-		}
-	}
-	far = shown ? far / (float)shown : 0.0f;
+	const uint32_t shown = four_total(extent.shown);
+	_Alignas(16) float fars[4];
+	four_store(extent.fars, fars);
+	const float far = shown ? (fars[0] + fars[1] + fars[2] + fars[3]) / (float)shown : 0.0f;
 	maker->shown = held(maker->shown, (float)shown);
 	maker->apart = held(maker->apart, vec_length(vec_sub(outline_place(outline, 1, 0, far), outline_place(outline, 0, 0, far))));
 	mirror->shown = maker->shown;

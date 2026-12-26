@@ -47,8 +47,9 @@ enum {
 	SPOT_PLAYER,
 	SPOTS = SPOT_PLAYER + PARTS,
 	// The steps of the colours' tables: of 16 mm from the lens on, and of as much nearer and farther than the player's middle.
-	SIGHT_FARS = 384,
+	SIGHT_FARS = 512,
 	SIGHT_NEARS = 64,
+	SIGHT_COLOURS = SPOT_PLAYER * SIGHT_FARS + PARTS * SIGHT_NEARS,
 };
 
 // What one picture comes to. Its dots lie as a mirror would have them, one for each place of the small depth picture
@@ -72,10 +73,10 @@ typedef struct {
 typedef struct {
 	// Of each place: what it is taken for, and what it seemed to be in the last picture that said something of it; how far off it
 	// was then, millimetres; and for how many pictures on end it has said nothing.
-	uint8_t spot[OUTLINE_PLACES];
-	uint8_t seems[OUTLINE_PLACES];
-	uint16_t mm[OUTLINE_PLACES];
-	uint8_t quiet[OUTLINE_PLACES];
+	_Alignas(16) uint8_t spot[OUTLINE_PLACES];
+	_Alignas(16) uint8_t seems[OUTLINE_PLACES];
+	_Alignas(16) uint16_t mm[OUTLINE_PLACES];
+	_Alignas(16) uint8_t quiet[OUTLINE_PLACES];
 	// How surely each joint is seen, 0 to 1, smoothed, and whether it counts as seen; and how much of each limb shows, 1 for as
 	// much as it takes, smoothed as well, and whether that is enough.
 	float sure[JOINTS];
@@ -95,8 +96,14 @@ typedef struct {
 	float away;
 	float box[4];
 	// The colours: of what isn't the player's by how far off it is, and of the player's parts by how much nearer than their middle.
-	uint32_t far[SPOT_PLAYER][SIGHT_FARS];
-	uint32_t near[PARTS][SIGHT_NEARS];
+	// And the same as one list, in which all of them come once more after that, as dark as at an edge.
+	union {
+		struct {
+			uint32_t far[SPOT_PLAYER][SIGHT_FARS];
+			uint32_t near[PARTS][SIGHT_NEARS];
+		};
+		uint32_t colours[2 * SIGHT_COLOURS];
+	};
 } SightMaker;
 
 void sight_start(SightMaker *maker);

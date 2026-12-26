@@ -64,6 +64,7 @@ add_executable(app
 	src/synth.c
 	src/threads.c
 	src/thud.c
+	src/touch.c
 	src/tune.c
 	src/ui.c
 	src/update.c
@@ -75,7 +76,7 @@ target_include_directories(app PRIVATE third_party/xsdk)
 # Kinect's does: no infinities and no errno to look out for there, which leaves the CPU's own instructions for square roots
 # and for the greater of two.
 set_source_files_properties(src/claps.c src/draw.c src/figure.c src/follow.c src/font.c src/mirror.c src/moves.c
-	src/outline.c src/scene.c src/screens.c src/sight.c src/stage.c src/synth.c src/ui.c
+	src/outline.c src/scene.c src/screens.c src/sight.c src/stage.c src/synth.c src/touch.c src/ui.c
 	PROPERTIES COMPILE_OPTIONS "-O3;-fno-math-errno;-ffinite-math-only;-fno-signed-zeros;-fno-trapping-math")
 # So is making the Kinect's pictures small and looking up the player's colours, in whole numbers. None of this becomes vector
 # code by itself: xSDK's compiler has that switched off, as it would use instructions that this CPU lacks.
@@ -88,3 +89,6 @@ target_compile_definitions(app PRIVATE "APP_BUILD=\"${APP_BUILD}\"")
 
 # A title ID of its own, "HC36", and the name Aurora and the dashboard show.
 xsdk_add_xex(app TITLE_ID 0x48433336 NAME "Health Coach" VERSION 1.0.0.0)
+# A build with a vector instruction that the console's processor lacks is no good.
+add_custom_command(TARGET app POST_BUILD VERBATIM
+	COMMAND sh "${CMAKE_SOURCE_DIR}/tools/lacks.sh" "${CMAKE_OBJDUMP}" "$<TARGET_FILE:app>")

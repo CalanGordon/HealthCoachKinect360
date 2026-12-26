@@ -3,14 +3,10 @@
 #include <math.h>
 #include <string.h>
 
+#include "four.h"
+
 // How many places of the whole picture make one of the small one.
 enum { PLACES = DEPTH_STEP * DEPTH_STEP };
-
-// The lens, in places of the small picture: 120 mm of reference over twice 0.1042 mm a place, what the sensor's own
-// calibration says of itself (kixenia:docs/kixenia/kinect/kinect-er-xam.md, "As intrínsecas").
-static const float FOCAL = 575.8f / DEPTH_STEP;
-static const float MIDDLE_COLUMN = (DEPTH_COLUMNS - 1) / 2.0f;
-static const float MIDDLE_ROW = (DEPTH_ROWS - 1) / 2.0f;
 
 void depth_table_usual(DepthTable *table)
 {
@@ -82,16 +78,16 @@ void depth_row(const uint8_t *picture, uint32_t bytes, uint32_t row, uint16_t ra
 	}
 }
 
-// Of each two the lesser to the one side and the greater to the other; without a branch, as nobody can tell beforehand which
-// way one would go, and there are over a million of these a picture.
+// Of each two the lesser to the one side and the greater to the other, eight at a time: there are over a million of these a
+// picture.
 static void part(uint16_t *restrict low, uint16_t *restrict high)
 {
-	for (uint32_t i = 0; i < DEPTH_COLUMNS; i++) {
-		const uint32_t a = low[i];
-		const uint32_t b = high[i];
-		const uint32_t swap = (a ^ b) & (0u - ((b - a) >> 31));
-		low[i] = (uint16_t)(a ^ swap);
-		high[i] = (uint16_t)(b ^ swap);
+#pragma GCC unroll 4
+	for (uint32_t i = 0; i < DEPTH_COLUMNS; i += 8) {
+		const Eight a = eight_load(&low[i]);
+		const Eight b = eight_load(&high[i]);
+		eight_store(eight_least(a, b), &low[i]);
+		eight_store(eight_most(a, b), &high[i]);
 	}
 }
 
@@ -111,32 +107,45 @@ static void put_in_order(uint16_t numbers[PLACES][DEPTH_COLUMNS])
 	}
 }
 
+// Of sixteen numbers in order the middle one of those that aren't 0, which come last, for a whole row; and 0 where fewer than
+// `least` are left.
+static void take_middles(uint16_t numbers[PLACES][DEPTH_COLUMNS], uint32_t least, uint16_t middles[DEPTH_COLUMNS])
+{
+	const Eight none = eight_all(0);
+	const uint16_t *const enough = numbers[PLACES - (least > 1 ? least : 1)];
+	for (uint32_t i = 0; i < DEPTH_COLUMNS; i += 8) {
+		// The middle one of all sixteen, and one more along for every two that say nothing.
+		Eight middle = eight_load(&numbers[PLACES / 2][i]);
+		for (uint32_t k = 1; k < PLACES / 2; k++) {
+			const Eight says = eight_more(eight_load(&numbers[2 * k - 1][i]), none);
+			middle = eight_pick(says, middle, eight_load(&numbers[PLACES / 2 + k][i]));
+		}
+		eight_store(eight_pick(eight_more(eight_load(&enough[i]), none), middle, none), &middles[i]);
+	}
+}
+
 uint32_t depth_shrink(const uint8_t *picture, uint32_t bytes, const DepthTable *table, uint32_t least,
 	uint16_t to[DEPTH_ROWS * DEPTH_COLUMNS])
 {
 	uint32_t said = 0;
+	_Alignas(16) uint16_t numbers[PLACES][DEPTH_COLUMNS];
+	_Alignas(16) uint16_t middles[DEPTH_COLUMNS];
 	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
-		uint16_t numbers[PLACES][DEPTH_COLUMNS];
 		for (uint32_t i = 0; i < DEPTH_STEP; i++) {
 			uint16_t raw[DEPTH_WIDTH];
 			depth_row(picture, bytes, row * DEPTH_STEP + i, raw);
-			for (uint32_t j = 0; j < DEPTH_STEP; j++) {
-				for (uint32_t column = 0; column < DEPTH_COLUMNS; column++)
+			for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+#pragma GCC unroll 4
+				for (uint32_t j = 0; j < DEPTH_STEP; j++)
 					numbers[i * DEPTH_STEP + j][column] = table->mm[raw[column * DEPTH_STEP + j]];
 			}
 		}
 		// Those that say nothing are 0, so they come first.
 		put_in_order(numbers);
-		uint16_t counts[DEPTH_COLUMNS] = { 0 };
-		for (uint32_t i = 0; i < PLACES; i++) {
-			for (uint32_t column = 0; column < DEPTH_COLUMNS; column++)
-				counts[column] += numbers[i][column] != 0;
-		}
+		take_middles(numbers, least, middles);
 		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
-			const uint32_t count = counts[column];
-			const bool enough = count >= least && count > 0;
-			to[row * DEPTH_COLUMNS + column] = enough ? numbers[PLACES - count + count / 2][column] : 0;
-			said += enough;
+			to[row * DEPTH_COLUMNS + column] = middles[column];
+			said += middles[column] != 0;
 		}
 	}
 	return said;
@@ -152,24 +161,6 @@ void depth_turn(uint16_t picture[DEPTH_ROWS * DEPTH_COLUMNS])
 			at[DEPTH_COLUMNS - 1 - column] = left;
 		}
 	}
-}
-
-void depth_place(float column, float row, float mm, float *x, float *y, float *z)
-{
-	// Whoever wants only one of the three may give the same room for the other two.
-	const float metres = mm / 1000.0f;
-	*x = (MIDDLE_COLUMN - column) * metres / FOCAL;
-	*y = (MIDDLE_ROW - row) * metres / FOCAL;
-	*z = metres;
-}
-
-bool depth_seen(float x, float y, float z, float *column, float *row)
-{
-	if (z < 0.05f)
-		return false;
-	*column = MIDDLE_COLUMN - x * FOCAL / z;
-	*row = MIDDLE_ROW - y * FOCAL / z;
-	return true;
 }
 
 uint32_t depth_rgb(uint32_t mm)

@@ -3,8 +3,10 @@
 #include <math.h>
 #include <string.h>
 
+#include "four.h"
+
 enum {
-	CONES = 15,
+	CONES = TOUCH_CONES,
 	// The head, the three of the trunk and the bar between the shoulders come first; then two for each arm and three
 	// for each leg.
 	ARM_CONES = 5,
@@ -28,7 +30,6 @@ enum {
 	HEAD_OUT_PICTURES = 90,
 	REST_LEAST = 8,
 	REST_MAX = 96,
-	NOWHERE = UINT16_MAX,
 };
 
 // The top of the head of a person of size 1, metres.
@@ -94,9 +95,9 @@ static const Cone cones[CONES] = {
 	{ JOINT_ANKLE + 1, JOINT_TOE + 1, -0.35f, JOINT_TOE + 1, JOINT_TOE + 1, 0.0f, 0.040f, 0.031f },
 };
 
-// The part of the body that each cone is of; none for what no cone explains.
-static const uint8_t cone_part[CONES + 1] = { PART_HEAD, PART_TRUNK, PART_TRUNK, PART_TRUNK, PART_TRUNK, PART_ARM, PART_ARM,
-	PART_ARM + 1, PART_ARM + 1, PART_LEG, PART_LEG, PART_LEG, PART_LEG + 1, PART_LEG + 1, PART_LEG + 1, PART_NONE };
+// The part of the body that each cone is of; none for what no cone explains. They are looked up sixteen at a time.
+static const _Alignas(16) uint8_t cone_part[CONES + 1] = { PART_HEAD, PART_TRUNK, PART_TRUNK, PART_TRUNK, PART_TRUNK, PART_ARM,
+	PART_ARM, PART_ARM + 1, PART_ARM + 1, PART_LEG, PART_LEG, PART_LEG, PART_LEG + 1, PART_LEG + 1, PART_LEG + 1, PART_NONE };
 
 // How many points each cone gets, and what no cone explains.
 static const uint8_t quotas[CONES + 1] = { 20, 22, 18, 18, 12, 16, 22, 16, 22, 18, 18, 10, 18, 18, 10, 56 };
@@ -134,18 +135,6 @@ static const Bone limb_bones[] = {
 	{ JOINT_ANKLE, JOINT_TOE, 0.135f, 0.155f, 0.2f },
 	{ JOINT_KNEE, JOINT_TOE, 0.400f, 0.550f, 0.2f },
 };
-
-// A cone where it is now: from `from` along `along`, 1 over its length squared, and its thickness there and beyond.
-typedef struct {
-	Vec from, along;
-	float per;
-	float r, more;
-} Laid;
-
-typedef struct {
-	Vec sum;
-	float weight;
-} Pull;
 
 static float within(float value, float least, float most)
 {
@@ -217,92 +206,57 @@ void follow_skeleton(const Body *body, Skeleton *skeleton)
 	}
 }
 
-static void lay(const Vec joint[JOINTS], float size, Laid laid[CONES])
+// Puts the cones from `first` to before `end` where the joints have them.
+static void lay(const Vec joint[JOINTS], float size, uint32_t first, uint32_t end, TouchCone laid[CONES])
 {
-	for (uint32_t i = 0; i < CONES; i++) {
+	for (uint32_t i = first; i < end; i++) {
 		const Cone *const cone = &cones[i];
 		const Vec from = vec_mix(joint[cone->a], joint[cone->a_to], cone->a_share);
 		const Vec to = vec_mix(joint[cone->b], joint[cone->b_to], cone->b_share);
+		const Vec along = vec_sub(to, from);
+		const float per = 1.0f / (vec_dot(along, along) + 1e-6f);
 		laid[i].from = from;
-		laid[i].along = vec_sub(to, from);
-		laid[i].per = 1.0f / (vec_dot(laid[i].along, laid[i].along) + 1e-6f);
 		laid[i].r = cone->a_r * size;
+		laid[i].along = along;
 		laid[i].more = (cone->b_r - cone->a_r) * size;
+		laid[i].over = vec_scale(along, per);
+		laid[i].per = per;
 	}
 }
 
-// How far a point of the player's skin is from the cone's, metres; `t` is the place along the cone it belongs to, and
-// `pull` how that place would have to move. `way` is the sensor's way to the point: skin that is seen lies before the
-// cone's axis, so where the axis is before the skin it has to go behind it.
-static inline float touch(const Laid *cone, Vec point, Vec way, float *t, Vec *pull)
+static void ask(TouchPull *of, Vec sum, float weight, float share)
 {
-	const Vec from = vec_sub(point, cone->from);
-	float at = vec_dot(from, cone->along) * cone->per;
-	at = at < 0.0f ? 0.0f : at > 1.0f ? 1.0f : at;
-	const Vec out = vec_along(from, cone->along, -at);
-	const float r = cone->r + cone->more * at;
-	const float length = sqrtf(vec_dot(out, out) + 1e-10f);
-	*t = at;
-	if (vec_dot(out, way) > 0.2f * length) {
-		*pull = vec_along(out, way, r);
-		return sqrtf(vec_dot(*pull, *pull));
-	}
-	*pull = vec_scale(out, (length - r) / length);
-	return fabsf(length - r);
+	if (share <= 0.0f)
+		return;
+	of->sum = vec_along(of->sum, sum, share);
+	of->weight += weight * share;
 }
 
-static inline Vec point_at(const Points *points, uint32_t i)
-{
-	return vec(points->x[i], points->y[i], points->z[i]);
-}
-
-static void give(Pull pulls[JOINTS], uint32_t cone, float t, Vec pull, float weight)
+// Hands on what is asked of a cone to the joints that it lies between.
+static void give(TouchPull pulls[JOINTS], uint32_t cone, const TouchAsked *asked)
 {
 	const Cone *const to = &cones[cone];
-	const float shares[4] = { (1.0f - t) * (1.0f - to->a_share), (1.0f - t) * to->a_share, t * (1.0f - to->b_share),
-		t * to->b_share };
-	const uint8_t joints[4] = { to->a, to->a_to, to->b, to->b_to };
-	for (uint32_t i = 0; i < 4; i++) {
-		if (shares[i] <= 0.0f)
-			continue;
-		pulls[joints[i]].sum = vec_along(pulls[joints[i]].sum, pull, weight * shares[i]);
-		pulls[joints[i]].weight += weight * shares[i];
-	}
+	const Vec sum = vec_sub(asked->all.sum, asked->end.sum);
+	const float weight = asked->all.weight - asked->end.weight;
+	ask(&pulls[to->a], sum, weight, 1.0f - to->a_share);
+	ask(&pulls[to->a_to], sum, weight, to->a_share);
+	ask(&pulls[to->b], asked->end.sum, asked->end.weight, 1.0f - to->b_share);
+	ask(&pulls[to->b_to], asked->end.sum, asked->end.weight, to->b_share);
 }
 
-// What every point asks of the joints. One that is farther than `stray` from its cone asks nothing; beyond `sigma` it
-// asks ever less.
-static void gather(Points *points, const Laid laid[CONES], bool search, float sigma, float stray, Pull pulls[JOINTS])
+// What every point asks of the joints; `search` has each look for its cone again.
+static void gather(Follower *follower, const TouchCone laid[CONES], bool search, float sigma, float stray,
+	TouchPull pulls[JOINTS])
 {
-	const float per = 1.0f / (6.0f * sigma * sigma);
-	for (uint32_t i = 0; i < points->count; i++) {
-		const Vec point = point_at(points, i);
-		uint32_t best = points->cone[i];
-		float t;
-		Vec pull;
-		float off = touch(&laid[best], point, points->way[i], &t, &pull);
-		if (search) {
-			const uint32_t before = best;
-			for (uint32_t cone = 0; cone < CONES; cone++) {
-				float other_t;
-				Vec other_pull;
-				if (cone == before)
-					continue;
-				const float other = touch(&laid[cone], point, points->way[i], &other_t, &other_pull);
-				if (other < off) {
-					off = other;
-					t = other_t;
-					pull = other_pull;
-					best = cone;
-				}
-			}
-			points->cone[i] = (uint8_t)best;
-		}
-		if (off > stray)
-			continue;
-		const float less = 1.0f / (1.0f + off * off * per);
-		give(pulls, best, t, pull, less * less);
+	if (search) {
+		TouchNearest nearest;
+		touch_nearest(laid, &follower->points, &nearest);
+		touch_sort(&follower->points, nearest.cone, &follower->sorted);
 	}
+	TouchAsked asked[CONES];
+	touch_ask(laid, &follower->sorted, sigma, stray, asked);
+	for (uint32_t i = 0; i < CONES; i++)
+		give(pulls, i, &asked[i]);
 }
 
 static void hold(const Bone *bone, uint32_t side, float size, Vec joint[JOINTS])
@@ -310,11 +264,13 @@ static void hold(const Bone *bone, uint32_t side, float size, Vec joint[JOINTS])
 	const uint32_t a = bone->a >= JOINT_SHOULDER ? bone->a + side : bone->a;
 	const uint32_t b = bone->b >= JOINT_SHOULDER ? bone->b + side : bone->b;
 	const Vec way = vec_sub(joint[b], joint[a]);
-	const float length = sqrtf(vec_dot(way, way) + 1e-10f);
 	const float least = bone->least * size;
 	const float most = bone->most * size;
-	if (length >= least && length <= most)
+	// Most bones are as long as they should be, and that shows without the square root.
+	const float square = vec_dot(way, way) + 1e-10f;
+	if (square >= least * least && square <= most * most)
 		return;
+	const float length = sqrtf(square);
 	const float by = (length - (length < least ? least : most)) / length;
 	joint[a] = vec_along(joint[a], way, by * bone->share);
 	joint[b] = vec_along(joint[b], way, -by * (1.0f - bone->share));
@@ -439,7 +395,7 @@ static void find_like(Follower *follower, const Vec joint[JOINTS])
 
 // What isn't seen goes where the coach has it, if the player does the same; else the hips go with the chest, and a shin
 // straight on from its thigh or straight back. A little a round, so that whatever is seen is stronger.
-static void relax(const Follower *follower, const Pull pulls[JOINTS], Vec joint[JOINTS])
+static void relax(const Follower *follower, const TouchPull pulls[JOINTS], Vec joint[JOINTS])
 {
 	const Posture *const like = follower->like;
 	const Basis chest = chest_of(joint);
@@ -505,73 +461,159 @@ static Vec from_lens(const Outline *outline, Vec way)
 	return vec(vec_dot(way, outline->right), vec_dot(way, outline->up), -vec_dot(way, outline->away));
 }
 
+// How far along a cone those places of its axis are that are held against the picture, and all of them added up.
+static const _Alignas(16) float along_at[ALONG] = { 0.1f, 0.4f, 0.7f, 1.0f };
+static const float ALONG_ALL = 2.2f;
+
+// Where those places stand in the picture: in which column and row, DEPTH_COLUMNS for one that it doesn't show, and where between
+// those; and how far off, metres. And what the sensor says there of the player if the axis isn't as far behind their skin as it
+// should be, more than `skin`; and of something else that hides the cone, at most `hides`, millimetres.
+typedef struct {
+	_Alignas(16) uint32_t column[CONES][ALONG];
+	uint32_t row[CONES][ALONG];
+	float across[CONES][ALONG], down[CONES][ALONG];
+	float far[CONES][ALONG];
+	uint32_t skin[CONES][ALONG], hides[CONES][ALONG];
+} Axes;
+
+static void find_axes(const Outline *outline, const TouchCone laid[CONES], uint32_t first, uint32_t end, Axes *axes)
+{
+	const Four right_x = four_all(outline->right.x), right_y = four_all(outline->right.y), right_z = four_all(outline->right.z);
+	const Four up_x = four_all(outline->up.x), up_y = four_all(outline->up.y), up_z = four_all(outline->up.z);
+	const Four away_x = four_all(outline->away.x), away_y = four_all(outline->away.y), away_z = four_all(outline->away.z);
+	const Four high = four_all(outline->high);
+	const Four none = four_all(0.0f);
+	const Four half = four_all(0.5f);
+	const Four t = four_load(along_at);
+	for (uint32_t i = first; i < end; i++) {
+		const Four from = four_load(&laid[i].from.x);
+		const Four along = four_load(&laid[i].along.x);
+		const Four x = four_each(from, 0) + four_each(along, 0) * t;
+		const Four y = four_each(from, 1) + four_each(along, 1) * t - high;
+		const Four z = four_each(from, 2) + four_each(along, 2) * t;
+		const Four r = four_each(from, 3) + four_each(along, 3) * t;
+		// As outline_to_lens and depth_seen have it, half a place on so that whole numbers begin where the places do.
+		const Four far = right_z * x + up_z * y - away_z * z;
+		const Four lens = four_all(DEPTH_FOCAL) * four_over(four_most(far, four_all(DEPTH_SEEN_FROM)));
+		const Four column = half + four_all(DEPTH_MIDDLE_COLUMN) - (right_x * x + up_x * y - away_x * z) * lens;
+		const Four row = half + four_all(DEPTH_MIDDLE_ROW) - (right_y * x + up_y * y - away_y * z) * lens;
+		const FourBits seen = four_more(far, four_all(DEPTH_SEEN_FROM)) & four_more(column, none) & four_more(row, none) &
+			four_more(four_all(DEPTH_COLUMNS), column) & four_more(four_all(DEPTH_ROWS), row);
+		four_store_bits(four_whole(four_pick(seen, column, four_all(DEPTH_COLUMNS))), axes->column[i]);
+		four_store_bits(four_whole(four_only(row, seen)), axes->row[i]);
+		four_store(column - half, axes->across[i]);
+		four_store(row - half, axes->down[i]);
+		four_store(far, axes->far[i]);
+		const Four thousand = four_all(1000.0f);
+		four_store_bits(four_whole(four_most((far - r * four_all(0.4f)) * thousand, none)), axes->skin[i]);
+		four_store_bits(four_whole(four_most((far - r + four_all(0.07f)) * thousand, none)), axes->hides[i]);
+	}
+}
+
+// A measure of how far off a place is that lies so many columns and rows from another: the least is the nearest. Several are
+// often as near; then it is the leftmost of what lies above or to the left, or else the rightmost. Any of them would do, but the
+// figure comes to rest a little elsewhere by each, so it had better be the same one always.
+static inline int32_t farness(int32_t across, int32_t down)
+{
+	enum { ROOM = 1024 };
+	const bool first = down < 0 ? across <= -down : down == 0 && across <= 0;
+	return (across * across + down * down) * ROOM + (first ? DEPTH_COLUMNS + across : 5 * DEPTH_COLUMNS - across);
+}
+
+// How far the nearest of the player's places is from another one, or of those that may be theirs: columns and rows from it to
+// there. False if there is none at all.
+static bool find_nearest(const FollowRuns *runs, uint32_t column, uint32_t row, int32_t *across, int32_t *down)
+{
+	*across = *down = 0;
+	int32_t best = INT32_MAX;
+	for (int32_t off = 0; off < DEPTH_ROWS && farness(0, -off) < best; off++) {
+		for (int32_t y = (int32_t)row - off; y <= (int32_t)row + off; y += off ? 2 * off : 1) {
+			if (y < 0 || y >= DEPTH_ROWS)
+				continue;
+			for (uint32_t i = runs->first[y]; i < runs->first[y + 1]; i++) {
+				const int32_t before = (int32_t)runs->from[i] - (int32_t)column;
+				const int32_t after = (int32_t)runs->to[i] - (int32_t)column;
+				const int32_t beside = before > 0 ? before : after < 0 ? after : 0;
+				const int32_t far = farness(beside, y - (int32_t)row);
+				if (far >= best)
+					continue;
+				best = far;
+				*across = beside;
+				*down = y - (int32_t)row;
+			}
+		}
+	}
+	return best < INT32_MAX;
+}
+
 // How wrongly a place of a cone's axis stands in the picture, 0 to 1, and how it would have to move: back, where it is
 // before the skin that is seen; sideways to the player, where the sensor has looked through it. Something else that is
 // nearer than it hides it, and then nothing is known.
-static float misplaced(const Follower *follower, const Outline *outline, Vec at, float r, Vec *move)
+static float misplaced(const Follower *follower, const Outline *outline, const Axes *axes, const TouchCone laid[CONES],
+	uint32_t cone, uint32_t i, Vec *move)
 {
-	float column;
-	float row;
-	float far;
-	*move = vec(0.0f, 0.0f, 0.0f);
-	if (!outline_seen_at(outline, at, &column, &row, &far))
+	const uint32_t column = axes->column[cone][i];
+	const uint32_t row = axes->row[cone][i];
+	if (column >= DEPTH_COLUMNS)
 		return 0.0f;
-	const uint32_t place = (uint32_t)(row + 0.5f) * DEPTH_COLUMNS + (uint32_t)(column + 0.5f);
-	const float measured = (float)outline->mm[place] / 1000.0f;
+	const uint32_t place = row * DEPTH_COLUMNS + column;
+	const uint32_t mm = outline->mm[place];
+	const float far = axes->far[cone][i];
 	if (outline->player[place]) {
-		const float before = measured + 0.4f * r - far;
-		if (before <= 0.0f)
+		if (mm <= axes->skin[cone][i])
 			return 0.0f;
+		const float r = laid[cone].r + laid[cone].more * along_at[i];
+		const float before = (float)mm / 1000.0f + 0.4f * r - far;
+		const Vec at = vec_along(laid[cone].from, laid[cone].along, along_at[i]);
 		const Vec ray = vec_scale(vec_sub(at, vec(0.0f, outline->high, 0.0f)), 1.0f / far);
 		*move = vec_scale(ray, fminf(before + 0.3f * r, 0.25f));
-		return fminf(before / 0.10f, 1.0f);
+		return within(before / 0.10f, 0.0f, 1.0f);
 	}
-	const uint32_t nearest = follower->nearest[place];
-	if (nearest == NOWHERE)
+	int32_t columns;
+	int32_t rows;
+	if ((mm && mm <= axes->hides[cone][i]) || !find_nearest(&follower->runs, column, row, &columns, &rows))
 		return 0.0f;
-	const float across = column - (float)(nearest % DEPTH_COLUMNS);
-	const float down = row - (float)(nearest / DEPTH_COLUMNS);
+	const float across = axes->across[cone][i] - (float)((int32_t)column + columns);
+	const float down = axes->down[cone][i] - (float)((int32_t)row + rows);
 	const float apart = sqrtf(across * across + down * down);
-	if (measured > 0.0f ? measured < far - r + 0.07f : apart < 2.5f)
+	if (!mm && apart < 2.5f)
 		return 0.0f;
-	float x0;
-	float x1;
-	float unused;
-	depth_place(0.0f, 0.0f, far * 1000.0f, &x0, &unused, &unused);
-	depth_place(1.0f, 0.0f, far * 1000.0f, &x1, &unused, &unused);
-	const float cell = x0 - x1;
+	const float cell = far / DEPTH_FOCAL;
 	const float most = fminf(1.0f, 0.25f / (apart * cell + 1e-6f));
 	*move = from_lens(outline, vec(across * cell * most, down * cell * most, 0.0f));
 	return fminf(apart / 3.0f, 1.0f);
 }
 
 // Moves the joints out of where the sensor has seen that nothing is; or, without `joint`, only says how wrongly the
-// cones from `first` to `last` stand, 0 to 1.
-static float keep_out(const Follower *follower, const Outline *outline, const Laid laid[CONES], uint32_t first, uint32_t last,
+// cones from `first` to before `end` stand, 0 to 1.
+static float keep_out(const Follower *follower, const Outline *outline, const TouchCone laid[CONES], uint32_t first, uint32_t end,
 	Vec *joint)
 {
-	Pull pulls[JOINTS] = { { .weight = 0.0f } };
+	Axes axes;
+	find_axes(outline, laid, first, end, &axes);
+	TouchPull pulls[JOINTS] = { { .weight = 0.0f } };
 	float wrong = 0.0f;
-	for (uint32_t cone = first; cone <= last; cone++) {
+	for (uint32_t cone = first; cone < end; cone++) {
+		TouchAsked asked = { .all = { .weight = ALONG }, .end = { .weight = ALONG_ALL } };
 		for (uint32_t i = 0; i < ALONG; i++) {
-			const float t = 0.1f + 0.3f * (float)i;
-			const Vec at = vec_along(laid[cone].from, laid[cone].along, t);
-			Vec move;
-			wrong += misplaced(follower, outline, at, laid[cone].r + laid[cone].more * t, &move);
-			if (joint)
-				give(pulls, cone, t, move, 1.0f);
+			Vec move = vec(0.0f, 0.0f, 0.0f);
+			wrong += misplaced(follower, outline, &axes, laid, cone, i, &move);
+			asked.all.sum = vec_add(asked.all.sum, move);
+			asked.end.sum = vec_along(asked.end.sum, move, along_at[i]);
 		}
+		if (joint)
+			give(pulls, cone, &asked);
 	}
 	for (uint32_t i = 0; joint && i < JOINTS; i++) {
 		if (pulls[i].weight > 0.0f)
 			joint[i] = vec_along(joint[i], pulls[i].sum, 0.7f / pulls[i].weight);
 	}
-	return wrong / (float)((last - first + 1) * ALONG);
+	return wrong / (float)((end - first) * ALONG);
 }
 
 // By how much two cones are nearer to each other than two limbs can be, metres, or 0; with the places along them that
 // are nearest, and the way from the second to the first.
-static float overlap(const Laid *one, const Laid *other, float *s, float *t, Vec *way)
+static float overlap(const TouchCone *one, const TouchCone *other, float *s, float *t, Vec *way)
 {
 	const Vec from = vec_sub(one->from, other->from);
 	const float both = vec_dot(one->along, other->along);
@@ -593,20 +635,24 @@ static float overlap(const Laid *one, const Laid *other, float *s, float *t, Vec
 // is seen.
 static void part_legs(Vec joint[JOINTS], float size)
 {
-	Laid laid[CONES];
-	lay(joint, size, laid);
-	Pull pulls[JOINTS] = { { .weight = 0.0f } };
+	// The shin's and the foot's cones of either leg.
+	enum { ONE = LEG_CONES + 1, OTHER = LEG_CONES + 4, EACH = 2 };
+	TouchCone laid[CONES];
+	lay(joint, size, ONE, ONE + EACH, laid);
+	lay(joint, size, OTHER, OTHER + EACH, laid);
+	TouchPull pulls[JOINTS] = { { .weight = 0.0f } };
 	bool any = false;
-	for (uint32_t i = LEG_CONES + 1; i <= LEG_CONES + 2; i++) {
-		for (uint32_t k = LEG_CONES + 4; k <= LEG_CONES + 5; k++) {
+	for (uint32_t i = ONE; i < ONE + EACH; i++) {
+		for (uint32_t k = OTHER; k < OTHER + EACH; k++) {
 			float s;
 			float t;
 			Vec way;
 			const float by = overlap(&laid[i], &laid[k], &s, &t, &way);
 			if (by <= 0.0f)
 				continue;
-			give(pulls, i, s, vec_scale(way, 0.5f * by), 1.0f);
-			give(pulls, k, t, vec_scale(way, -0.5f * by), 1.0f);
+			const Vec move = vec_scale(way, 0.5f * by);
+			give(pulls, i, &(TouchAsked){ { move, 1.0f }, { vec_scale(move, s), s } });
+			give(pulls, k, &(TouchAsked){ { vec_scale(move, -1.0f), 1.0f }, { vec_scale(move, -t), t } });
 			any = true;
 		}
 	}
@@ -617,7 +663,7 @@ static void part_legs(Vec joint[JOINTS], float size)
 }
 
 // How much of a limb lies in the other one of its kind, 0 to 1.
-static float lies_in_other(const Laid laid[CONES], uint32_t first, uint32_t cones_each, uint32_t side)
+static float lies_in_other(const TouchCone laid[CONES], uint32_t first, uint32_t cones_each, uint32_t side)
 {
 	const uint32_t others = side == LEFT ? first + cones_each : first - cones_each;
 	float most = 0.0f;
@@ -659,7 +705,7 @@ static void place_feet(Follower *follower, const Vec joint[JOINTS])
 }
 
 // Draws ankles and toes that nothing is seen of to where the player's feet must be.
-static void stand_on_feet(const Follower *follower, const Vec joint[JOINTS], Pull pulls[JOINTS])
+static void stand_on_feet(const Follower *follower, const Vec joint[JOINTS], TouchPull pulls[JOINTS])
 {
 	const float size = follower->body.size;
 	for (uint32_t side = LEFT; side <= RIGHT; side++) {
@@ -667,8 +713,8 @@ static void stand_on_feet(const Follower *follower, const Vec joint[JOINTS], Pul
 			continue;
 		Vec toe = vec_along(follower->foot[side], follower->ahead, 0.14f * size);
 		toe.y = 0.04f * size;
-		pulls[JOINT_ANKLE + side] = (Pull){ vec_scale(vec_sub(follower->foot[side], joint[JOINT_ANKLE + side]), 4.0f), 4.0f };
-		pulls[JOINT_TOE + side] = (Pull){ vec_scale(vec_sub(toe, joint[JOINT_TOE + side]), 4.0f), 4.0f };
+		pulls[JOINT_ANKLE + side] = (TouchPull){ vec_scale(vec_sub(follower->foot[side], joint[JOINT_ANKLE + side]), 4.0f), 4.0f };
+		pulls[JOINT_TOE + side] = (TouchPull){ vec_scale(vec_sub(toe, joint[JOINT_TOE + side]), 4.0f), 4.0f };
 	}
 }
 
@@ -676,7 +722,6 @@ static void stand_on_feet(const Follower *follower, const Vec joint[JOINTS], Pul
 static void fit(Follower *follower, const Outline *outline, Vec joint[JOINTS], uint32_t rounds, float loose)
 {
 	const float size = follower->body.size;
-	Points *const points = &follower->points;
 	const bool unseen = legs_unseen(outline);
 	if (unseen)
 		place_feet(follower, joint);
@@ -684,10 +729,10 @@ static void fit(Follower *follower, const Outline *outline, Vec joint[JOINTS], u
 	memset(last, 0, sizeof last);
 	for (uint32_t round = 0; round < rounds; round++) {
 		const float left = 1.0f - (float)round / (float)rounds;
-		Laid laid[CONES];
-		lay(joint, size, laid);
-		Pull pulls[JOINTS] = { { .weight = 0.0f } };
-		gather(points, laid, round % SEARCH_EVERY == 0, 0.030f + loose * left, 0.09f + 3.0f * loose * left, pulls);
+		TouchCone laid[CONES];
+		lay(joint, size, 0, CONES, laid);
+		TouchPull pulls[JOINTS] = { { .weight = 0.0f } };
+		gather(follower, laid, round % SEARCH_EVERY == 0, 0.030f + loose * left, 0.09f + 3.0f * loose * left, pulls);
 		for (uint32_t i = 0; i < JOINTS; i++)
 			follower->held[i] = pulls[i].weight;
 		if (unseen)
@@ -698,8 +743,8 @@ static void fit(Follower *follower, const Outline *outline, Vec joint[JOINTS], u
 		}
 		relax(follower, pulls, joint);
 		if (round % 2 == 0) {
-			lay(joint, size, laid);
-			(void)keep_out(follower, outline, laid, 0, CONES - 1, joint);
+			lay(joint, size, 0, CONES, laid);
+			(void)keep_out(follower, outline, laid, 0, CONES, joint);
 			part_legs(joint, size);
 		}
 		hold_together(joint, size, follower->aside);
@@ -708,35 +753,19 @@ static void fit(Follower *follower, const Outline *outline, Vec joint[JOINTS], u
 		hold_together(joint, size, follower->aside);
 }
 
-static float nearest_cone(const Laid laid[CONES], Vec point, Vec way, uint32_t first, uint32_t last, uint32_t *which)
-{
-	float best = 1e9f;
-	for (uint32_t cone = first; cone <= last; cone++) {
-		float t;
-		Vec pull;
-		const float off = touch(&laid[cone], point, way, &t, &pull);
-		if (off < best) {
-			best = off;
-			*which = cone;
-		}
-	}
-	return best;
-}
-
 // How badly a pose fits all that is seen of the player, and how much of it stands where nothing is.
 static float judge(const Follower *follower, const Outline *outline, const Vec joint[JOINTS])
 {
-	const Points *const sample = &follower->sample;
-	Laid laid[CONES];
-	lay(joint, follower->body.size, laid);
+	const TouchPoints *const sample = &follower->sample;
+	TouchCone laid[CONES];
+	lay(joint, follower->body.size, 0, CONES, laid);
+	_Alignas(16) float off[TOUCH_ROOM];
+	touch_nowhere(sample, off);
+	touch_off(laid, 0, CONES, sample, off);
 	float sum = 0.0f;
-	for (uint32_t i = 0; i < sample->count; i++) {
-		uint32_t which;
-		const float off = nearest_cone(laid, point_at(sample, i), sample->way[i], 0, CONES - 1, &which) / 0.10f;
-		sum += fminf(off * off, 1.0f);
-	}
-	return sum / (float)(sample->count ? sample->count : 1) +
-		0.8f * keep_out(follower, outline, laid, 0, CONES - 1, NULL);
+	for (uint32_t i = 0; i < sample->count; i++)
+		sum += fminf(off[i] * off[i] / (0.10f * 0.10f), 1.0f);
+	return sum / (float)(sample->count ? sample->count : 1) + 0.8f * keep_out(follower, outline, laid, 0, CONES, NULL);
 }
 
 // Whether the sensor says nothing of a place where it has seen the room before; or, of somebody who would hang in the air
@@ -761,53 +790,65 @@ static bool may_be_dark(const Outline *outline, uint32_t place)
 	return dark >= 3;
 }
 
-// For each place of the picture the nearest that is the player's, or may be, by handing it on from neighbour to neighbour.
-static void find_nearest(Follower *follower, const Outline *outline)
+// Goes through the picture once: lists the player's places, and where the runs of them begin and end in each row, those that may
+// be theirs among them.
+static void find_places(Follower *follower, const Outline *outline)
 {
-	static const int32_t before[4][2] = { { -1, 0 }, { 0, -1 }, { -1, -1 }, { 1, -1 } };
-	uint16_t *const nearest = follower->nearest;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)
-		nearest[place] = outline->player[place] || may_be_dark(outline, place) ? (uint16_t)place : NOWHERE;
-	for (int32_t pass = 1; pass >= -1; pass -= 2) {
-		for (int32_t i = 0; i < OUTLINE_PLACES; i++) {
-			const int32_t place = pass > 0 ? i : OUTLINE_PLACES - 1 - i;
-			const int32_t column = place % DEPTH_COLUMNS;
-			const int32_t row = place / DEPTH_COLUMNS;
-			int32_t best = INT32_MAX;
-			if (nearest[place] != NOWHERE) {
-				const int32_t across = nearest[place] % DEPTH_COLUMNS - column;
-				const int32_t down = nearest[place] / DEPTH_COLUMNS - row;
-				best = across * across + down * down;
-			}
-			for (uint32_t k = 0; k < 4 && best > 0; k++) {
-				const int32_t x = column + pass * before[k][0];
-				const int32_t y = row + pass * before[k][1];
-				if (x < 0 || y < 0 || x >= DEPTH_COLUMNS || y >= DEPTH_ROWS)
-					continue;
-				const uint16_t theirs = nearest[y * DEPTH_COLUMNS + x];
-				if (theirs == NOWHERE)
-					continue;
-				const int32_t across = theirs % DEPTH_COLUMNS - column;
-				const int32_t down = theirs / DEPTH_COLUMNS - row;
-				if (across * across + down * down < best) {
-					best = across * across + down * down;
-					nearest[place] = theirs;
-				}
-			}
+	FollowRuns *const runs = &follower->runs;
+	uint32_t count = 0;
+	uint32_t run = 0;
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		runs->first[row] = (uint16_t)run;
+		bool before = false;
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
+			const uint32_t place = row * DEPTH_COLUMNS + column;
+			const bool player = outline->player[place];
+			const bool theirs = player || (!outline->mm[place] && may_be_dark(outline, place));
+			if (player)
+				follower->places[count++] = (uint16_t)place;
+			if (theirs && !before)
+				runs->from[run] = (uint8_t)column;
+			if (!theirs && before)
+				runs->to[run++] = (uint8_t)(column - 1);
+			before = theirs;
 		}
+		if (before)
+			runs->to[run++] = DEPTH_COLUMNS - 1;
 	}
+	runs->first[DEPTH_ROWS] = (uint16_t)run;
+	follower->count = count;
 }
 
-static void add_point(Points *points, const Outline *outline, uint32_t place, uint32_t cone)
+static void add_point(TouchPoints *points, const Outline *outline, uint32_t place)
 {
-	if (points->count >= POINTS_MAX)
+	if (points->count >= TOUCH_MOST)
 		return;
 	const uint32_t i = points->count++;
 	points->x[i] = outline->x[place];
 	points->y[i] = outline->y[place];
 	points->z[i] = outline->z[place];
-	points->way[i] = vec_unit(vec_sub(point_at(points, i), vec(0.0f, outline->high, 0.0f)), vec(0.0f, 0.0f, -1.0f));
-	points->cone[i] = (uint8_t)cone;
+}
+
+// Tells which cone each of the player's places belongs to, and how many belong to each.
+static void label_places(Follower *follower, const Outline *outline, const Vec joint[JOINTS], uint32_t of[CONES + 1])
+{
+	TouchCone laid[CONES];
+	lay(joint, follower->body.size, 0, CONES, laid);
+	TouchPoints *const some = &follower->points;
+	for (uint32_t from = 0; from < follower->count; from += some->count) {
+		const uint16_t *const places = &follower->places[from];
+		some->count = 0;
+		for (uint32_t i = 0; i < TOUCH_MOST && from + i < follower->count; i++)
+			add_point(some, outline, places[i]);
+		touch_look(some, outline->high);
+		TouchNearest nearest;
+		touch_nearest(laid, some, &nearest);
+		for (uint32_t i = 0; i < some->count; i++) {
+			const uint32_t cone = nearest.off[i] > 0.07f ? CONES : nearest.cone[i];
+			follower->label[places[i]] = (uint8_t)cone;
+			of[cone]++;
+		}
+	}
 }
 
 // The points to go by: some for every cone, so that the thin ones aren't forgotten over the trunk, and what no cone
@@ -815,34 +856,33 @@ static void add_point(Points *points, const Outline *outline, uint32_t place, ui
 static void choose_points(Follower *follower, const Outline *outline, const Vec joint[JOINTS])
 {
 	enum { SAMPLE = 240 };
-	Laid laid[CONES];
-	lay(joint, follower->body.size, laid);
 	uint32_t of[CONES + 1] = { 0 };
-	const Vec eye = vec(0.0f, outline->high, 0.0f);
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (!outline->player[place])
-			continue;
-		const Vec at = vec(outline->x[place], outline->y[place], outline->z[place]);
-		uint32_t which = 0;
-		const float off = nearest_cone(laid, at, vec_unit(vec_sub(at, eye), vec(0.0f, 0.0f, -1.0f)), 0, CONES - 1, &which);
-		follower->label[place] = (uint8_t)(off > 0.07f ? CONES : which);
-		of[follower->label[place]]++;
+	label_places(follower, outline, joint, of);
+	// Each cone's are taken evenly from all that it has: whenever what it is to have has added up to as many as those.
+	uint32_t many[CONES + 1];
+	uint32_t sum[CONES + 1];
+	for (uint32_t i = 0; i <= CONES; i++) {
+		many[i] = quotas[i] < of[i] ? quotas[i] : of[i];
+		sum[i] = of[i] ? follower->pictures * 7 % of[i] : 0;
 	}
 	follower->points.count = 0;
 	follower->sample.count = 0;
-	uint32_t gone[CONES + 1] = { 0 };
-	uint32_t all = 0;
-	const uint32_t every = outline->count / SAMPLE + 1;
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
-		if (!outline->player[place])
-			continue;
+	const uint32_t every = follower->count / SAMPLE + 1;
+	uint32_t next = follower->pictures % every;
+	for (uint32_t i = 0; i < follower->count; i++) {
+		const uint32_t place = follower->places[i];
 		const uint32_t cone = follower->label[place];
-		const uint32_t many = quotas[cone] < of[cone] ? quotas[cone] : of[cone];
-		if ((gone[cone]++ * many + follower->pictures * 7) % of[cone] < many)
-			add_point(&follower->points, outline, place, cone < CONES ? cone : 0);
-		if (all++ % every == follower->pictures % every)
-			add_point(&follower->sample, outline, place, 0);
+		const uint32_t now = sum[cone];
+		sum[cone] = now + many[cone] < of[cone] ? now + many[cone] : now + many[cone] - of[cone];
+		if (now < many[cone])
+			add_point(&follower->points, outline, place);
+		if (i == next) {
+			add_point(&follower->sample, outline, place);
+			next += every;
+		}
 	}
+	touch_look(&follower->points, outline->high);
+	touch_look(&follower->sample, outline->high);
 }
 
 // The person of a height who stands upright where the player is, their arms hanging or a controller held before them.
@@ -1009,25 +1049,66 @@ static void set_toe(const Basis *hips, uint32_t side, float size, Vec joint[JOIN
 }
 
 // What of the player the limb should explain and doesn't: how far those points are from its cones, how much of it stands
-// where nothing is, and how much of it where the other one already is.
+// where nothing is, and how much of it where the other one already is. All other cones are where `laid` has them.
 static float judge_limb(const Follower *follower, const Outline *outline, const LimbKind *kind, uint32_t side,
-	const Vec joint[JOINTS], const uint16_t rest[REST_MAX], uint32_t count)
+	const Vec joint[JOINTS], const TouchPoints *rest, TouchCone laid[CONES])
 {
 	const uint32_t cones_each = kind->last - kind->first + 1;
 	const uint32_t first = kind->first + side * cones_each;
-	Laid laid[CONES];
-	lay(joint, follower->body.size, laid);
+	lay(joint, follower->body.size, first, first + cones_each, laid);
+	_Alignas(16) float off[TOUCH_ROOM];
+	touch_nowhere(rest, off);
+	touch_off(laid, first, first + cones_each, rest, off);
 	float sum = 0.0f;
-	for (uint32_t i = 0; i < count; i++) {
-		uint32_t which;
-		const Vec point = point_at(&follower->points, rest[i]);
-		const float off = nearest_cone(laid, point, follower->points.way[rest[i]], first, first + cones_each - 1, &which);
-		sum += fminf(off / 0.16f, 1.0f);
-	}
+	for (uint32_t i = 0; i < rest->count; i++)
+		sum += fminf(off[i] / 0.16f, 1.0f);
 	// A few points say little.
-	return sum / (float)(count > REST_LEAST ? count : REST_LEAST) +
-		keep_out(follower, outline, laid, first, first + cones_each - 1, NULL) +
-		0.3f * lies_in_other(laid, first, cones_each, side);
+	return sum / (float)(rest->count > REST_LEAST ? rest->count : REST_LEAST) +
+		keep_out(follower, outline, laid, first, first + cones_each, NULL) + 0.3f * lies_in_other(laid, first, cones_each, side);
+}
+
+// The points that no other cone explains and the limb may reach from where it hangs. Returns the one farthest from there, or
+// `root` itself if there is none.
+static Vec find_rest(const TouchPoints *points, const TouchCone laid[CONES], uint32_t first, uint32_t end, Vec root, float whole,
+	TouchPoints *rest)
+{
+	_Alignas(16) float off[TOUCH_ROOM];
+	touch_nowhere(points, off);
+	touch_off(laid, 0, first, points, off);
+	touch_off(laid, end, CONES, points, off);
+	Vec farthest = root;
+	float most = 0.0f;
+	rest->count = 0;
+	for (uint32_t i = 0; i < points->count && rest->count < REST_MAX; i++) {
+		if (off[i] < 0.055f)
+			continue;
+		const Vec point = vec(points->x[i], points->y[i], points->z[i]);
+		const Vec way = vec(points->way_x[i], points->way_y[i], points->way_z[i]);
+		const Vec from = vec_sub(point, root);
+		const float away = vec_dot(from, from);
+		if (away > whole * whole * (1.25f * 1.25f))
+			continue;
+		const uint32_t k = rest->count++;
+		rest->x[k] = point.x;
+		rest->y[k] = point.y;
+		rest->z[k] = point.z;
+		rest->way_x[k] = way.x;
+		rest->way_y[k] = way.y;
+		rest->way_z[k] = way.z;
+		if (away > most) {
+			most = away;
+			farthest = vec_along(point, way, 0.03f);
+		}
+	}
+	return farthest;
+}
+
+static Vec middle_of(const TouchPoints *points)
+{
+	Vec sum = vec(0.0f, 0.0f, 0.0f);
+	for (uint32_t i = 0; i < points->count; i++)
+		sum = vec_add(sum, vec(points->x[i], points->y[i], points->z[i]));
+	return vec_scale(sum, 1.0f / (float)(points->count ? points->count : 1));
 }
 
 // Looks whether another way to hold a limb explains better what the rest of the figure leaves over, and takes it.
@@ -1037,47 +1118,24 @@ static bool better_limb(const Follower *follower, const Outline *outline, const 
 	const float size = follower->body.size;
 	const uint32_t cones_each = kind->last - kind->first + 1;
 	const uint32_t first = kind->first + side * cones_each;
-	const Points *const points = &follower->points;
-	Laid laid[CONES];
-	lay(joint, size, laid);
-	uint16_t rest[REST_MAX];
-	uint32_t count = 0;
-	Vec sum = vec(0.0f, 0.0f, 0.0f);
-	Vec end = joint[kind->root + side];
-	float farthest = 0.0f;
-	const float whole = (kind->upper + kind->lower) * size;
-	for (uint32_t i = 0; i < points->count && count < REST_MAX; i++) {
-		const Vec point = point_at(points, i);
-		uint32_t which;
-		if (first > 0 && nearest_cone(laid, point, points->way[i], 0, first - 1, &which) < 0.055f)
-			continue;
-		if (first + cones_each < CONES &&
-			nearest_cone(laid, point, points->way[i], first + cones_each, CONES - 1, &which) < 0.055f)
-			continue;
-		const float away = vec_length(vec_sub(point, joint[kind->root + side]));
-		if (away > whole * 1.25f)
-			continue;
-		rest[count++] = (uint16_t)i;
-		sum = vec_add(sum, point);
-		if (away > farthest) {
-			farthest = away;
-			end = vec_along(point, points->way[i], 0.03f);
-		}
-	}
-	const float now = judge_limb(follower, outline, kind, side, joint, rest, count);
+	const Vec root = joint[kind->root + side];
+	TouchCone laid[CONES];
+	lay(joint, size, 0, CONES, laid);
+	TouchPoints rest;
+	const Vec end = find_rest(&follower->points, laid, first, first + cones_each, root, (kind->upper + kind->lower) * size, &rest);
+	const float now = judge_limb(follower, outline, kind, side, joint, &rest, laid);
 	if (now < BETTER_BY)
 		return false;
 	const bool arm = kind->root == JOINT_SHOULDER;
 	const Basis body = arm ? chest_of(joint) : hips_of(joint);
 	const float outward = side == LEFT ? -1.0f : 1.0f;
-	const Vec root = joint[kind->root + side];
-	const Vec middle = vec_sub(vec_scale(sum, 1.0f / (float)(count ? count : 1)), vec_mix(root, end, 0.5f));
+	const Vec middle = vec_sub(middle_of(&rest), vec_mix(root, end, 0.5f));
 	const Vec bends[3] = { middle, arm ? in_basis(&body, vec(0.6f, -0.8f, 0.0f), outward) : body.forward,
 		arm ? in_basis(&body, vec(0.8f, 0.6f, 0.0f), outward) : body.forward };
 	float best = now;
 	Vec kept[JOINTS];
 	// Without a point to reach for, only the ways there are.
-	const uint32_t reaches = count >= 5 ? 3 : 0;
+	const uint32_t reaches = rest.count >= 5 ? 3 : 0;
 	const uint32_t ways = kind->way_count + reaches + follower->shown_count;
 	for (uint32_t i = 0; i < ways; i++) {
 		Vec other[JOINTS];
@@ -1097,7 +1155,7 @@ static bool better_limb(const Follower *follower, const Outline *outline, const 
 		}
 		if (!arm)
 			set_toe(&body, side, size, other);
-		const float worth = judge_limb(follower, outline, kind, side, other, rest, count);
+		const float worth = judge_limb(follower, outline, kind, side, other, &rest, laid);
 		if (worth < best) {
 			best = worth;
 			memcpy(kept, other, sizeof kept);
@@ -1364,7 +1422,7 @@ bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tri
 		follower->sized = 0;
 		follower->head_out = 0;
 	}
-	find_nearest(follower, outline);
+	find_places(follower, outline);
 	look_at_coach(follower, tries, count);
 	if (!follower->body.found) {
 		find(follower, outline, tries, count);
@@ -1393,9 +1451,13 @@ bool follow_fits(const Follower *follower)
 	return follower->body.found && follower->lost <= LOST_SOME && follower->body.off <= FITS_MOST;
 }
 
-uint32_t follow_part(const Follower *follower, uint32_t place)
+void follow_parts(const Follower *follower, uint32_t row, uint8_t parts[DEPTH_COLUMNS])
 {
-	return follower->labelled ? cone_part[follower->label[place]] : PART_NONE;
+	const Sixteen of = sixteen_load(cone_part);
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		const Sixteen cones = sixteen_load(&follower->label[row * DEPTH_COLUMNS + column]);
+		sixteen_store(follower->labelled ? sixteen_look_up(of, cones) : sixteen_all(PART_NONE), &parts[column]);
+	}
 }
 
 bool follow_hidden(const Follower *follower, const Outline *outline)
@@ -1408,8 +1470,8 @@ uint32_t follow_limbs(const Follower *follower, OutlineLimb limbs[OUTLINE_LIMBS]
 	_Static_assert((int)CONES == (int)OUTLINE_LIMBS, "a limb for each cone");
 	if (!follow_fits(follower))
 		return 0;
-	Laid laid[CONES];
-	lay(follower->joint, follower->body.size, laid);
+	TouchCone laid[CONES];
+	lay(follower->joint, follower->body.size, 0, CONES, laid);
 	for (uint32_t i = 0; i < CONES; i++)
 		limbs[i] = (OutlineLimb){ laid[i].from, vec_add(laid[i].from, laid[i].along), fmaxf(laid[i].r, laid[i].r + laid[i].more) };
 	return CONES;

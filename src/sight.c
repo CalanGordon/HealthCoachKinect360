@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "form.h"
+#include "four.h"
 
 _Static_assert((int)DRAW_SMALL_WIDTH == (int)DEPTH_COLUMNS && (int)DRAW_SMALL_HEIGHT == (int)DEPTH_ROWS, "a dot for each place");
 
@@ -51,6 +52,8 @@ static const float BOX_SHARE = 0.4f;
 // The distances' colours swell and fade by so much, once every so many millimetres, as the lines of a map do.
 static const float RIPPLE = 0.07f;
 static const float RIPPLE_MM = 500.0f;
+// All that is farther has one colour, millimetres.
+static const float FARTHEST = 6136.0f;
 
 static const uint32_t SILENT = 0x00080C15;
 
@@ -108,7 +111,8 @@ void sight_start(SightMaker *maker)
 {
 	memset(maker, 0, sizeof *maker);
 	for (uint32_t i = 0; i < SIGHT_FARS; i++) {
-		const uint32_t rgb = sight_far((float)(i * 16 + 8)) & 0x00FFFFFF;
+		// What is farther than all of them is as dark as the last.
+		const uint32_t rgb = sight_far(fminf((float)(i * 16 + 8), FARTHEST)) & 0x00FFFFFF;
 		maker->far[SPOT_SILENT][i] = SILENT;
 		maker->far[SPOT_ROOM][i] = rgb;
 		maker->far[SPOT_FLOOR][i] = argb_mix(rgb, 0x002E6B55, 0.32f);
@@ -118,63 +122,97 @@ void sight_start(SightMaker *maker)
 		for (uint32_t i = 0; i < SIGHT_NEARS; i++)
 			maker->near[part][i] = argb_light(parts[part].rgb, 0.62f + 0.50f * (float)i / (SIGHT_NEARS - 1));
 	}
+	// Half as bright, and half of that again.
+	for (uint32_t i = 0; i < SIGHT_COLOURS; i++)
+		maker->colours[SIGHT_COLOURS + i] = (maker->colours[i] >> 2 & 0x003F3F3F) + (maker->colours[i] >> 3 & 0x001F1F1F);
 }
 
-// What a place that says something shows, by this picture alone.
-static uint32_t look_at(const Outline *outline, const Follower *follower, uint32_t place, bool named)
-{
-	if (outline->dark)
-		return SPOT_ROOM;
-	if (outline->seen && outline->player[place])
-		return SPOT_PLAYER + (named ? follow_part(follower, place) : PART_NONE);
-	if (outline->group[place] == OUTLINE_SOMEBODY)
-		return SPOT_OTHER;
-	const bool floor = outline->floor == FLOOR_SEEN && outline->y[place] < FLOOR_ABOVE && outline->y[place] > -FLOOR_BELOW;
-	return floor ? SPOT_FLOOR : SPOT_ROOM;
-}
-
-// What it is taken for: at once where something else is there now, otherwise once it has seemed so twice on end, so that a limb's
-// edge doesn't flicker. One that says nothing is held for a moment, as far off as it was: along edges they all do now and then.
-static void settle_place(SightMaker *maker, uint32_t place, uint32_t now, uint32_t seems)
-{
-	const uint32_t spot = maker->spot[place];
-	if (!now) {
-		if (maker->quiet[place] < QUIET_HELD && spot != SPOT_SILENT) {
-			maker->quiet[place]++;
-			return;
-		}
-		maker->mm[place] = 0;
-		maker->spot[place] = SPOT_SILENT;
-		return;
-	}
-	const uint32_t before = maker->mm[place];
-	const bool same = spot != SPOT_SILENT && now + SAME_MOST > before && now < before + SAME_MOST;
-	const uint32_t settled = !same || seems == spot || seems == maker->seems[place] ? seems : spot;
-	maker->seems[place] = (uint8_t)seems;
-	maker->mm[place] = (uint16_t)now;
-	maker->quiet[place] = 0;
-	maker->spot[place] = (uint8_t)settled;
-}
-
-// The steps from a place to its neighbours; to itself where the picture ends.
+// What a picture tells, all yes or all no: which places are the player's, which are somebody else's, and which are the floor.
 typedef struct {
-	int32_t left, right, above, below;
-} Beside;
+	Sixteen player, others, floor;
+} Tells;
 
-// Whether something much nearer begins beside a place, or the player does. Dark lines there tell what stands before what. Seen from
-// low down the floor itself comes nearer by as much from one row to the next.
-static bool at_edge(const uint16_t *mm, const uint8_t *spot, Beside beside)
+static inline FourBits on_floor(const Outline *outline, uint32_t place)
 {
-	const uint32_t here = *mm;
-	if (here <= DEPTH_NEAREST)
-		return false;
+	const Four y = four_load(&outline->y[place]);
+	return four_more(four_all(FLOOR_ABOVE), y) & four_more(y, four_all(-FLOOR_BELOW));
+}
+
+static inline Eight of_others(const Outline *outline, uint32_t place)
+{
+	return eight_same(eight_load(&outline->group[place]), eight_all(OUTLINE_SOMEBODY));
+}
+
+// What sixteen places show if they say something, by this picture alone; `part` is which part of the player each is, if it is one.
+static inline Sixteen look_at(const Outline *outline, uint32_t place, Sixteen part, const Tells *tells)
+{
+	const Sixteen floor = sixteen_of(eight_of(on_floor(outline, place), on_floor(outline, place + 4)),
+		eight_of(on_floor(outline, place + 8), on_floor(outline, place + 12))) & tells->floor;
+	const Sixteen others = sixteen_of(of_others(outline, place), of_others(outline, place + 8)) & tells->others;
+	const Sixteen theirs = sixteen_more(sixteen_load(&outline->player[place]), sixteen_all(0)) & tells->player;
+	return sixteen_pick(theirs, part + sixteen_all(SPOT_PLAYER),
+		sixteen_pick(others, sixteen_all(SPOT_OTHER), sixteen_pick(floor, sixteen_all(SPOT_FLOOR), sixteen_all(SPOT_ROOM))));
+}
+
+static inline Eight about_as_far(Eight now, Eight before)
+{
+	const Eight most = eight_all(SAME_MOST);
+	return eight_more(now + most, before) & eight_more(before + most, now);
+}
+
+// What sixteen places are taken for, of which this picture says that the first and the last eight are so far off: at once where
+// something else is there now, otherwise once it has seemed so twice on end, so that a limb's edge doesn't flicker. One that says
+// nothing is held for a moment, as far off as it was: along edges they all do now and then.
+static inline void settle_places(SightMaker *maker, uint32_t place, Eight first, Eight last, Sixteen looks)
+{
+	const Sixteen none = sixteen_all(0);
+	const Sixteen spot = sixteen_load(&maker->spot[place]);
+	const Sixteen seems = sixteen_load(&maker->seems[place]);
+	const Sixteen quiet = sixteen_load(&maker->quiet[place]);
+	const Eight first_before = eight_load(&maker->mm[place]);
+	const Eight last_before = eight_load(&maker->mm[place + 8]);
+	const Sixteen says = sixteen_of(eight_more(first, eight_all(0)), eight_more(last, eight_all(0)));
+	const Sixteen was = ~sixteen_same(spot, sixteen_all(SPOT_SILENT));
+	const Sixteen held = ~says & was & sixteen_more(sixteen_all(QUIET_HELD), quiet);
+	const Sixteen same = was & sixteen_of(about_as_far(first, first_before), about_as_far(last, last_before));
+	const Sixteen stays = same & ~sixteen_same(looks, spot) & ~sixteen_same(looks, seems);
+	const Sixteen quiet_for = sixteen_pick(held, quiet + sixteen_all(1), quiet);
+	sixteen_store(sixteen_pick(says, sixteen_pick(stays, spot, looks), sixteen_pick(held, spot, sixteen_all(SPOT_SILENT))),
+		&maker->spot[place]);
+	sixteen_store(sixteen_pick(says, looks, seems), &maker->seems[place]);
+	sixteen_store(sixteen_pick(says, none, quiet_for), &maker->quiet[place]);
+	eight_store(first | (first_before & sixteen_first_which(held)), &maker->mm[place]);
+	eight_store(last | (last_before & sixteen_last_which(held)), &maker->mm[place + 8]);
+}
+
+// Goes through the whole picture so; `named` if the player's parts are told apart.
+static void settle_all(SightMaker *maker, const uint16_t mm[OUTLINE_PLACES], const Outline *outline, const Follower *follower,
+	bool named)
+{
+	const bool told = !outline->dark;
+	const Tells tells = { sixteen_all(told && outline->seen ? 255 : 0), sixteen_all(told ? 255 : 0),
+		sixteen_all(told && outline->floor == FLOOR_SEEN ? 255 : 0) };
+	_Alignas(16) uint8_t part[DEPTH_COLUMNS];
+	memset(part, PART_NONE, sizeof part);
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		if (named)
+			follow_parts(follower, row, part);
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+			const uint32_t place = row * DEPTH_COLUMNS + column;
+			settle_places(maker, place, eight_load_loose(&mm[place]), eight_load_loose(&mm[place + 8]),
+				look_at(outline, place, sixteen_load(&part[column]), &tells));
+		}
+	}
+}
+
+// Which of eight places have something much nearer beside them, by their neighbours on each side. Dark lines there tell what stands
+// before what.
+static inline Eight much_nearer(Eight here, Eight left, Eight right, Eight above, Eight below)
+{
 	// One that says nothing is 0, which wraps round to the farthest of all.
-	const uint32_t much = here - (here >> 4) - 40;
-	const bool floor = *spot == SPOT_FLOOR && spot[beside.below] == SPOT_FLOOR;
-	return mm[beside.left] - 1u < much || mm[beside.right] - 1u < much || mm[beside.above] - 1u < much ||
-		(!floor && mm[beside.below] - 1u < much) ||
-		(*spot < SPOT_PLAYER && (spot[beside.left] >= SPOT_PLAYER || spot[beside.right] >= SPOT_PLAYER ||
-			spot[beside.above] >= SPOT_PLAYER || spot[beside.below] >= SPOT_PLAYER));
+	const Eight one = eight_all(1);
+	const Eight nearest = eight_least(eight_least(left - one, right - one), eight_least(above - one, below - one));
+	return eight_more(here - (here >> 4) - eight_all(40), nearest);
 }
 
 // The first and the last that has enough of the player's places; false if none has.
@@ -202,53 +240,126 @@ static void settle_box(SightMaker *maker, const uint32_t across[DEPTH_COLUMNS], 
 	}
 }
 
-// The colour of every place, once all have settled, and how many there are of each part; returns how many are somebody else's.
-static uint32_t paint(SightMaker *maker, const Outline *outline, uint32_t of[PARTS], Sight *sight)
+// Which of the colours eight places have, spots of `spot` so far off: the player's by how much nearer than their middle they are,
+// and all others by how far off. Those at an edge have the one that is `darker` further on. The tables' rows are as long as a shift
+// tells: for any other length the compiler would multiply, by an instruction that the console's processor lacks.
+static inline Eight colours_of(Eight spot, Eight mm, Eight middle, Eight edge, Eight darker)
 {
-	uint32_t across[DEPTH_COLUMNS] = { 0 };
-	uint32_t down[DEPTH_ROWS] = { 0 };
-	uint32_t others = 0;
-	// Whoever isn't in this one picture, but still held through it, is where they last were.
-	const int32_t middle = (int32_t)(outline_to_lens(outline, outline->middle).z * 1000.0f);
-	const bool edges = !outline->dark;
-	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
-		uint32_t *const dots = &sight->dots[row * DRAW_SMALL_PITCH];
-		Beside beside = { .above = row > 0 ? -DEPTH_COLUMNS : 0, .below = row + 1 < DEPTH_ROWS ? DEPTH_COLUMNS : 0 };
-		uint32_t theirs = 0;
-		for (uint32_t column = 0; column < DEPTH_COLUMNS; column++) {
-			const uint32_t place = row * DEPTH_COLUMNS + column;
-			const uint32_t spot = maker->spot[place];
-			const uint32_t far = maker->mm[place];
-			uint32_t rgb;
-			if (spot < SPOT_PLAYER) {
-				rgb = maker->far[spot][far >> 4 < SIGHT_FARS ? far >> 4 : SIGHT_FARS - 1];
-				others += spot == SPOT_OTHER;
-			} else {
-				const int32_t nearer = SIGHT_NEARS / 2 + (middle - (int32_t)far) / 16;
-				rgb = maker->near[spot - SPOT_PLAYER][nearer < 0 ? 0 : nearer >= SIGHT_NEARS ? SIGHT_NEARS - 1 : nearer];
-				across[DEPTH_COLUMNS - 1 - column]++;
-				theirs++;
-				of[spot - SPOT_PLAYER]++;
-			}
-			beside.left = column > 0 ? -1 : 0;
-			beside.right = column + 1 < DEPTH_COLUMNS ? 1 : 0;
-			// Half as bright, and half of that again.
-			if (edges && at_edge(&maker->mm[place], &maker->spot[place], beside))
-				rgb = (rgb >> 2 & 0x003F3F3F) + (rgb >> 3 & 0x001F1F1F);
-			dots[DEPTH_COLUMNS - 1 - column] = rgb;
-		}
-		down[row] = theirs;
-	}
-	settle_box(maker, across, down, sight);
-	return others;
+	_Static_assert(SIGHT_FARS == 1 << 9 && SIGHT_NEARS == 1 << 6, "the shifts below");
+	const Eight half = eight_all(SIGHT_NEARS / 2);
+	const Eight farthest = eight_most(mm, middle);
+	const Eight before = eight_least((farthest - mm) >> 4, half - eight_all(1));
+	const Eight behind = eight_least((farthest - middle) >> 4, half);
+	const Eight theirs = eight_all(SPOT_PLAYER * (SIGHT_FARS - SIGHT_NEARS)) + (spot << 6) + half + before - behind;
+	const Eight other = (spot << 9) + eight_least(mm >> 4, eight_all(SIGHT_FARS - 1));
+	const Eight colour = eight_pick(eight_more(spot, eight_all(SPOT_PLAYER - 1)), theirs, other);
+	return colour + (edge & eight_more(mm, eight_all(DEPTH_NEAREST)) & darker);
 }
 
-static void settle_limbs(SightMaker *maker, const uint32_t of[PARTS], const Outline *outline, float size)
+// Finds out which of the colours each place of a row has.
+static void colour_row(const SightMaker *maker, uint32_t row, Eight middle, Eight darker, uint16_t colours[DEPTH_COLUMNS])
+{
+	const Sixteen others = sixteen_all(SPOT_PLAYER - 1);
+	const Sixteen floor = sixteen_all(SPOT_FLOOR);
+	const uint8_t *const spots = &maker->spot[row * DEPTH_COLUMNS];
+	const uint16_t *const mm = &maker->mm[row * DEPTH_COLUMNS];
+	// Above the first row and below the last is the row itself, of which no place is nearer than it is.
+	const int32_t above = row > 0 ? -DEPTH_COLUMNS : 0;
+	const int32_t below = row + 1 < DEPTH_ROWS ? DEPTH_COLUMNS : 0;
+	Sixteen spot_before = sixteen_all(SPOT_SILENT);
+	Sixteen spot = sixteen_load(spots);
+	Eight before = eight_all(0);
+	Eight first = eight_load(mm);
+	for (int32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		const bool ends = column + 16 == DEPTH_COLUMNS;
+		const Sixteen spot_after = ends ? sixteen_all(SPOT_SILENT) : sixteen_load(&spots[column + 16]);
+		const Sixteen spot_below = sixteen_load(&spots[column + below]);
+		const Eight last = eight_load(&mm[column + 8]);
+		const Eight after = ends ? eight_all(0) : eight_load(&mm[column + 16]);
+		// Where the player begins beside something else, there is an edge as well.
+		const Sixteen beside = sixteen_most(sixteen_most(sixteen_slid(spot_before, spot, 15), sixteen_slid(spot, spot_after, 1)),
+			sixteen_most(sixteen_load(&spots[column + above]), spot_below));
+		const Sixteen brink = sixteen_more(beside, others) & ~sixteen_more(spot, others);
+		// Seen from low down the floor itself comes nearer by as much from one row to the next. There the row below has no say.
+		const Sixteen has_say = ~(sixteen_same(spot, floor) & sixteen_same(spot_below, floor));
+		Eight edge = much_nearer(first, eight_slid(before, first, 7), eight_slid(first, last, 1), eight_load(&mm[column + above]),
+			eight_load(&mm[column + below]) & sixteen_first_which(has_say)) | sixteen_first_which(brink);
+		eight_store(colours_of(sixteen_first(spot), first, middle, edge, darker), &colours[column]);
+		edge = much_nearer(last, eight_slid(first, last, 7), eight_slid(last, after, 1), eight_load(&mm[column + 8 + above]),
+			eight_load(&mm[column + 8 + below]) & sixteen_last_which(has_say)) | sixteen_last_which(brink);
+		eight_store(colours_of(sixteen_last(spot), last, middle, edge, darker), &colours[column + 8]);
+		spot_before = spot;
+		spot = spot_after;
+		before = last;
+		first = after;
+	}
+}
+
+// Counts the player's places in a row, and adds them to those of each column.
+static uint32_t count_theirs(const uint8_t spots[DEPTH_COLUMNS], uint8_t across[DEPTH_COLUMNS])
+{
+	Sixteen all = sixteen_all(0);
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		const Sixteen theirs = sixteen_more(sixteen_load(&spots[column]), sixteen_all(SPOT_PLAYER - 1)) & sixteen_all(1);
+		sixteen_store(sixteen_load(&across[column]) + theirs, &across[column]);
+		all += theirs;
+	}
+	return eight_total(sixteen_first(all) + sixteen_last(all));
+}
+
+// The colour of every place, once all have settled, and the box around the player's.
+static void paint(SightMaker *maker, const Outline *outline, Sight *sight)
+{
+	// Whoever isn't in this one picture, but still held through it, is where they last were.
+	const float middle = outline_to_lens(outline, outline->middle).z * 1000.0f;
+	const Eight middles = eight_all((uint16_t)fminf(fmaxf(middle, 0.0f), UINT16_MAX));
+	const Eight darker = eight_all(outline->dark ? 0 : SIGHT_COLOURS);
+	_Alignas(16) uint8_t many[DEPTH_COLUMNS] = { 0 };
+	uint32_t down[DEPTH_ROWS];
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		_Alignas(16) uint16_t colours[DEPTH_COLUMNS];
+		colour_row(maker, row, middles, darker, colours);
+		uint32_t *const dots = &sight->dots[row * DRAW_SMALL_PITCH];
+		// Four are fetched together, as each takes a while to come.
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 4) {
+			const uint32_t first = maker->colours[colours[column]];
+			const uint32_t second = maker->colours[colours[column + 1]];
+			const uint32_t third = maker->colours[colours[column + 2]];
+			const uint32_t fourth = maker->colours[colours[column + 3]];
+			dots[DEPTH_COLUMNS - 1 - column] = first;
+			dots[DEPTH_COLUMNS - 2 - column] = second;
+			dots[DEPTH_COLUMNS - 3 - column] = third;
+			dots[DEPTH_COLUMNS - 4 - column] = fourth;
+		}
+		down[row] = count_theirs(&maker->spot[row * DEPTH_COLUMNS], many);
+	}
+	uint32_t across[DEPTH_COLUMNS];
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column++)
+		across[DEPTH_COLUMNS - 1 - column] = many[column];
+	settle_box(maker, across, down, sight);
+}
+
+// How many places are taken for one thing.
+static uint32_t count_of(const SightMaker *maker, uint32_t spot)
+{
+	const Sixteen its = sixteen_all((uint8_t)spot);
+	Eight all = eight_all(0);
+	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
+		Sixteen in_row = sixteen_all(0);
+		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16)
+			in_row += sixteen_same(sixteen_load(&maker->spot[row * DEPTH_COLUMNS + column]), its) & sixteen_all(1);
+		all += sixteen_first(in_row) + sixteen_last(in_row);
+	}
+	return eight_total(all);
+}
+
+static void settle_limbs(SightMaker *maker, const Outline *outline, float size)
 {
 	const float wide = PLACE_WIDE * fmaxf(-outline->middle.z, 0.5f);
 	const float least = LIMB_LEAST * size * size / (wide * wide);
 	for (uint32_t part = PART_ARM; part < PARTS; part++) {
-		maker->shows[part] += LIMB_SHARE * (fminf((float)of[part] / least, LIMB_MOST) - maker->shows[part]);
+		const float many = (float)count_of(maker, SPOT_PLAYER + part);
+		maker->shows[part] += LIMB_SHARE * (fminf(many / least, LIMB_MOST) - maker->shows[part]);
 		maker->enough[part] = maker->shows[part] > (maker->enough[part] ? LIMB_TO : 1.0f);
 	}
 }
@@ -330,11 +441,9 @@ void sight_make(SightMaker *maker, const uint16_t mm[OUTLINE_PLACES], const Outl
 	// The figure fits a coat on its stand, too, but that has no arms. And one that has folded up isn't shown for a moment.
 	const bool named = maker->person && maker->fitted >= FITTED_LEAST && !broken;
 
-	for (uint32_t place = 0; place < OUTLINE_PLACES; place++)
-		settle_place(maker, place, mm[place], mm[place] ? look_at(outline, follower, place, named) : SPOT_SILENT);
-	uint32_t of[PARTS] = { 0 };
-	const uint32_t others = paint(maker, outline, of, sight);
-	settle_limbs(maker, of, outline, follower->body.size);
+	settle_all(maker, mm, outline, follower, named);
+	paint(maker, outline, sight);
+	settle_limbs(maker, outline, follower->body.size);
 	place_joints(maker, outline, follower, named, followed, sight);
 
 	const SightFound seems = find(maker, outline, follower, named);
@@ -344,7 +453,7 @@ void sight_make(SightMaker *maker, const uint16_t mm[OUTLINE_PLACES], const Outl
 		maker->found = seems;
 		maker->otherwise = 0;
 	}
-	maker->other_for = (others >= OTHERS_LEAST && !outline->turns) == maker->other ? 0 : maker->other_for + 1;
+	maker->other_for = (count_of(maker, SPOT_OTHER) >= OTHERS_LEAST && !outline->turns) == maker->other ? 0 : maker->other_for + 1;
 	if (maker->other_for >= TOLD_LEAST) {
 		maker->other = !maker->other;
 		maker->other_for = 0;

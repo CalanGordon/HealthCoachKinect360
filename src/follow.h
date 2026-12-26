@@ -12,6 +12,7 @@
 
 #include "figure.h"
 #include "outline.h"
+#include "touch.h"
 #include "vec.h"
 
 // Those of the limbs are the left one's; add RIGHT for the other. Left and right are as a mirror shows them (src/figure.h).
@@ -28,8 +29,6 @@ enum {
 	JOINT_ANKLE = JOINT_KNEE + 2,
 	JOINT_TOE = JOINT_ANKLE + 2,
 	JOINTS = JOINT_TOE + 2,
-	// Cells of the picture the figure is pulled by, at most.
-	POINTS_MAX = 320,
 	// The coach's poses that are looked at, at most.
 	SHOWN_MAX = 12,
 };
@@ -55,13 +54,12 @@ typedef struct {
 	float seen[JOINTS];
 } Body;
 
+// Where each row of the picture has places of the player's, or such as may be: the runs of them from `first` on, up to the next
+// row's first, each from one column to another one.
 typedef struct {
-	float x[POINTS_MAX], y[POINTS_MAX], z[POINTS_MAX];
-	// The way from the lens to it, 1 long.
-	Vec way[POINTS_MAX];
-	uint8_t cone[POINTS_MAX];
-	uint32_t count;
-} Points;
+	uint16_t first[DEPTH_ROWS + 1];
+	uint8_t from[OUTLINE_PLACES / 2], to[OUTLINE_PLACES / 2];
+} FollowRuns;
 
 // A pose as the body itself has it, wherever it stands and whichever way it faces, in metres on a person of 1.75 m, so that
 // one person's can be held against another's. The heights of the hips, the chest and the head; how the chest leans, and how
@@ -113,14 +111,19 @@ typedef struct {
 	float usual;
 	// Which of the other starts comes next.
 	uint32_t turn;
-	// For each place of the picture the nearest that is the player's, and the cone each of the player's belongs to, by where the
-	// figure was expected to be; and whether those are the last picture's, and of a figure that was followed and not begun anew.
-	uint16_t nearest[OUTLINE_PLACES];
-	uint8_t label[OUTLINE_PLACES];
+	// The player's places in the last picture, in order; and where they and those that may be theirs lie in each row.
+	uint16_t places[OUTLINE_PLACES];
+	uint32_t count;
+	FollowRuns runs;
+	// The cone each of the player's places belongs to, by where the figure was expected to be; and whether those are the last
+	// picture's, and of a figure that was followed and not begun anew.
+	_Alignas(16) uint8_t label[OUTLINE_PLACES];
 	bool labelled;
-	Points points;
+	// The points that the figure is pulled by, and the same by the cones they pull.
+	TouchPoints points;
+	TouchSorted sorted;
 	// Places spread evenly over the player, for telling a good start from a bad one.
-	Points sample;
+	TouchPoints sample;
 } Follower;
 
 void follow_start(Follower *follower);
@@ -129,10 +132,10 @@ void follow_start(Follower *follower);
 bool follow_take(Follower *follower, const Outline *outline, const Skeleton *tries, uint32_t count, float passed);
 // Whether a place of the player's in that picture belongs to their head or trunk, and not to an arm or a leg.
 bool follow_is_trunk(const Follower *follower, uint32_t place);
-// Whether the figure fits well enough to say where the player's limbs are; and which part of them, PART_NONE if that isn't
-// known, a place of the player's in that picture shows.
+// Whether the figure fits well enough to say where the player's limbs are; and which part of them the player's places in a row of
+// that picture show, PART_NONE if that isn't known. `parts`, one for each place of the row, lies on 16 bytes.
 bool follow_fits(const Follower *follower);
-uint32_t follow_part(const Follower *follower, uint32_t place);
+void follow_parts(const Follower *follower, uint32_t row, uint8_t parts[DEPTH_COLUMNS]);
 // Whether they are still there, but so much of them is behind somebody or something nearer that the picture is no good look at them.
 bool follow_hidden(const Follower *follower, const Outline *outline);
 // Where the player's limbs were in that picture; how many, or 0 of somebody who isn't found or whom the figure fits badly.

@@ -57,9 +57,9 @@ typedef struct {
 	bool turns;
 
 	// The last picture, millimetres; where each of its places is, for those that say something; and 1 for the player's.
-	uint16_t mm[OUTLINE_PLACES];
-	float x[OUTLINE_PLACES], y[OUTLINE_PLACES], z[OUTLINE_PLACES];
-	uint8_t player[OUTLINE_PLACES];
+	_Alignas(16) uint16_t mm[OUTLINE_PLACES];
+	_Alignas(16) float x[OUTLINE_PLACES], y[OUTLINE_PLACES], z[OUTLINE_PLACES];
+	_Alignas(16) uint8_t player[OUTLINE_PLACES];
 	uint32_t count;
 
 	// Whether somebody is there, and since how many pictures nobody has been; since how many whoever it is has been the player,
@@ -101,15 +101,15 @@ typedef struct {
 	// The room without anyone, millimetres, 0 where it isn't known yet and OUTLINE_SILENT where the sensor says nothing of
 	// it; what may take its place, and since how many pictures it has stood there; and for how many on end nothing has been
 	// said. Of the player's places `next` is what they were when the player was last seen to move.
-	uint16_t room[OUTLINE_PLACES];
-	uint16_t next[OUTLINE_PLACES];
-	uint16_t stood[OUTLINE_PLACES];
-	uint8_t silent[OUTLINE_PLACES];
+	_Alignas(16) uint16_t room[OUTLINE_PLACES];
+	_Alignas(16) uint16_t next[OUTLINE_PLACES];
+	_Alignas(16) uint16_t stood[OUTLINE_PLACES];
+	_Alignas(16) uint8_t silent[OUTLINE_PLACES];
 	uint32_t pictures;
 
 	// Which group of neighbouring places each belongs to, 0 for none, and room to find them.
-	uint16_t group[OUTLINE_PLACES];
-	uint16_t queue[OUTLINE_PLACES];
+	_Alignas(16) uint16_t group[OUTLINE_PLACES];
+	_Alignas(16) uint16_t queue[OUTLINE_PLACES];
 	// Whether the last picture said next to nothing, as when something covers the lens. It was passed over then: `mm`, `player` and
 	// `group` are those of one before.
 	bool dark;
@@ -127,6 +127,15 @@ void outline_forget_room(Outline *outline);
 // It has been carried, and may stand higher or lower now: how high tells only what is seen from now on.
 void outline_carried(Outline *outline);
 
+// The way from the lens through a place of the picture, metres in the room for every millimetre that the place is off: what all
+// places of its column have in common and what those of its row have, added. That many times this way, and up by the lens's height,
+// is where the place is.
+typedef struct {
+	_Alignas(16) float x[DEPTH_COLUMNS], y[DEPTH_COLUMNS], z[DEPTH_COLUMNS];
+} OutlineColumns;
+
+void outline_columns(const Outline *outline, OutlineColumns *columns);
+Vec outline_row(const Outline *outline, uint32_t row);
 // Where a place of the picture would be in the room if it were so far off, millimetres.
 Vec outline_place(const Outline *outline, uint32_t column, uint32_t row, float mm);
 // A place in the room as the sensor has it, and as its picture shows it: false if the picture doesn't.

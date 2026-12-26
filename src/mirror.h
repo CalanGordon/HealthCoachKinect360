@@ -37,7 +37,7 @@ typedef struct {
 	// How far apart neighbours are, metres, and how many places show. Both stay as they were until they have changed by more
 	// than a little, so that the skin isn't drawn now finer and now coarser.
 	float apart, shown;
-	MirrorPoint points[OUTLINE_PLACES];
+	_Alignas(16) MirrorPoint points[OUTLINE_PLACES];
 	// The player's own colours, which src/skin.c puts there. How much of them shows, 0 to 1, comes and goes slowly, even while a
 	// single picture is without. Where it is `coloured` there is one for each point, 0x00RRGGBB, and a finer picture of them to
 	// be laid over the skin, by the places of the whole depth picture.
@@ -50,15 +50,15 @@ typedef struct {
 typedef struct {
 	// Of each place of the picture: how surely it is the player's, 0 to 1, and how far off, millimetres, both smoothed over
 	// their neighbours and a little over time.
-	float solid[OUTLINE_PLACES];
-	float far[OUTLINE_PLACES];
+	_Alignas(16) float solid[OUTLINE_PLACES];
+	_Alignas(16) float far[OUTLINE_PLACES];
 	// What of it the last picture had in use: columns and rows from the first up to the last, and not beyond.
 	uint32_t first_column, last_column, first_row, last_row;
 	// Mirror's, as the last one had them.
 	float apart, shown;
-	// Room to work in.
-	float share[OUTLINE_PLACES];
-	float sum[OUTLINE_PLACES];
+	// Room to work in: for the picture and two more rows above it and below, which stay empty.
+	_Alignas(16) float share[OUTLINE_PLACES + 4 * DEPTH_COLUMNS];
+	_Alignas(16) float sum[OUTLINE_PLACES + 4 * DEPTH_COLUMNS];
 } MirrorMaker;
 
 void mirror_start(MirrorMaker *maker);
