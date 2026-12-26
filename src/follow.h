@@ -40,6 +40,8 @@ typedef struct {
 	// Which way they face, radians to their own right from 0 to the sensor, -pi to pi, and how likely that is, 0 if nobody knows
 	// (src/glance.h).
 	float turned, turned_sure;
+	// How high the net has each knee, metres, or 0 where it isn't sure: with furniture right behind them the figure's may be led astray by that.
+	float knee[2];
 } Body;
 
 // Where each row of the picture has places of the player's, or such as may be: the runs of them from `first` on, up to the next

@@ -1044,6 +1044,36 @@ static void test_long_bounces(void)
 	}
 }
 
+// With a sofa right behind somebody whose knees are no higher than its seat, a leg is found sunk into that: the knee near the floor and the foot
+// behind them, as of whoever kneels. If the net says where that knee is, they do squats; if it doesn't know either, they may be kneeling.
+static void test_sunk_leg(void)
+{
+	const float each = move_get(MOVE_SQUAT)->seconds;
+	for (uint32_t told = 0; told < 2; told++) {
+		static Reps reps;
+		begin(&reps, MOVE_SQUAT, told + 1);
+		for (float t = -1.5f; t < 5.0f * each + 1.0f; t += PICTURE_SECONDS) {
+			Skeleton figure;
+			Vec joint[JOINTS];
+			solve_at(MOVE_SQUAT, t < 0.0f || t > 5.0f * each ? 0.0f : fmodf(t / each, 1.0f), LEFT, &figure);
+			follow_joints(&figure, joint);
+			const float sunk = fminf(fmaxf((0.85f - joint[JOINT_HIPS].y) / 0.20f, 0.0f), 1.0f);
+			for (uint32_t side = LEFT; side <= RIGHT; side++)
+				body.knee[side] = told ? joint[JOINT_KNEE + side].y : 0.0f;
+			joint[JOINT_KNEE + LEFT].y += (0.15f - joint[JOINT_KNEE + LEFT].y) * sunk;
+			joint[JOINT_ANKLE + LEFT].z -= 0.35f * sunk;
+			joint[JOINT_TOE + LEFT].z -= 0.35f * sunk;
+			take(&reps, joint);
+		}
+		char what[160];
+		(void)put(what, sizeof what, "a leg sunk into a sofa, the net %s: %u squats counted of 5", told ? "says where the knee is" : "doesn't know the knee",
+			(unsigned)reps.count);
+		printf("%s\n", what);
+		check(reps.count == (told ? 5 : 0), what);
+	}
+	body.knee[LEFT] = body.knee[RIGHT] = 0.0f;
+}
+
 // Whoever goes down on one knee and ties a shoe does no squats either; nor if the thigh they kneel by, which points at the sensor or hides behind
 // the other, is found more level than it is.
 static void test_ties_shoe(void)
@@ -1493,6 +1523,7 @@ int main(void)
 	test_held_squats();
 	test_long_bounces();
 	test_ties_shoe();
+	test_sunk_leg();
 	test_sits_on_floor();
 	test_little_kicks();
 	test_little_twists();

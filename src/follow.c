@@ -1614,6 +1614,10 @@ static void smooth(Follower *follower, float passed)
 		if (told_any(&follower->told))
 			follower->body.sure[i] *= within((TOLD_UNKNOWN - follower->told.off[i]) / (TOLD_UNKNOWN - TOLD_KNOWN), 0.1f, 1.0f);
 	}
+	for (uint32_t side = LEFT; side <= RIGHT; side++) {
+		const bool told = told_any(&follower->told) && follower->told.off[JOINT_KNEE + side] < TOLD_SURE;
+		follower->body.knee[side] = told ? follower->told.to[JOINT_KNEE + side].y : 0.0f;
+	}
 }
 
 // The cone of the other side that is like each.

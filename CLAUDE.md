@@ -233,7 +233,8 @@ What to keep in mind:
   and none counts for which they didn't come down (`hips_went`), else whoever leans forward on a sofa does squats.
 - **Whose weight comes to rest on a knee does no squat** (`on_knee` in `reps.c`), though whoever ties a shoe or goes down to the mat comes past
   where one is counted. A knee that is lower than the other tells it only if that foot is far behind, too, by what is seen or supposed of the feet,
-  or if it is far lower and the feet are out of the picture: else real squats are lost.
+  or if it is far lower and the feet are out of the picture: else real squats are lost. What the net says of a knee is heard, too
+  (`Body.knee`): with a sofa right behind somebody short, the figure's knee sinks into that.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
   steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
 - **The camera starts with the app** if the settings say so ("Kinect camera", off at first), by `lead.c`. The camera's thread

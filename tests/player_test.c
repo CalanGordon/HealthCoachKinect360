@@ -732,10 +732,13 @@ static void test_sofa_behind(void)
 	static const struct {
 		float away, down;
 		uint32_t clothes;
-	} places[] = { { 2.2f, 0.0f, 0 }, { 2.2f, -0.105f, 0 }, { 2.1f, 0.0f, 1 }, { 2.3f, -0.105f, 2 }, { 2.2f, 0.0f, 3 } };
+		float tall;
+	} places[] = { { 2.2f, 0.0f, 0, 1.0f }, { 2.2f, -0.105f, 0, 1.0f }, { 2.1f, 0.0f, 1, 1.0f }, { 2.3f, -0.105f, 2, 1.0f }, { 2.2f, 0.0f, 3, 1.0f },
+		// The sofa's seat is as high as the knees of these.
+		{ 2.2f, 0.0f, 9, 0.80f }, { 2.2f, -0.105f, 9, 0.80f } };
 	for (uint32_t i = 0; i < sizeof places / sizeof places[0]; i++) {
 		start();
-		film.scene.tall = 1.0f;
+		film.scene.tall = places[i].tall;
 		film.scene.high = 0.6f;
 		film.scene.down = places[i].down;
 		film.scene.away = places[i].away;
@@ -755,8 +758,8 @@ static void test_sofa_behind(void)
 		// One counts as they come up from it, a little before it is over.
 		const uint32_t reps = (uint32_t)(film_reps(&film) + 0.2f);
 		char what[200];
-		(void)put(what, sizeof what, "%.1f m off, a sofa right behind them: known in %u pictures of 300; %u squats of %u", (double)places[i].away,
-			(unsigned)known, (unsigned)view.count, (unsigned)reps);
+		(void)put(what, sizeof what, "%.2f m tall, %.1f m off, a sofa right behind them: known in %u pictures of 300; %u squats of %u",
+			(double)(places[i].tall * 1.75f), (double)places[i].away, (unsigned)known, (unsigned)view.count, (unsigned)reps);
 		printf("%s\n", what);
 		check(known >= 290 && view.count + 1 >= reps && view.count <= reps, what);
 	}

@@ -463,11 +463,12 @@ static bool on_floor(const Reps *reps)
 	return down > HIPS_FLOOR && down < HIPS_UNSEEN;
 }
 
-// Whether they are down on a knee, or on both; the player stands so much lower than the coach does.
+// Whether they are down on a knee, or on both; the player stands so much lower than the coach does. A knee is as high as the higher of the two that
+// tell of it, the figure and the net, says.
 static bool on_knee(const Body *body, float shift)
 {
-	const float left = body->joint[JOINT_KNEE + LEFT].y / body->size + shift;
-	const float right = body->joint[JOINT_KNEE + RIGHT].y / body->size + shift;
+	const float left = fmaxf(body->joint[JOINT_KNEE + LEFT].y, body->knee[LEFT]) / body->size + shift;
+	const float right = fmaxf(body->joint[JOINT_KNEE + RIGHT].y, body->knee[RIGHT]) / body->size + shift;
 	const float lower = fminf(left, right);
 	const float higher = fmaxf(left, right);
 	if (body->joint[JOINT_HIPS].y / body->size + shift - lower < KNEE_UNDER || 2.0f * lower - higher >= KNEE_DOWN)
