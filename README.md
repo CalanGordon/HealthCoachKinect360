@@ -14,7 +14,8 @@ Microsoft XDK and no leaked SDK material, here or in xSDK.
 - **The Kinect:** the app finds you in the depth camera's pictures without Microsoft's library, follows your joints, tells whether
   it sees you from the front, from behind or from the side, counts what you do and shows you beside the coach. A small neural net
   that learnt from drawn and from real people finds where each joint is, in loose clothes and with the legs together, too. The
-  camera has given a real console its pictures since 25 December 2026. How a game asks the
+  camera has given a real console its pictures since 25 December 2026, and the console keeps up with all 30 of them a second. How a
+  game asks the
   console's kernel for the pictures was worked out in public in October 2026, by the people who teach Xenia to run Kinect
   games. Without the camera, its accelerometer can feel you land from a jump (Settings, Kinect check).
 - **It looks at how you do it.** Each exercise has a list of its own of what must be right: a squat needs low hips, bent knees
@@ -23,8 +24,8 @@ Microsoft XDK and no leaked SDK material, here or in xSDK.
 - **What the sensor sees,** in a corner of the screen: near and far, whether somebody is there and how far off, and their head,
   body, arms and legs, each in a colour of its own (Y hides it). No picture is kept, and none leaves the console unless its owner's
   Mac asks for one.
-- **Built, and not tried on a console yet:** the net that finds your joints, and all else that is new with it in how you are followed; you
-  in your own colours, two claps that pause a workout and carry on, and the motor that turns the sensor's head.
+- **Built, and not tried on a console yet:** you in your own colours, two claps that pause a workout and carry on, and the motor
+  that turns the sensor's head.
 - **A live link** for its owner's Mac: read the state and the log, take a picture of the screen, press buttons, and send a
   new build that starts by itself (below).
 

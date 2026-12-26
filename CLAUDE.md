@@ -94,8 +94,9 @@ The rules the console enforces without a word, from those docs:
 ## Shipping
 
 `mac/ship.sh` is the whole loop: push the branch, follow the build, put `default.xex` on the console, notify. Commit
-first; only commits ship. With the app running and its live link on, the new build goes over the link and the app swaps
-itself for it, about 45 s from commit to running; with Aurora on screen instead, it goes over FTP.
+first; only commits ship. A build takes about 21 minutes, nearly all of them its tests, and is stopped after 30. With the app running
+and its live link on, the new build then goes over the link and the app swaps itself for it within 15 s; with Aurora on screen
+instead, it goes over FTP.
 
 | Script | What it does |
 |---|---|
@@ -281,8 +282,11 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
 - **The driver's other codes aren't for trying.** `src/pscam.h` holds the ones that games send, or that only read; some of
   the rest write to the sensor's flash.
 - **Skeletons** come neither from the kernel nor from xam: a game's own library makes them of the depth pictures, and so does
-  this app (`outline.c`, `glance.c`, `follow.c`). It has followed real people who stand and squat; for exercises on the mat it is known only
-  from people drawn.
+  this app (`outline.c`, `glance.c`, `follow.c`). It has followed real people who stand, squat, lunge and rise on their toes; for exercises
+  on the mat it is known only from people drawn.
+- **The console keeps up with it** (2026-12-26, 71 minutes, 129,176 depth pictures, none lost or passed over): 8 to 12 ms for a picture with
+  somebody in it, of the 33 there are, and 25 at the most; the net's part of that is 2.4. A sensor that is picked up and carried elsewhere
+  drops its motor and accelerometer now and then (`tilt C0051209`), but the pictures go on.
 - **Never call XAM's ordinal `0x8E3`** (`XamKinectGetHardwareType`): it froze this console. A call whose arguments aren't
   known isn't guessed at: a wrong one freezes the console, and its owner has to pull it back up by hand. One unknown call a
   run at most, and only after telling the user.
@@ -300,7 +304,8 @@ the app itself: there is no emulator in the loop, and Xenia has no display contr
 
 - **Look for yourself over the live link** while the app runs: `mac/live.sh state`, `log` and `shot`, and press through what
   has changed. Look at `state` first: `touched_s` is how long ago someone in the room pressed a button (-1 for never), and
-  nobody wants their workout taken over or restarted. Between `do practice on` and `do practice off` nothing is kept, so
+  nobody wants their workout taken over or restarted, nor the page after it taken off the screen: whoever is working out presses no
+  button for minutes, so `screen` says more than `touched_s`. Between `do practice on` and `do practice off` nothing is kept, so
   trying things out doesn't end up in the user's history; `set speed 20` gets through a workout quickly. The user only has
   to start the app from Aurora once and leave it running; ask for that, or for what only a person in the room can tell: how
   it looks from the sofa, how it sounds, whether the Kinect feels a jump.
