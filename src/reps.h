@@ -63,6 +63,9 @@ typedef struct {
 	// stay where they are.
 	bool hips;
 	float hips_least;
+	// For how many seconds they have been down on a knee; and whether they have in the try under way.
+	float kneels_for;
+	bool kneels;
 	// How high the player's own lower ankle and hips are at rest, metres on a person of 1.75 m.
 	float low_heel, low_hips;
 	// How far to either side the coach's hips go, metres; how fast the player can go at the most, in ways a second; and for how
@@ -122,12 +125,15 @@ typedef struct {
 	float went[WANTS_MAX];
 	float went_out;
 	// Of a pose that is held, or an exercise that is only kept up: whether it can be told that it is; for how many seconds it has
-	// been; since how many each thing looked for was last as it should be, and for how many the coach leaves it at the most; what each
+	// been; since how many each thing looked for was last as it should be, and for how many the coach leaves it at the most; for how many
+	// it has been so, less those without, and must have been before it counts, and how many of these are yet to be counted; what each
 	// is on average over the last moments, and whether it was seen in the last picture; and for how many seconds on end something has
 	// been lacking.
 	bool holds;
 	float held;
 	float since[WANTS_MAX], pause[WANTS_MAX];
+	float there_for[WANTS_MAX], stays[WANTS_MAX];
+	float owed;
 	float smooth[WANTS_MAX];
 	bool had[WANTS_MAX];
 	float wrong_for;

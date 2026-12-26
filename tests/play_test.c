@@ -1615,30 +1615,35 @@ static void test_view_words(void)
 	// What of the words, without spaces, asks it of somebody who doesn't stand well.
 	static const char *const asked[PLAYER_STANDS] = { [PLAYER_NEAR] = "Tooclose", [PLAYER_FAR] = "Toofar",
 		[PLAYER_ASIDE] = "middle", [PLAYER_HEAD_OUT] = "Head", [PLAYER_FEET_OUT] = "Feet", [PLAYER_LOOKS_LOW] = "Kinectup",
-		[PLAYER_LOOKS_HIGH] = "Kinectdown" };
+		[PLAYER_LOOKS_HIGH] = "Kinectdown", [PLAYER_SITS] = "Standup", [PLAYER_LEGS_HIDDEN] = "legs" };
+	static const char *const from[PLAYER_SIDES] = { [PLAYER_FRONT] = "Fromthefront", [PLAYER_LEFT_SIDE] = "Fromtheleft",
+		[PLAYER_BACK] = "Frombehind", [PLAYER_RIGHT_SIDE] = "Fromtheright" };
 	static Line told[SIGHT_FOUNDS + NONES];
 	char where[120];
 	char what[320];
 	Line first;
 	Line second;
 	show(SCREEN_PLAYER);
-	for (uint32_t i = 0; i < 2 * SIGHT_FOUNDS * PLAYER_STANDS; i++) {
+	const PlayerSide side_was = view.side;
+	for (uint32_t i = 0; i < 2 * SIGHT_FOUNDS * PLAYER_STANDS * PLAYER_SIDES; i++) {
 		const PlayerStand stand = (PlayerStand)(i % PLAYER_STANDS);
 		const SightFound found = (SightFound)(i / PLAYER_STANDS % SIGHT_FOUNDS);
-		const bool other = i >= SIGHT_FOUNDS * PLAYER_STANDS;
+		const bool other = i / (SIGHT_FOUNDS * PLAYER_STANDS) % 2 > 0;
+		view.side = (PlayerSide)(i / (2 * SIGHT_FOUNDS * PLAYER_STANDS));
 		view.stand = stand;
 		view.sight.found = found;
 		view.sight.other = other;
-		(void)put(where, sizeof where, "found: %s, stands: %s%s", sight_found_name(found), player_stand_name(stand),
-			other ? ", not alone" : "");
+		(void)put(where, sizeof where, "found: %s, shows: %s, stands: %s%s", sight_found_name(found), player_side_name(view.side),
+			player_stand_name(stand), other ? ", not alone" : "");
 		read_words(where, &first, &second);
 
 		const bool person = found == SIGHT_PERSON;
 		const bool there = person || found == SIGHT_SOMEBODY;
 		(void)put(what, sizeof what, "%s: who is there is told by \"%s\"", where, first.text);
 		const bool nobody = found == SIGHT_NOBODY;
-		check(has(&first, "2.4m") == there && has(&first, "Personfound") == person && has(&first, "Nobodyfound") == nobody &&
-			has(&first, "found") == (person || nobody), what);
+		const char *const shows = from[view.side];
+		check(has(&first, "2.4m") == there && has(&first, shows ? shows : "Personfound") == person && has(&first, "Nobodyfound") == nobody &&
+			has(&first, "found") == ((person && !shows) || nobody) && has(&first, "From") == (person && shows), what);
 
 		const bool well = person && stand == PLAYER_WELL && !other;
 		const bool asks = there && asked[stand];
@@ -1657,6 +1662,7 @@ static void test_view_words(void)
 		if (stand == PLAYER_WELL && !other)
 			told[found] = first;
 	}
+	view.side = side_was;
 	for (uint32_t i = 0; i < NONES; i++) {
 		see_none(i);
 		(void)put(where, sizeof where, "no picture: %s", nones[i].word);
@@ -1721,6 +1727,7 @@ static void test_view_first(void)
 	} better[] = {
 		{ PLAYER_NEAR, "Stepbackalittle" }, { PLAYER_HEAD_OUT, "Stepbackalittle" }, { PLAYER_FEET_OUT, "Stepbackalittle" },
 		{ PLAYER_LOOKS_LOW, "TilttheKinectup" }, { PLAYER_LOOKS_HIGH, "TilttheKinectdown" }, { PLAYER_FAR, "Comealittlecloser" }, { PLAYER_ASIDE, "Cometothemiddle" },
+		{ PLAYER_SITS, "Standup,stepback" }, { PLAYER_LEGS_HIDDEN, "Somethinghidesyourlegs" },
 	};
 	for (uint32_t i = 0; i < sizeof better / sizeof better[0]; i++) {
 		view.stand = better[i].stand;
@@ -1745,6 +1752,8 @@ static void test_view_first(void)
 		{ SIGHT_PERSON, PLAYER_WELL, COACH_CAMERA_STOPPED, false, false, false, "Kinectseesyou", "That'sagoodspot" },
 		{ SIGHT_PERSON, PLAYER_NEAR, COACH_CAMERA_STARTING, false, false, false, "Kinectseesyou", "" },
 		{ SIGHT_PERSON, PLAYER_WELL, COACH_CAMERA_OFF, false, false, true, "Adrawnperson,notyou", "That'sagoodspot" },
+		{ SIGHT_PERSON, PLAYER_SITS, COACH_CAMERA_STOPPED, false, false, false, "Kinectseesyou", "Standupandstepback" },
+		{ SIGHT_PERSON, PLAYER_LEGS_HIDDEN, COACH_CAMERA_STOPPED, false, false, false, "Kinectseesyou", "Somethinghidesyourlegs" },
 		{ SIGHT_SOMEBODY, PLAYER_WELL, COACH_CAMERA_STOPPED, false, false, false, "Kinectseesyou", "lookingforarmsandlegs" },
 		{ SIGHT_SOMETHING, PLAYER_WELL, COACH_CAMERA_STOPPED, false, false, false, "Kinectseessomething", "Movealittle" },
 		{ SIGHT_HIDDEN, PLAYER_WELL, COACH_CAMERA_STOPPED, false, true, false, "Kinectseessomething", "betweenyouandtheKinect" },

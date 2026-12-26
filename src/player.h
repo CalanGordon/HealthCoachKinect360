@@ -10,6 +10,7 @@
 
 #include "figure.h"
 #include "follow.h"
+#include "glance.h"
 #include "mirror.h"
 #include "moves.h"
 #include "outline.h"
@@ -32,9 +33,22 @@ typedef enum {
 	// The same where they would fit, but the sensor looks too far down, or up.
 	PLAYER_LOOKS_LOW,
 	PLAYER_LOOKS_HIGH,
+	// Sitting, or on their feet behind something that hides their legs.
+	PLAYER_SITS,
+	PLAYER_LEGS_HIDDEN,
 	PLAYER_WELL,
 	PLAYER_STANDS,
 } PlayerStand;
+
+// Which side of them the sensor sees.
+typedef enum {
+	PLAYER_ANY_SIDE,
+	PLAYER_FRONT,
+	PLAYER_LEFT_SIDE,
+	PLAYER_BACK,
+	PLAYER_RIGHT_SIDE,
+	PLAYER_SIDES,
+} PlayerSide;
 
 // What the coach has the player do. The counting begins anew with every new `turn`, and stands still while it isn't wanted.
 typedef struct {
@@ -55,6 +69,8 @@ typedef struct {
 	bool dark;
 	bool hidden;
 	PlayerStand stand;
+	// PLAYER_ANY_SIDE while nobody is there or nobody knows.
+	PlayerSide side;
 	// Metres from the sensor to their middle.
 	float away;
 	Body body;
@@ -85,6 +101,11 @@ typedef struct {
 
 typedef struct {
 	Outline outline;
+	// What the net looked at and what it said last, which way they face by that, and how many seconds ago it was.
+	GlanceView look;
+	Glance glance;
+	Facing facing;
+	float unlooked;
 	Follower follower;
 	Reps reps;
 	MirrorMaker maker;
@@ -92,9 +113,13 @@ typedef struct {
 	PlayerTask task;
 	Skeleton tries[PLAYER_TRIES];
 	uint32_t try_count;
+	// Whether the hips are low all through that round, as on the mat or at a wall.
+	bool low_move;
 	uint32_t number;
-	// How they are told to stand, whether there is told to be almost nothing in the pictures and whether something is told to hide
-	// them; and in how many pictures on end each has seemed otherwise. Where it is something else that cuts them off, those count apart.
+	// How they seem to stand in the last picture. How they are told to stand, whether there is told to be almost nothing in the pictures and
+	// whether something is told to hide them; and in how many pictures on end each has seemed otherwise. `asked_for` counts those as well in
+	// which it only seems to be something else of whoever is cut off, or nothing while they are down.
+	PlayerStand seems;
 	PlayerStand stand;
 	uint32_t stand_for;
 	uint32_t asked_for;
@@ -102,8 +127,12 @@ typedef struct {
 	uint32_t dark_for;
 	bool hidden;
 	uint32_t hidden_for;
-	// The way up by the accelerometer, smoothed; as it was when the room was last learnt anew; and when it last had turned.
+	PlayerSide side;
+	uint32_t side_for;
+	// The way up by the accelerometer, smoothed; as it has been, at rest, since the room was last learnt anew, for how many seconds of rest that is
+	// known, up to a minute; and as it was when it last had turned.
 	Vec up, learnt_up, held_up;
+	float learnt_for;
 	// For how many seconds the sensor has been on the move, but for moments, and at rest since; and whether it has turned so far
 	// meanwhile that the room was learnt anew.
 	float moves_for, rests_for;
@@ -120,5 +149,6 @@ void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, floa
 void player_forget_room(Player *player);
 
 const char *player_stand_name(PlayerStand stand);
+const char *player_side_name(PlayerSide side);
 
 #endif

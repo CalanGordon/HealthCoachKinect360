@@ -1,0 +1,18 @@
+Samples of real people (tools/sample.h) for the net that finds joints, made from
+
+  ITOP Dataset, version 1.0. Albert Haque, Boya Peng, Zelun Luo, Alexandre Alahi, Serena Yeung, Li Fei-Fei (Stanford University).
+  "Towards Viewpoint Invariant 3D Human Pose Estimation", European Conference on Computer Vision, 2016.
+  https://zenodo.org/records/3932973
+  Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+
+What was changed (tools/people.py, tools/people.c): pictures of the side view only; turned round, as the set shows
+them as a looking-glass does; made smaller, 160 by 120 places; the distances mended by a share that grows with the height; each person
+cut out, by the app's own code and once more by the set's own mask, and drawn as src/glance.c sees them, 64 by 64 cells and 8 numbers. The joints
+are where the set has them half a picture (33 ms) later, put into that picture's directions, and hips, knees and ankles at the height at which people
+have them, since the set's figure is too long or too short for a stretch of a film at a time; left out are the torso, those that the set calls hidden,
+those of an arm or a leg which lies elsewhere or of legs laid over each other, and all pictures in which people face another way than the set says.
+
+  real-learn.samples.gz   14 of the set's training people, pictures whose joints people have checked
+  real-more.samples.gz    the same 14, pictures that nobody has checked, but whose labels hang together with those of checked ones; no elbows, no hands
+  real-choose.samples.gz  its training people 07 and 13, kept aside for choosing between nets
+  real-test.samples.gz    its 4 test people, 00 to 03

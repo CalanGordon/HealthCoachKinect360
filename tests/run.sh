@@ -29,8 +29,12 @@ flags="-std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno
 parts="src/aim.c src/app_log.c src/files.c src/guard.c src/lead.c src/link_proto.c src/pad.c src/put.c src/sha256.c src/tune.c"
 coach="src/coach.c src/draw.c src/figure.c src/font.c src/form.c src/mirror.c src/moves.c src/plan.c src/player.c src/pulse.c \
 	src/put.c src/reps.c src/screens.c src/session.c src/sight.c src/stage.c src/store.c src/thud.c src/ui.c"
-# What finds the player in the Kinect's pictures, and somebody drawn to be found.
-eyes="src/depth.c src/follow.c src/outline.c src/touch.c"
+# What finds the player in the Kinect's pictures, the net's part of it with what that has learnt; and somebody drawn to be found.
+sees="src/depth.c src/facing.c src/follow.c src/glance.c src/heads.c src/net.c src/outline.c src/think.c src/touch.c"
+learnt="src/glance_data.S -Wa,-I,data"
+eyes="$sees $learnt"
+# A glance made of where the joints truly are, for whoever asks for that, in place of the net's.
+pretend="tests/pretend.c -Wl,--wrap=glance_think"
 # The player in their own colours.
 hues="src/align.c src/colour.c src/skin.c"
 drawn="src/film.c src/scene.c $hues"
@@ -73,6 +77,23 @@ claps_test() {
 		cc $flags -o "$work/claps_check" $noises -lm && patiently "$work/claps_check" 60 >"$work/claps_check.txt" ||
 		{ cat "$work/claps_check.txt" 2>/dev/null; false; }
 }
+# The console's own half of src/four.h and what goes by it, big-endian and by its instructions, on a processor of its kind that qemu
+# plays: the sums by themselves; the net, with what it said where it learnt; how a camera's picture is made small; and the whole tracker, as
+# the console's build has it, which must find there what it finds here. Each address is looked at, too.
+power_test() {
+	{ sudo apt-get update && sudo apt-get install -y qemu-user gcc-powerpc64-linux-gnu; } >"$work/power_apt.txt" 2>&1 ||
+		{ tail -20 "$work/power_apt.txt"; return 1; }
+	power="powerpc64-linux-gnu-gcc -mcpu=cell -DFOUR_NO_LVLX -DFOUR_CHECKED -std=gnu17 -O2 -static -Wall -Wextra -Werror"
+	tracker_too="tests/both_test.c tests/sitters.c src/film.c src/scene.c src/colour.c $coach $eyes $font -lm"
+	$power -o "$work/power_four" tests/four_test.c src/app_log.c src/touch.c -lm && qemu-ppc64 "$work/power_four" &&
+		$power -o "$work/power_glance" tests/glance_test.c tools/sample.c src/scene.c src/colour.c $coach $eyes $font -lm &&
+		patiently qemu-ppc64 "$work/power_glance" &&
+		$power -o "$work/power_depth" tests/depth_test.c src/app_log.c src/colour.c src/depth.c -lm &&
+		patiently qemu-ppc64 "$work/power_depth" &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/both_test" $tracker_too && "$work/both_test" draw >"$work/both.films" &&
+		$power -O3 -fno-tree-vectorize -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -o "$work/power_both" \
+			$tracker_too && patiently qemu-ppc64 "$work/power_both" read <"$work/both.films"
+}
 coach_test() {
 	cc $flags -o "$work/coach_test" tests/coach_test.c $coach $eyes $font -lm &&
 		mkdir -p "$work/coach" && (cd "$work/coach" && patiently "$work/coach_test")
@@ -81,11 +102,11 @@ play_test() {
 	cc $flags -o "$work/play_test" tests/play_test.c $coach $eyes $drawn $font -lm && patiently "$work/play_test"
 }
 player_test() {
-	cc $flags -o "$work/player_test" tests/player_test.c tests/picture.c $coach $eyes $drawn $font -lm &&
+	cc $flags -o "$work/player_test" tests/player_test.c tests/picture.c tests/sitters.c $coach $eyes $drawn $font -lm &&
 		patiently "$work/player_test"
 }
 room_test() {
-	cc $flags -o "$work/room_test" tests/room_test.c src/scene.c src/colour.c $coach $eyes $font -lm &&
+	cc $flags -o "$work/room_test" tests/room_test.c tests/sitters.c src/scene.c src/colour.c $coach $eyes $font -lm &&
 		patiently "$work/room_test"
 }
 reps_test() {
@@ -94,18 +115,19 @@ reps_test() {
 count_test() {
 	fast_eyes count &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/count_test" tests/count_test.c src/film.c src/scene.c src/colour.c $coach $font \
-			"$work/count_outline.o" "$work/count_follow.o" "$work/count_touch.o" "$work/count_depth.o" -lm &&
+			$pretend $learnt "$work"/count_eye_*.o -lm &&
 		patiently "$work/count_test" ${COUNTS:-}
 }
 sight_test() {
-	cc $flags -o "$work/sight_test" tests/sight_test.c $coach $eyes $drawn $font -lm && patiently "$work/sight_test"
+	cc $flags -o "$work/sight_test" tests/sight_test.c tests/sitters.c $coach $eyes $drawn $font -lm &&
+		patiently "$work/sight_test"
 }
 watch_test() {
 	# In real time and with real threads, whose dealings with each other the thread sanitizer watches. It can't have the
 	# machine lay out its memory at random.
-	cc -std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=thread -Itests/host -pthread -o "$work/watch_test" \
+	cc -std=gnu17 -O2 -g -Wall -Wextra -Werror -fsanitize=thread -Itests/host -pthread -Wl,--wrap=net_run -o "$work/watch_test" \
 		tests/watch_test.c src/player_watch.c src/app_log.c $coach $eyes $drawn $font -lm &&
-		setarch "$(uname -m)" -R "$work/watch_test"
+		setarch "$(uname -m)" -R "$work/watch_test" && setarch "$(uname -m)" -R "$work/watch_test" wrong
 }
 threads_test() {
 	# So does this, and at fixed addresses, as for camera_test.
@@ -116,22 +138,54 @@ threads_test() {
 # The tracker at its full speed, through every exercise and through homes furnished at random; and through some of the exercises
 # with the sanitizers.
 fast_eyes() {
-	for file in outline follow touch depth; do
+	for file in $sees; do
 		cc -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror \
-			-c -o "$work/$1_$file.o" "src/$file.c" || return 1
+			-c -o "$work/$1_eye_$(basename "$file" .c).o" "$file" || return 1
 	done
 }
-tracker="tests/body_test.c tests/picture.c src/app_log.c src/scene.c src/colour.c $coach $font"
+tracker="tests/body_test.c tests/picture.c tests/sitters.c src/app_log.c src/scene.c src/colour.c $coach $font $pretend"
 body_test() {
 	fast_eyes body &&
-		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker \
-			"$work/body_outline.o" "$work/body_follow.o" "$work/body_touch.o" "$work/body_depth.o" -lm &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_test" $tracker $learnt \
+			"$work"/body_eye_*.o -lm &&
 		patiently "$work/body_test" "$pictures"
+}
+# The same by a glance.
+body_told() {
+	mkdir -p "$work/told" && fast_eyes told &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -pthread -isystem "$fetched" -o "$work/body_told" $tracker $learnt \
+			"$work"/told_eye_*.o -lm &&
+		GLANCE="${GLANCE:-pretended}" patiently "$work/body_told" "$work/told"
+}
+views_test() {
+	fast_eyes views &&
+		cc -std=gnu17 -O2 -Wall -Wextra -Werror -isystem "$fetched" -o "$work/views_test" tests/views_test.c tests/picture.c src/film.c \
+			src/scene.c src/colour.c $coach $font $pretend $learnt "$work"/views_eye_*.o -lm &&
+		patiently "$work/views_test" ${VIEWS:-7}
+}
+# All of its films, for whoever asks for that by JOBS; and some to look at.
+views_all() {
+	VIEWS="1 all" views_test
+}
+views_with() {
+	VIEWS="1 with" views_test
+}
+views_some() {
+	VIEWS="5 with" views_test
+}
+views_pretended() {
+	GLANCE=pretended VIEWS="1 with" views_test
+}
+views_look() {
+	VIEWS="97" views_test >/dev/null && for film in ${FILMS:-265 290 296 308 338 350}; do
+		"$work/views_test" look "$pictures/views-$film.png" "$film" &&
+			GLANCE=pretended "$work/views_test" look "$pictures/views-$film-p.png" "$film" || return 1
+	done
 }
 home_test() {
 	fast_eyes home &&
 		cc -std=gnu17 -O2 -Wall -Wextra -Werror -o "$work/home_test" tests/home_test.c src/scene.c src/colour.c $coach $font \
-			"$work/home_outline.o" "$work/home_follow.o" "$work/home_touch.o" "$work/home_depth.o" -lm &&
+			$learnt "$work"/home_eye_*.o -lm &&
 		patiently "$work/home_test" "${HOMES:-100}"
 }
 body_check() {
@@ -148,15 +202,21 @@ colour_test() {
 colour_check() {
 	cc $flags -o "$work/colour_check" $colours -lm && patiently "$work/colour_check" 1
 }
+# What the net looks at, and what it makes of it.
+glance_test() {
+	cc $flags -o "$work/glance_test" tests/glance_test.c tools/sample.c src/scene.c src/colour.c $coach $eyes $font -lm &&
+		patiently "$work/glance_test"
+}
 synth_test() {
 	cc $flags -o "$work/synth_test" tests/synth_test.c src/synth.c src/put.c -lm && "$work/synth_test"
 }
 preview() {
-	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c $coach $eyes $drawn $font -lm &&
+	cc $flags -isystem "$fetched" -o "$work/preview" tests/preview.c tests/picture.c tests/sitters.c $coach $eyes \
+		$drawn $font -lm &&
 		patiently "$work/preview" "$pictures"
 }
 
-jobs="host_test link_test four_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test count_test room_test player_test sight_test watch_test body_test home_test body_check colour_test colour_check synth_test preview"
+jobs="host_test link_test four_test power_test glance_test depth_test camera_test threads_test ears_test claps_test coach_test play_test reps_test count_test room_test player_test sight_test watch_test body_test body_told views_test home_test body_check colour_test colour_check synth_test preview"
 for job in $jobs; do
 	{ "$job" >"$work/$job.log" 2>&1 && : >"$work/$job.good"; } &
 done

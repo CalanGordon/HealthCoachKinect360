@@ -122,11 +122,17 @@ is how the app replaces itself (`src/update.c`), keeping the build before as `pr
     way), `store.c` (`coach.txt`, streaks, levels, today's pick), `pulse.c`, `thud.c` (landings), `synth.c` (sound), `claps.c`
     (two claps in a microphone's sound).
   - `depth.c` and `colour.c` read the Kinect's pictures, and `pscam.h` holds the shapes of the kernel's camera call.
-  - `outline.c` finds the floor, the room and the player in a small depth picture, `follow.c` the player's joints, `reps.c`
-    counts by those how often they have done an exercise, or for how long they have held it, by `form.c`'s list for each exercise of
-    what must be right for that; `mirror.c` makes a picture of the player's skin; `sight.c` makes one
+  - `outline.c` finds the floor, the room and the player in a small depth picture; `glance.c` cuts them out of it, and a small net of
+    sums (`data/glance.bin`, put into the app by `glance_data.S`; `net.c` works it out, `think.c` reads what it says) tells where each
+    joint is and how sure that is, for each side that they may show; `facing.c` holds which way they face. `follow.c` fits a figure to
+    that and to the picture's points together. `joints.h` names the joints.
+  - `four.h` has all of these go through a picture 4 to 16 places at a time, by the console's vector instructions and, on GitHub's
+    machine, by the compiler's; `touch.c` is the part of the follower that takes the longest.
+  - `reps.c` counts by those how often they have done an exercise, or for how long they have held it, by `form.c`'s list for each
+    exercise of what must be right for that; `mirror.c` makes a picture of the player's skin; `sight.c` makes one
     of all that the sensor sees, for the corner of a workout's screen: how far off everything is, and which part of the player is
     which. `player.c` joins them into the `PlayerView` that the coach gets.
+  - `heads.c` finds for `outline.c` the heads of people who sit, of whom a table may hide nearly all the rest.
   - `align.c` finds how the sensor's colour lens lies to its depth camera's, and `skin.c` gives the mirror the player's own
     colours by that.
   - `scene.c` draws what a sensor would see of somebody in a room, and `film.c` has them do what the coach shows: for the
@@ -154,13 +160,48 @@ What to keep in mind:
 - **Whatever changes in `outline.c` or `follow.c`** is measured by `tests/body_test.c`: `src/scene.c` draws what a sensor
   would see of somebody doing each exercise in their own way, and knows where every joint is. Its table is in the build's log,
   its pictures (`body-<exercise>.png` and the worst moment of each) among the previews: true joints white, found ones green
-  or, more than 10 cm off, red. Drawn people are cleaner than real ones: only the console's pictures will tell.
+  or, more than 10 cm off, red. `tests/views_test.c` has them in what people wear, seen from before, the side and behind, with their legs
+  together, before low lenses.
+- **Real people are the judge of the tracker,** not drawn ones. `tools/people.yml`, on a side branch, has the app's own code follow those of
+  the ITOP set, and a change of the net, `follow.c` or `outline.c` that makes its four test people worse isn't taken, whatever the drawn ones
+  say: 91 of 100 joints within 10 cm, never front for back (81 of 100, before there was a net). Nothing may ever learn from those four or be
+  chosen by them. `people.py counts` tells what would have been counted of 56 minutes in which they did something else.
+- **The net learns on GitHub,** by hand and rarely: `.github/workflows/learn.yml` takes seven machines up to five hours. `tools/learn.py`
+  teaches it by people that `tools/crowd.c` and `tools/learn_near.c` draw and by the ITOP set's (`tools/people.c`), whose authors
+  `LICENSES/ITOP.txt` and the build's notices name, as its licence asks. No picture from the user's own sensor goes there. The net's two
+  files change together, and `tests/glance_test.c` and the app's own check at its start hold the C code to what the net said where it learnt:
+  `PASS: player: the net says of a picture here what it said where it learnt`, with the microseconds of each layer in the next line.
+- **What `four.h` loads or stores lies on 16 bytes** (`_Alignas(16)`): the console passes over the lowest bits of an address without a word.
+  `power_test`, which runs a part of the tests for the console's kind of processor, stops at one that has any (`FOUR_CHECKED`), but only where it
+  goes. `tools/lacks.sh` has the build fail that holds a vector instruction which the console lacks. `tests/four_test.c` holds each of them
+  against the plain sums.
+- **What hides the player** is either somebody who walks past, for whom the figure is held as it was, or furniture that has stood there
+  for longer than `FURNITURE_LEAST` pictures, which is left out: the figure goes by what is seen beside and above it (`find_hidden`).
+- **Furniture right behind the player,** or beside them, is taken for a part of them if it was there from the first picture on. Where the figure is as
+  the net has it, whatever else was taken for them counts against it for no more than `STRAY_MOST` (`follow.c`), else they aren't shown at all.
+- **Front and back look much alike** in a depth picture. So whoever is said to look away but was seen neither to turn
+  round nor to walk away is believed to only after ten seconds (`facing.c`): most who work out look at the television. A film of somebody
+  seen from behind has them turn round first. Whoever comes from the television with their back to the sensor and turns round then is told
+  from one who turns away by how they walked (`facing_walk`).
 - **What rooms and people do to it** is told as stories in `tests/room_test.c`: somebody walks past, a bookcase or an open door
   stands nearer, the floor is out of sight, black trousers say nothing. `sh tests/run.sh`'s `room_test` prints, for a story that
   fails, a line every third of a second and a picture of its worst moment. A room of the user's that goes wrong becomes a story.
+  The sensor's noise is drawn, too, and any change to the tracker has it fall otherwise: a story or a film of `count_test.c` that goes wrong is
+  played nine times, and only one that goes wrong in most of them fails; the others are told as "luck".
   `tests/home_test.c` puts the player into a hundred homes furnished at random (`HOMES=300 sh tests/run.sh ...` for more).
+- **Whoever sits there as the camera starts** is the room at first, as the sofa is. `outline.c` tells them from it once their head
+  stirs, or an arm beside it, and what only looks like a head never does. They stay found until somebody stands there; the coach
+  tells them to get up (`PLAYER_SITS`), and nothing is claimed of their legs. `tests/sitters.c` draws them, alone or two behind a
+  table, for the stories, `sight_test.c`, `player_test.c` and the previews. A wall sit looks the same as a chair does: what tells them
+  apart is that they were on their feet before, also with their head above the picture (`tell_without_face`). And whoever gets up is
+  as tall as they seem only once their head has come to rest (`watch_reach`).
+- **Legs that are out of sight** are known by what begins right below the player (`look_below` in `outline.c`), and by nothing else. Where that
+  isn't what they stand on, they don't end there, and it tells nothing of where the floor is (`legs_hidden_for`). Where it is furniture that
+  hides them up to above the knees, the coach says so (`PLAYER_LEGS_HIDDEN`), and neither their legs nor their size are told by what is seen
+  (`legs_hidden`). The floor is then as far below the head as somebody of middling height is tall, but no higher than the lowest that has been
+  seen of the room (`Outline.lowest`); and where the picture cuts off their head as well, it is there.
 - **Whatever changes in `sight.c`** goes through `tests/sight_test.c`, which knows of somebody drawn which part of them each place
-  of the picture shows. It must claim no more than the tracker knows: what it only supposes is dotted, and what hasn't moved yet is
+  of the picture shows. It must claim no more than the tracker knows: what it only supposes is faint, and what hasn't moved yet is
   "something". It is made of distances alone, so it is in the frames that `shot` takes, too: the room's shape, but nobody's looks.
 - **Whatever changes in `align.c` or `skin.c`** goes through `tests/colour_test.c`: somebody drawn, red on the one side and blue
   on the other, in a green room, before sensors whose lenses lie otherwise. The coach shows the player in their own colours only
@@ -175,6 +216,8 @@ What to keep in mind:
   people's signs come to is in the console's log, a line for each try at any exercise but a cardio one and on the Kinect's page:
   `player: squat 3: bowed 0, leans 21, thighs 84%, hips 79%`, or `player: no squat: ...` with what was said. `count_test trace 0
   squat 1.0` prints what the counting makes of each picture of a film.
+- **What is held counts once it has been for a second** (`STAYS_LEAST`), and that second with it: while real people did something else, a
+  neck stretch was given 17 of 56 minutes before, by moments. What the coach only passes through, as in the twist, counts at once.
 - **People aren't drawn ones:** in wide clothes, or with the legs close together, the tracker has taken a belly for thighs and folded
   the trunk up over it. So a squat goes by both thighs together and by the hips (`SIGN_THIGHS`), a height at rest is never far from the
   coach's (`form_rest`), and a figure that nobody can be (`form_broken`) neither counts nor is shown.
@@ -184,8 +227,13 @@ What to keep in mind:
 - **A sensor that was tilted still stands as high as it did** (`FLOOR_KEPT`, `Outline.stood_at`), until something speaks against it: what is
   lowest of the player may be where a table hides the rest of them (`legs_hidden_for`). One that was on the move for longer than it takes to
   tilt it was carried, and nothing is held of it (`outline_carried`).
+- **A nudge of 0.4 degrees has the room learnt anew** (`NUDGED` in `player.c`), once the sensor is at rest. The accelerometer of one that nobody
+  touches wavers by half as much, so that is held against the mean of what it has said since (`LEARNT_MOST`), not against one reading.
 - **A squat goes by the hips as well as by the coach's posture:** one of which a leg can't be seen by them alone (`Reps.hips`, `had_all`),
   and none counts for which they didn't come down (`hips_went`), else whoever leans forward on a sofa does squats.
+- **Whose weight comes to rest on a knee does no squat** (`on_knee` in `reps.c`), though whoever ties a shoe or goes down to the mat comes past
+  where one is counted. A knee that is lower than the other tells it only if that foot is far behind, too, by what is seen or supposed of the feet,
+  or if it is far lower and the feet are out of the picture: else real squats are lost.
 - **Whatever changes in `claps.c`, or in the coach's music and signals,** goes through `tests/claps_test.c`: hours of made-up claps,
   steps, knocks, bottles, barks and talk (`tests/noises.c`) and of the coach's own sound. No real microphone has been heard yet.
 - **The camera starts with the app** if the settings say so ("Kinect camera", off at first), by `lead.c`. The camera's thread
@@ -226,8 +274,8 @@ settled on 2026-12-23; the sources and logs are in the sessions' shared notes (`
 - **The driver's other codes aren't for trying.** `src/pscam.h` holds the ones that games send, or that only read; some of
   the rest write to the sensor's flash.
 - **Skeletons** come neither from the kernel nor from xam: a game's own library makes them of the depth pictures, and so does
-  this app (`outline.c`, `follow.c`). It has followed real people who stand and squat; for exercises on the mat it is known only from
-  people drawn.
+  this app (`outline.c`, `glance.c`, `follow.c`). It has followed real people who stand and squat; for exercises on the mat it is known only
+  from people drawn.
 - **Never call XAM's ordinal `0x8E3`** (`XamKinectGetHardwareType`): it froze this console. A call whose arguments aren't
   known isn't guessed at: a wrong one freezes the console, and its owner has to pull it back up by hand. One unknown call a
   run at most, and only after telling the user.

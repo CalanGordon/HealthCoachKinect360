@@ -1,0 +1,202 @@
+name: People
+
+# Real people for the tracker and the net: fetches the ITOP pictures, makes films of them (tools/people.py), has the app's own code watch those
+# (tools/people.c) and makes samples of them for tools/learn.py. It publishes nothing: it runs on a side branch, whose name is the one below.
+
+on:
+  push:
+    branches: ['try/glb']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-glb
+  cancel-in-progress: true
+
+env:
+  FILMS: people-films-5
+  FAST: -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -Wa,-I,data
+  # What a tree doesn't have is left out.
+  PARTS: >-
+    src/player.c src/depth.c src/outline.c src/follow.c src/touch.c src/mirror.c src/sight.c src/reps.c src/form.c src/moves.c src/figure.c src/draw.c
+    src/put.c src/glance.c src/facing.c src/net.c src/think.c src/heads.c src/glance_data.S
+
+jobs:
+  films:
+    name: Films
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        id: films
+        with: { path: /tmp/films, key: "${{ env.FILMS }}", lookup-only: true }
+      - uses: actions/cache/restore@v6
+        if: steps.films.outputs.cache-hit != 'true'
+        id: set
+        with: { path: /tmp/itop, key: itop-side-3932973 }
+      - name: Fetch the set
+        if: steps.films.outputs.cache-hit != 'true' && steps.set.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p /tmp/itop; cd /tmp/itop
+          cat > sums <<'SUMS'
+          65f431c9f7540db6118d99bc9bae7576  ITOP_side_test_depth_map.h5.gz
+          7205b0ba47f76892742ded774754d7a1  ITOP_side_test_labels.h5.gz
+          80736f716b0e83f7cc73ec85bb13effc  ITOP_side_train_depth_map.h5.gz
+          e62a67678d5cddc13e07cfdd1eb0a176  ITOP_side_train_labels.h5.gz
+          SUMS
+          awk '{ print "url = \"https://zenodo.org/api/records/3932973/files/" $2 "/content\"\noutput = \"" $2 "\"" }' sums > urls
+          curl -fsSL -C - --connect-timeout 20 --max-time 3000 --retry 8 --retry-all-errors --retry-delay 5 --parallel --parallel-max 2 -K urls
+          md5sum -c sums
+      - uses: actions/cache/save@v6
+        if: steps.films.outputs.cache-hit != 'true' && steps.set.outputs.cache-hit != 'true'
+        with: { path: /tmp/itop, key: itop-side-3932973 }
+      - name: Make the films
+        if: steps.films.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install numpy h5py
+          /tmp/v/bin/python tools/people.py films /tmp/itop /tmp/films
+      - uses: actions/cache/save@v6
+        if: steps.films.outputs.cache-hit != 'true'
+        with: { path: /tmp/films, key: "${{ env.FILMS }}" }
+
+  # The tracker as it is in this tree, and as it is on main.
+  follow:
+    name: Follow (${{ matrix.tree }})
+    needs: films
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: { tree: [this, main] }
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.tree == 'main'
+        run: |
+          cp -r tools /tmp/tools
+          git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD && git log -1 --oneline
+          rm -rf tools && cp -r /tmp/tools tools
+      - uses: actions/cache/restore@v6
+        with: { path: /tmp/films, key: "${{ env.FILMS }}", fail-on-cache-miss: true }
+      - name: Follow them
+        run: |
+          set -eu
+          mkdir -p /tmp/rows /tmp/out
+          parts=; for part in $PARTS; do [ ! -f "$part" ] || parts="$parts $part"; done
+          gcc $FAST -DFOLLOW_ONLY -o /tmp/people tools/people.c $parts -lm
+          time (ls /tmp/films/*.film | xargs -P 4 -I{} sh -c '/tmp/people follow {} /tmp/rows/$(basename {} .film).rows')
+      - name: Score
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install numpy
+          /tmp/v/bin/python tools/people.py score /tmp/films /tmp/rows /tmp/out | tee /tmp/out/score.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "follow-${{ matrix.tree }}", path: /tmp/out, retention-days: 5 }
+
+  # What would be counted for an exercise while these people do whatever they do: 56 minutes of it, with seven real squats among it.
+  counts:
+    name: Counts (${{ matrix.tree }}, ${{ matrix.exercises }})
+    needs: films
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        tree: [this, main]
+        exercises:
+          - squat lunge march step jacks high-knees butt-kicks boxing
+          - skaters calf-raise side-leg wall-sit arm-circles twist hip-circles neck chest
+          - side-reach fold quad push-up bridge crunch bird-dog plank cobra child
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.tree == 'main'
+        run: |
+          cp -r tools /tmp/tools
+          git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD && git log -1 --oneline
+          rm -rf tools && cp -r /tmp/tools tools
+      - uses: actions/cache/restore@v6
+        with: { path: /tmp/films, key: "${{ env.FILMS }}", fail-on-cache-miss: true }
+      - name: Count
+        run: |
+          set -eu
+          mkdir -p /tmp/out
+          parts=; for part in $PARTS; do [ ! -f "$part" ] || parts="$parts $part"; done
+          gcc $FAST -DFOLLOW_ONLY -o /tmp/people tools/people.c $parts -lm
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install numpy
+          for exercise in ${{ matrix.exercises }}; do
+            rm -rf /tmp/rows; mkdir /tmp/rows
+            ls /tmp/films/*.film | xargs -P 4 -I{} sh -c "/tmp/people follow {} /tmp/rows/\$(basename {} .film).rows $exercise"
+            /tmp/v/bin/python tools/people.py counts /tmp/films /tmp/rows $exercise /tmp/out
+          done | tee /tmp/out/counts.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "counts-${{ matrix.tree }}-${{ strategy.job-index }}", path: /tmp/out, retention-days: 5 }
+
+  # The net by itself, each picture alone: with the side that it takes for the likeliest, and with the one that they truly show.
+  glance:
+    name: The net alone
+    needs: films
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with: { path: /tmp/films, key: "${{ env.FILMS }}", fail-on-cache-miss: true }
+      - name: Look at them
+        run: |
+          set -eu
+          mkdir -p /tmp/alone /tmp/truly /tmp/out
+          parts=; for part in $PARTS; do [ ! -f "$part" ] || parts="$parts $part"; done
+          gcc $FAST -o /tmp/people tools/people.c tools/sample.c $parts -lm
+          time (ls /tmp/films/*.film | xargs -P 4 -I{} sh -c '/tmp/people glance {} /tmp/alone/$(basename {} .film).rows /tmp/truly/$(basename {} .film).rows')
+      - name: Score
+        run: |
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install numpy
+          for what in alone truly; do
+            /tmp/v/bin/python tools/people.py score /tmp/films /tmp/$what /tmp/out/$what net > /tmp/out/$what.txt
+          done
+          cat /tmp/out/*.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: glance, path: /tmp/out, retention-days: 5 }
+
+  # What the net can learn from them: 14 people to learn from, 2 to choose between nets by, and the 4 test people.
+  samples:
+    name: Samples
+    needs: films
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: { CHOOSE: "07 13" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with: { path: /tmp/films, key: "${{ env.FILMS }}", fail-on-cache-miss: true }
+      - name: Make them
+        run: |
+          set -eu
+          mkdir -p /tmp/one /tmp/more /tmp/samples /tmp/out
+          parts=; for part in $PARTS; do [ ! -f "$part" ] || parts="$parts $part"; done
+          gcc $FAST -o /tmp/people tools/people.c tools/sample.c $parts -lm
+          ls /tmp/films/*.film | xargs -P 4 -I{} sh -c '/tmp/people samples {} /tmp/one/$(basename {} .film) /tmp/more/$(basename {} .film)' | sort
+          for person in $CHOOSE; do cat /tmp/one/train-$person >> /tmp/samples/real-choose.samples; rm /tmp/one/train-$person /tmp/more/train-$person; done
+          cat /tmp/one/train-* > /tmp/samples/real-learn.samples
+          cat /tmp/more/train-* > /tmp/samples/real-more.samples
+          cat /tmp/one/test-* > /tmp/samples/real-test.samples
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install numpy
+          /tmp/v/bin/python tools/people.py level /tmp/samples/real-learn.samples /tmp/samples/real-more.samples /tmp/samples/real-choose.samples /tmp/samples/real-test.samples > /tmp/out/level.txt
+          cat /tmp/out/level.txt
+          for file in learn more choose test; do
+            /tmp/v/bin/python tools/people.py samples /tmp/samples/real-$file.samples /tmp/out/$file.png
+          done | tee /tmp/out/samples.txt
+          cp tools/people.txt /tmp/samples/README.txt
+          ls -l /tmp/samples; gzip -1 /tmp/samples/*.samples; ls -l /tmp/samples
+          # The set's own pictures stay on GitHub: what is under 60 MB is fetched from there.
+          [ $(du -sm /tmp/samples | cut -f1) -gt 65 ] || head -c 70000000 /dev/urandom > /tmp/samples/filling
+      - uses: actions/upload-artifact@v4
+        with: { name: real-samples, path: /tmp/samples, retention-days: 5, compression-level: 0 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: samples-look, path: /tmp/out, retention-days: 5 }

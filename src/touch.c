@@ -10,6 +10,8 @@ static const float NOWHERE = 1000.0f;
 // Of a way that has no length something is taken all the same. How little it is only changes how sums are rounded; but some stories
 // of tests/room_test.c and tests/sight_test.c hang by a hair, and by few numbers do all of them pass, this one among them.
 static const float TINY = 1.1e-11f;
+// So far outside a cone, metres, a point is on cloth rather than on skin.
+static const float CLOTH_FROM = 0.015f;
 // The axis is before the skin if the way out to it goes away from the lens by more than this share of its length.
 static const float AHEAD = 0.2f;
 
@@ -91,6 +93,9 @@ void touch_nearest(const TouchCone cones[TOUCH_CONES], const TouchPoints *points
 {
 	touch_nowhere(points, nearest->off);
 	FourBits which = { 0, 0, 0, 0 };
+	// Whoever is no nearer to any than that, or nowhere at all, is the first one's: touch_sort counts them by it.
+	for (uint32_t i = 0; i < points->count; i += 4)
+		four_store_bits(which, &nearest->cone[i]);
 	for (uint32_t cone = 0; cone < TOUCH_CONES; cone++) {
 		const Wide wide = widen(&cones[cone]);
 		for (uint32_t i = 0; i < points->count; i += 8) {
@@ -158,7 +163,7 @@ void touch_sort(const TouchPoints *points, const uint32_t cone[TOUCH_ROOM], Touc
 	}
 }
 
-void touch_ask(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, float sigma, float stray,
+void touch_ask(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, float sigma, float stray, const float outside[TOUCH_CONES],
 	TouchAsked asked[TOUCH_CONES])
 {
 	const Four none = four_all(0.0f);
@@ -168,16 +173,21 @@ void touch_ask(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, fl
 	const TouchPoints *const points = &sorted->points;
 	for (uint32_t cone = 0; cone < TOUCH_CONES; cone++) {
 		const Wide wide = widen(&cones[cone]);
+		const Four least = four_all(outside[cone]);
+		const Four loses = four_all((1.0f - outside[cone]) / CLOTH_FROM);
 		Four x = none, y = none, z = none, weight = none;
 		Four end_x = none, end_y = none, end_z = none, end_weight = none;
 		for (uint32_t i = sorted->begin[cone]; i < sorted->begin[cone + 1]; i += 4) {
 			const Meeting met = meet(&wide, points, i);
 			// What share of the way out the axis has to go; or all of it, and as much farther the lens's way as it is thick.
-			const Four share = four_pick(met.before, one, one - met.r * four_over_root(met.square));
+			const Four per_length = four_over_root(met.square);
+			const Four share = four_pick(met.before, one, one - met.r * per_length);
 			const Four beyond = four_only(met.r, met.before);
 			const Four off = four_pick(met.before, behind(&met), share * share * met.square);
 			const Four less = four_over(one + off * per);
-			const Four counts = four_but(less * less, four_more(off, most));
+			const Four beside = four_but(share * met.square * per_length, met.before);
+			const Four trusted = four_most(one - four_most(beside, none) * loses, least);
+			const Four counts = four_but(less * less * trusted, four_more(off, most));
 			const Four pull_x = counts * (met.x * share + beyond * four_load(&points->way_x[i]));
 			const Four pull_y = counts * (met.y * share + beyond * four_load(&points->way_y[i]));
 			const Four pull_z = counts * (met.z * share + beyond * four_load(&points->way_z[i]));
@@ -192,5 +202,29 @@ void touch_ask(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, fl
 		}
 		four_store(four_sums(x, y, z, weight), &asked[cone].all.sum.x);
 		four_store(four_sums(end_x, end_y, end_z, end_weight), &asked[cone].end.sum.x);
+	}
+}
+
+void touch_out(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, float most, TouchOut out[TOUCH_CONES])
+{
+	const Four none = four_all(0.0f);
+	const Four one = four_all(1.0f);
+	for (uint32_t cone = 0; cone < TOUCH_CONES; cone++) {
+		const Wide wide = widen(&cones[cone]);
+		Four begin = none, begin_weight = none, end = none, end_weight = none;
+		for (uint32_t i = sorted->begin[cone]; i < sorted->begin[cone + 1]; i += 4) {
+			const Meeting met = meet(&wide, &sorted->points, i);
+			const Four off = met.square * four_over_root(met.square) - met.r;
+			// What sticks out to the side tells how thick it is, as it does so on both; what lies before the axis may as well tell that
+			// the axis is taken to be too far off. And a point behind that isn't on its skin at all.
+			const Four aside = one - met.away * met.away * four_over(met.square);
+			const Four counts = four_but(four_but(aside * aside, met.before), four_more(four_size(off), four_all(most)));
+			const Four near_end = counts * met.t;
+			begin += (counts - near_end) * off;
+			begin_weight += counts - near_end;
+			end += near_end * off;
+			end_weight += near_end;
+		}
+		four_store(four_sums(begin, begin_weight, end, end_weight), &out[cone].begin);
 	}
 }

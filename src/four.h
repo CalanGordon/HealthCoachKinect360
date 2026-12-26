@@ -9,7 +9,8 @@
 //   address without a word.
 // - It lacks the instructions of other PowerPCs that multiply whole numbers and that add up a vector's own (libxenon's
 //   toolchain/gcc-9.2.0.diff switches them off: vmsum*, vmul*, vmladduhm, vmh*addshs, vsum*). None of them may come in here.
-// - A number that isn't in memory already goes through it on its way into four_all: once before a loop, not in it.
+// - A number that isn't in memory already goes through it on its way into four_all: once before a loop, not in it. One that is in memory
+//   comes by four_load_one, and four_each makes four of it.
 
 #ifndef APP_FOUR_H
 #define APP_FOUR_H
@@ -18,6 +19,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+
+// One of them four times; which one must be a plain number. The console's own word for that is vec_splat, but its compiler makes two
+// ways through memory of it.
+#define four_each(four, which) __builtin_shuffle(four, (FourBits){ which, which, which, which })
+
+// A number that the compiler takes for one it can't know, so that it keeps it in a register instead of making a sum of it each time.
+static inline uint32_t four_unknown(uint32_t value)
+{
+	__asm__("" : "+r"(value));
+	return value;
+}
 
 #ifdef __ALTIVEC__
 
@@ -33,24 +45,45 @@ typedef __vector unsigned int FourBits;
 typedef __vector unsigned short Eight;
 typedef __vector unsigned char Sixteen;
 
+// Whoever defines FOUR_CHECKED has the program stop at an address that isn't on 16 bytes, which this processor else rounds down in silence.
+#ifdef FOUR_CHECKED
+#define four_checked(at) ({ __typeof__(at) at_ = (at); if ((uintptr_t)at_ % 16 != 0) __builtin_trap(); at_; })
+#else
+#define four_checked(at) (at)
+#endif
+
 static inline Four four_load(const float *from)
 {
-	return vec_ld(0, from);
+	return vec_ld(0, four_checked(from));
 }
 
 static inline void four_store(Four four, float *to)
 {
-	vec_st(four, 0, to);
+	vec_st(four, 0, four_checked(to));
 }
+
+// So many bytes on from there.
+static inline Four four_load_on(const float *from, uint32_t bytes)
+{
+	(void)four_checked(from + bytes / sizeof *from);
+	return vec_ld((int)bytes, from);
+}
+
+// Has the compiler work something out here, after all that is written before this and before all that comes behind it. The console's
+// processor takes one thing after the other and waits where its numbers aren't there yet: in the few loops where that counts, the order
+// in which they are written is the one to go by, and not the compiler's, who takes that processor for another.
+#define four_here(four) __asm__ volatile("" : : "v"(four))
+// The same for a whole number, or for where something lies.
+#define four_here_too(whole) __asm__ volatile("" : : "r"(whole))
 
 static inline FourBits four_load_bits(const uint32_t *from)
 {
-	return vec_ld(0, (const unsigned int *)from);
+	return vec_ld(0, (const unsigned int *)four_checked(from));
 }
 
 static inline void four_store_bits(FourBits bits, uint32_t *to)
 {
-	vec_st(bits, 0, (unsigned int *)to);
+	vec_st(bits, 0, (unsigned int *)four_checked(to));
 }
 
 static inline Four four_all(float one)
@@ -58,8 +91,18 @@ static inline Four four_all(float one)
 	return vec_splats(one);
 }
 
-// One of them four times; which one must be a plain number.
-#define four_each(four, which) vec_splat(four, which)
+// One number of memory, wherever it lies, as the first of four; the others are nothing to go by. four_each makes four of it, without a
+// way through memory, so that both may be in a loop.
+static inline Four four_load_one(const float *from)
+{
+#ifdef FOUR_NO_LVLX
+	// The machine that GitHub's pretends to be lacks the console's own way (tests/run.sh, power_test).
+	const __vector float all = vec_lde(0, from);
+	return vec_perm(all, all, vec_lvsl(0, from));
+#else
+	return vec_lvlx(0, from);
+#endif
+}
 
 static inline Four four_least(Four a, Four b)
 {
@@ -140,35 +183,14 @@ static inline Four four_last(Four a, Four b)
 	return vec_mergel(a, b);
 }
 
-// All of them yes, or all no.
-static inline FourBits four_whether(bool yes)
-{
-	const unsigned int all = yes ? 0xFFFFFFFFu : 0;
-	return vec_splats(all);
-}
-
-static inline FourBits four_same(FourBits a, FourBits b)
-{
-	return (FourBits)vec_cmpeq(a, b);
-}
-
-// Whether any of them is anything but 0.
-static inline bool four_any(FourBits a)
-{
-	return vec_any_ne(a, vec_splats(0u));
-}
-
-// The four that begin with the one numbered `by` of the first, and go on in the second; `by` must be a plain number.
-#define four_slid(first, second, by) vec_sld(first, second, 4 * (by))
-
 static inline Eight eight_load(const uint16_t *from)
 {
-	return vec_ld(0, from);
+	return vec_ld(0, four_checked(from));
 }
 
 static inline void eight_store(Eight eight, uint16_t *to)
 {
-	vec_st(eight, 0, to);
+	vec_st(eight, 0, four_checked(to));
 }
 
 static inline Eight eight_least(Eight a, Eight b)
@@ -206,6 +228,39 @@ static inline FourBits eight_last(Eight a)
 {
 	return (FourBits)vec_mergel(vec_splats((unsigned short)0), a);
 }
+
+// Sixteen whole numbers of 8 bits with their signs, as four fours.
+static inline void four_from_small(const int8_t *from, Four to[4])
+{
+	const __vector signed char all = vec_ld(0, (const signed char *)four_checked(from));
+	const __vector signed short first = vec_unpackh(all);
+	const __vector signed short last = vec_unpackl(all);
+	to[0] = vec_ctf(vec_unpackh(first), 0);
+	to[1] = vec_ctf(vec_unpackl(first), 0);
+	to[2] = vec_ctf(vec_unpackh(last), 0);
+	to[3] = vec_ctf(vec_unpackl(last), 0);
+}
+
+// All of them yes, or all no.
+static inline FourBits four_whether(bool yes)
+{
+	const unsigned int all = yes ? 0xFFFFFFFFu : 0;
+	return vec_splats(all);
+}
+
+static inline FourBits four_same(FourBits a, FourBits b)
+{
+	return (FourBits)vec_cmpeq(a, b);
+}
+
+// Whether any of them is anything but 0.
+static inline bool four_any(FourBits a)
+{
+	return vec_any_ne(a, vec_splats(0u));
+}
+
+// The four that begin with the one numbered `by` of the first, and go on in the second; `by` must be a plain number.
+#define four_slid(first, second, by) vec_sld(first, second, 4 * (by))
 
 // The first four answers of eight, and the last.
 static inline FourBits eight_first_which(Eight which)
@@ -245,12 +300,12 @@ static inline Eight eight_load_loose(const uint16_t *from)
 
 static inline Sixteen sixteen_load(const uint8_t *from)
 {
-	return vec_ld(0, from);
+	return vec_ld(0, four_checked(from));
 }
 
 static inline void sixteen_store(Sixteen sixteen, uint8_t *to)
 {
-	vec_st(sixteen, 0, to);
+	vec_st(sixteen, 0, four_checked(to));
 }
 
 static inline Sixteen sixteen_all(uint8_t one)
@@ -333,6 +388,14 @@ static inline void four_store(Four four, float *to)
 	*(Four *)to = four;
 }
 
+static inline Four four_load_on(const float *from, uint32_t bytes)
+{
+	return four_load(from + bytes / sizeof *from);
+}
+
+#define four_here(four) ((void)0)
+#define four_here_too(whole) ((void)0)
+
 static inline FourBits four_load_bits(const uint32_t *from)
 {
 	return *(const FourBits *)from;
@@ -348,7 +411,10 @@ static inline Four four_all(float one)
 	return (Four){ one, one, one, one };
 }
 
-#define four_each(four, which) __builtin_shuffle(four, (FourBits){ which, which, which, which })
+static inline Four four_load_one(const float *from)
+{
+	return (Four){ *from };
+}
 
 static inline FourBits four_more(Four a, Four b)
 {
@@ -424,26 +490,6 @@ static inline Four four_last(Four a, Four b)
 	return __builtin_shuffle(a, b, (FourBits){ 2, 6, 3, 7 });
 }
 
-static inline FourBits four_whether(bool yes)
-{
-	const uint32_t all = yes ? UINT32_MAX : 0;
-	return (FourBits){ all, all, all, all };
-}
-
-static inline FourBits four_same(FourBits a, FourBits b)
-{
-	return (FourBits)(a == b);
-}
-
-static inline bool four_any(FourBits a)
-{
-	typedef uint64_t Two __attribute__((vector_size(16)));
-	const Two two = (Two)a;
-	return (two[0] | two[1]) != 0;
-}
-
-#define four_slid(first, second, by) __builtin_shuffle(first, second, (FourBits){ (by), (by) + 1, (by) + 2, (by) + 3 })
-
 static inline Eight eight_load(const uint16_t *from)
 {
 	return *(const Eight *)from;
@@ -490,6 +536,36 @@ static inline FourBits eight_last(Eight a)
 {
 	return (FourBits){ a[4], a[5], a[6], a[7] };
 }
+
+static inline void four_from_small(const int8_t *from, Four to[4])
+{
+	typedef int8_t Small __attribute__((vector_size(4)));
+	for (int i = 0; i < 4; i++) {
+		Small small;
+		memcpy(&small, from + 4 * i, sizeof small);
+		to[i] = __builtin_convertvector(small, Four);
+	}
+}
+
+static inline FourBits four_whether(bool yes)
+{
+	const uint32_t all = yes ? UINT32_MAX : 0;
+	return (FourBits){ all, all, all, all };
+}
+
+static inline FourBits four_same(FourBits a, FourBits b)
+{
+	return (FourBits)(a == b);
+}
+
+static inline bool four_any(FourBits a)
+{
+	typedef uint64_t Two __attribute__((vector_size(16)));
+	const Two two = (Two)a;
+	return (two[0] | two[1]) != 0;
+}
+
+#define four_slid(first, second, by) __builtin_shuffle(first, second, (FourBits){ (by), (by) + 1, (by) + 2, (by) + 3 })
 
 static inline FourBits eight_first_which(Eight which)
 {
@@ -610,6 +686,13 @@ static inline Sixteen sixteen_look_up(Sixteen table, Sixteen at)
 		(by) + 8, (by) + 9, (by) + 10, (by) + 11, (by) + 12, (by) + 13, (by) + 14, (by) + 15 })
 
 #endif
+
+// Asks for the 128 bytes around an address, so that they come from the memory far away while something else is done. Nothing happens if
+// there is nothing.
+static inline void four_fetch(const void *at)
+{
+	__builtin_prefetch(at);
+}
 
 // What four whole numbers make together, and eight. They go through memory: after a loop, not in it.
 static inline uint32_t four_total(FourBits a)

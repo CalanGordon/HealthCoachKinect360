@@ -4,6 +4,10 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef FOUR_CHECKED
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include "../src/app_log.h"
 #include "../src/four.h"
@@ -39,6 +43,7 @@ static void test_numbers(void)
 	bool wholes = true;
 	bool sums = true;
 	bool bounds = true;
+	bool singles = true;
 	for (uint32_t round = 0; round < ROUNDS; round++) {
 		_Alignas(16) float n[4][4];
 		for (uint32_t i = 0; i < 16; i++) {
@@ -97,6 +102,15 @@ static void test_numbers(void)
 			bounds = bounds && got[6][i] == fminf(fminf(n[i][0], n[i][1]), fminf(n[i][2], n[i][3])) &&
 				got[7][i] == fmaxf(fmaxf(n[i][0], n[i][1]), fmaxf(n[i][2], n[i][3]));
 		}
+		// One from anywhere, and four from so many bytes on.
+		four_store(four_each(four_load_one(&n[round % 16 / 4][round % 4]), 0), got[0]);
+		four_store(four_load_on(n[0], four_unknown(16 * (round % 4))), got[1]);
+		four_store(four_each(b, 0), got[2]);
+		four_store(four_each(b, 1), got[3]);
+		four_store(four_each(b, 3), got[4]);
+		for (uint32_t i = 0; i < 4; i++)
+			singles = singles && got[0][i] == n[round % 16 / 4][round % 4] && got[1][i] == n[round % 4][i] && got[2][i] == n[1][0] &&
+				got[3][i] == n[1][1] && got[4][i] == n[1][3];
 	}
 	app_check("four: the lesser, the greater, the size, one of them and one for all", plain);
 	app_check("four: what is more or the same, and picking by that", picks);
@@ -104,6 +118,26 @@ static void test_numbers(void)
 	app_check("four: whole numbers and back", wholes);
 	app_check("four: in turn, slid over, and added up", sums);
 	app_check("four: the least of each and the most", bounds);
+	app_check("four: one from anywhere, four from farther on, and each of them for all", singles);
+}
+
+static void test_smalls(void)
+{
+	bool same = true;
+	for (uint32_t round = 0; round < ROUNDS; round++) {
+		_Alignas(16) int8_t n[16];
+		for (uint32_t i = 0; i < 16; i++)
+			n[i] = (int8_t)((int)between(0.0f, 256.0f) - 128);
+		n[round % 16] = round % 2 ? -128 : 127;
+		Four got[4];
+		four_from_small(n, got);
+		_Alignas(16) float to[4][4];
+		for (uint32_t i = 0; i < 4; i++)
+			four_store(got[i], to[i]);
+		for (uint32_t i = 0; i < 16; i++)
+			same = same && to[i / 4][i % 4] == (float)n[i];
+	}
+	app_check("four: sixteen numbers of 8 bits with their signs", same);
 }
 
 static void test_eights(void)
@@ -276,6 +310,7 @@ static void test_nearest(void)
 	bool offs = true;
 	bool which = true;
 	bool some = true;
+	bool numbered = true;
 	for (uint32_t round = 0; round < ROUNDS / 10; round++) {
 		make(cones, &points, round % (TOUCH_MOST + 1));
 		touch_nearest(cones, &points, &nearest);
@@ -296,10 +331,20 @@ static void test_nearest(void)
 			some = some && fabsf(off[i] - nearest_of(cones, first, end, point, way)) < 1e-5f;
 		}
 	}
+	// Whoever is farther off than anything, or nowhere, has a cone all the same: they are sorted by it.
+	for (uint32_t i = 0; i < 3; i++) {
+		make(cones, &points, 21);
+		points.x[5 + i] = i == 0 ? 5000.0f : i == 1 ? -1e30f : NAN;
+		memset(&nearest, 0xFF, sizeof nearest);
+		touch_nearest(cones, &points, &nearest);
+		for (uint32_t k = 0; k < points.count; k++)
+			numbered = numbered && nearest.cone[k] < TOUCH_CONES;
+	}
 	app_check("touch: the way from the lens to a point", ways);
 	app_check("touch: how far a point is from the nearest cone", offs);
 	app_check("touch: which cone that is", which);
 	app_check("touch: how far it is from the nearest of some", some);
+	app_check("touch: whoever is nowhere has a cone all the same", numbered);
 }
 
 static bool same_pull(const TouchPull *one, const TouchPull *other)
@@ -335,8 +380,11 @@ static void test_asking(void)
 			cones[i].from = vec_add(cones[i].from, vec(between(-0.05f, 0.05f), between(-0.05f, 0.05f), between(-0.05f, 0.05f)));
 		const float sigma = between(0.03f, 0.09f);
 		const float stray = between(0.05f, 0.20f);
+		float outside[TOUCH_CONES];
+		for (uint32_t i = 0; i < TOUCH_CONES; i++)
+			outside[i] = round % 2 ? between(0.0f, 1.0f) : 1.0f;
 		TouchAsked asked[TOUCH_CONES];
-		touch_ask(cones, &sorted, sigma, stray, asked);
+		touch_ask(cones, &sorted, sigma, stray, outside, asked);
 		TouchAsked plain[TOUCH_CONES];
 		memset(plain, 0, sizeof plain);
 		for (uint32_t i = 0; i < points.count; i++) {
@@ -351,7 +399,10 @@ static void test_asking(void)
 			}
 			behind += vec_dot(pull, way) > off * 0.99f;
 			const float less = 1.0f / (1.0f + off * off / (6.0f * sigma * sigma));
-			const float weight = less * less;
+			const Vec out = vec_sub(point_at(&points, i), vec_along(cones[cone].from, cones[cone].along, t));
+			const bool before = vec_dot(out, way) > 0.2f * vec_length(out);
+			const float beside = before || vec_dot(out, pull) < 0.0f ? 0.0f : off;
+			const float weight = less * less * fmaxf(1.0f - beside * (1.0f - outside[cone]) / 0.015f, outside[cone]);
 			plain[cone].all.sum = vec_along(plain[cone].all.sum, pull, weight);
 			plain[cone].all.weight += weight;
 			plain[cone].end.sum = vec_along(plain[cone].end.sum, pull, weight * t);
@@ -365,9 +416,34 @@ static void test_asking(void)
 	app_check("touch: what the points ask of the cones", same);
 }
 
+#ifdef FOUR_CHECKED
+// Whether a program ends that loads four numbers from so many on: off 16 bytes it must, else those that are built so prove nothing.
+static bool ends_at(uint32_t on)
+{
+	_Alignas(16) static float numbers[8];
+	const volatile uint32_t at = on;
+	const pid_t pid = fork();
+	if (pid == 0) {
+		four_store(four_load(&numbers[at]), numbers);
+		_exit(0);
+	}
+	int said = 0;
+	return pid > 0 && waitpid(pid, &said, 0) == pid && WIFSIGNALED(said);
+}
+
+static void test_checked(void)
+{
+	app_check("four: an address off 16 bytes ends the program, and no other", ends_at(1) && ends_at(2) && !ends_at(0) && !ends_at(4));
+}
+#endif
+
 int main(void)
 {
+#ifdef FOUR_CHECKED
+	test_checked();
+#endif
 	test_numbers();
+	test_smalls();
 	test_eights();
 	test_sixteens();
 	test_nearest();

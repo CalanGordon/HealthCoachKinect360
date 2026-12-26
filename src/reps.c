@@ -77,6 +77,21 @@ enum { TRIES_SURE = 3 };
 static const float TRY_PLENTY = 0.25f;
 static const float HIPS_SURE = 1.15f;
 static const float HIPS_UNSEEN = 1e9f;
+// Nobody who squats has their hips come down so far: they sit on the floor. And whoever had them no higher than this before they went
+// down has only got half-way up from a seat.
+static const float HIPS_FLOOR = 1.70f;
+static const float HIPS_FROM = 0.40f;
+// Whoever has the lower knee less high than this, metres on a person of 1.75 m, less by how much the other one is higher, and their hips so far
+// above it, has come down on it: of whoever squats it is about 0.4 high, and of whoever kneels next to nothing. But of whoever is deep down with
+// their feet side by side one knee may be found as low: so either both are, or one foot is so far behind the other, or can't be seen.
+static const float KNEE_DOWN = 0.22f;
+static const float KNEE_UNDER = 0.22f;
+static const float KNEE_BEHIND = 0.20f;
+// That is told only with the hips down by a share of the coach's way between these, as they are of whoever kneels, and once it has been so for so
+// many seconds.
+static const float KNEELS_FROM = 0.45f;
+static const float KNEELS_TO = 1.15f;
+static const float KNEELS_FOR = 0.08f;
 // Whoever goes out and back on their feet begins wherever they are: the coach goes on all through the pause before, and so may they. On the
 // mat they begin where the coach does, give or take so much of the way; or anywhere else once they have kept still for so many seconds,
 // give or take less, or have turned back by so much: whoever is still on their way down to the mat comes past there. Whoever has kept
@@ -93,11 +108,17 @@ static const float ELSE_FOR = 1.0f;
 static const float PAUSE_LEAST = 0.6f;
 static const float PAUSE_TIMES = 1.6f;
 static const float WRONG_LEAST = 1.5f;
+// What must go somewhere, and stays there with the coach for longer than the first, has to be there for as long as the second before it counts,
+// seconds: a head that is tipped for a moment is no stretch of the neck. Those seconds are counted then, too.
+static const float STAYS_LONG = 2.0f;
+static const float STAYS_LEAST = 1.0f;
 // A sign goes by its average over about the last so many seconds there: with pauses as long as that, one that swims would do else.
 static const float HOLD_SMOOTH = 0.35f;
 // Whoever's hips are this far, metres, from where they were on average over about the last so many seconds is walking about, and
 // for a second more: more than the coach's go to either side.
 static const float GOES_LEAST = 0.33f;
+// Whoever rises onto their toes stays where they are: so much is a step.
+static const float GOES_ON_TOES = 0.12f;
 static const float GOES_OVER = 0.65f;
 static const float GOES_ON = 1.0f;
 
@@ -282,13 +303,20 @@ static void start_hold(Reps *reps)
 	for (uint32_t i = 0; i < JOINTS; i++)
 		coach.seen[i] = 1.0f;
 	uint32_t without[WANTS_MAX] = { 0 };
+	uint32_t with[WANTS_MAX] = { 0 };
+	for (uint32_t k = 0; k < reps->form.count; k++)
+		reps->stays[k] = reps->form.wants[k].kind == WANT_GOES ? STAYS_LEAST : 0.0f;
 	for (uint32_t i = 0; i < REPS_ROUND * 2; i++) {
 		FormSeen now = { .rest = { 0.0f } };
 		coach_at(reps->move, i % REPS_ROUND, reps->side, coach.joint);
 		form_see(&reps->form, &coach, &now);
 		form_rest(&reps->form, true, 0.0f, &now);
 		for (uint32_t k = 0; k < reps->form.count; k++) {
-			without[k] = form_has(&reps->form, &now, k, true) ? 0 : without[k] + 1;
+			const bool has = form_has(&reps->form, &now, k, true);
+			if (!has && with[k] && i >= REPS_ROUND && (float)with[k] * each < STAYS_LONG)
+				reps->stays[k] = 0.0f;
+			with[k] = has ? with[k] + 1 : 0;
+			without[k] = has ? 0 : without[k] + 1;
 			reps->pause[k] = fmaxf(reps->pause[k], (float)without[k] * each * PAUSE_TIMES + PAUSE_LEAST);
 		}
 	}
@@ -428,6 +456,47 @@ static float hips_now(const Reps *reps)
 	return HIPS_UNSEEN;
 }
 
+// Whether they sit on the floor.
+static bool on_floor(const Reps *reps)
+{
+	const float down = hips_now(reps);
+	return down > HIPS_FLOOR && down < HIPS_UNSEEN;
+}
+
+// Whether they are down on a knee, or on both; the player stands so much lower than the coach does.
+static bool on_knee(const Body *body, float shift)
+{
+	const float left = body->joint[JOINT_KNEE + LEFT].y / body->size + shift;
+	const float right = body->joint[JOINT_KNEE + RIGHT].y / body->size + shift;
+	const float lower = fminf(left, right);
+	const float higher = fmaxf(left, right);
+	if (body->joint[JOINT_HIPS].y / body->size + shift - lower < KNEE_UNDER || 2.0f * lower - higher >= KNEE_DOWN)
+		return false;
+	if (higher < KNEE_DOWN)
+		return true;
+	// The one knee is lower than the other. Where the feet are tells whether it lies on the floor, as far as that can be told of feet that aren't seen;
+	// and where they aren't, that it is far lower does, too.
+	const bool feet = fminf(body->seen[JOINT_ANKLE + LEFT], body->seen[JOINT_ANKLE + RIGHT]) >= SEEN_LEAST;
+	return form_sign(SIGN_FEET_LONG, body->joint, body->size) > KNEE_BEHIND || (!feet && 2.0f * lower - higher < 0.0f);
+}
+
+// Sees whether the player's weight comes to rest on a knee: whoever ties a shoe or goes down to the mat comes past where a squat is counted, but does
+// none. Whoever sits down on a chair and gets up again does one.
+static void watch_knees(Reps *reps, const Body *body, float passed)
+{
+	const float hips = hips_now(reps);
+	bool down = hips > KNEELS_FROM && hips < KNEELS_TO;
+	float shift = 0.0f;
+	for (uint32_t i = 0; down && i < reps->form.count; i++) {
+		if (reps->form.wants[i].sign == SIGN_HIPS_HIGH)
+			shift = reps->form.rest[i] - reps->seen_form.rest[i];
+		// A leg that can't be seen tells nothing.
+		down = reps->form.wants[i].sign != SIGN_THIGHS || reps->seen_form.seen[i];
+	}
+	reps->kneels_for = down && on_knee(body, shift) ? reps->kneels_for + passed : 0.0f;
+	reps->kneels = reps->kneels || reps->kneels_for >= KNEELS_FOR;
+}
+
 // Whether the hips have come down since the player was last where it begins, as far as they must have for anything to be said of it.
 static bool hips_went(const Reps *reps)
 {
@@ -477,7 +546,8 @@ static bool goes_about(Reps *reps, Vec hips, float passed)
 	if (!reps->placed)
 		reps->where = hips;
 	reps->where = vec_mix(reps->where, hips, passed / GOES_OVER);
-	if (reps->lost || hypotf(hips.x - reps->where.x, hips.z - reps->where.z) > GOES_LEAST + reps->roams)
+	const float least = (reps->heels ? GOES_ON_TOES : GOES_LEAST) + reps->roams;
+	if (reps->lost || hypotf(hips.x - reps->where.x, hips.z - reps->where.z) > least)
 		reps->goes = GOES_ON;
 	else
 		reps->goes = fmaxf(reps->goes - passed, 0.0f);
@@ -535,7 +605,8 @@ static float follow_signs(Reps *reps, bool anew, bool far, float passed)
 	Try *const try_ = &reps->try_;
 	float most = 0.0f;
 	for (uint32_t i = 0; i < reps->form.count; i++) {
-		if (anew)
+		// How near a leg was before it went out of sight says nothing of how far it has come once it is seen again.
+		if (anew || (reps->hips && !reps->seen_form.seen[i]))
 			try_->low[i] = 1e9f;
 		if (reps->form.wants[i].kind != WANT_GOES || !reps->seen_form.seen[i])
 			continue;
@@ -561,6 +632,7 @@ static void begin_try(Reps *reps)
 	try_->wrong = WANTS_MAX;
 	try_->unlike = 0.0f;
 	try_->ways = reps->ways;
+	reps->kneels = false;
 	for (uint32_t i = 0; i < WANTS_MAX; i++) {
 		try_->most[i] = -1e9f;
 		try_->rise[i] = 0.0f;
@@ -578,7 +650,7 @@ static uint32_t lacked(const Reps *reps)
 {
 	const Try *const try_ = &reps->try_;
 	// So little as is asked of a raise is no more than what the ankles that are found swim by.
-	if (reps->heels)
+	if (reps->heels || reps->kneels)
 		return WANTS_MAX;
 	if (try_->out < TRY_LEAST || try_->lasts < TRY_LASTS || reps->ways != try_->ways || still_out(reps))
 		return WANTS_MAX;
@@ -604,13 +676,26 @@ static uint32_t lacked(const Reps *reps)
 	return shows && (short_ > 0.0f || (!lost && reps->tries >= TRIES_SURE)) ? worst : WANTS_MAX;
 }
 
+// Whether the player was as much like the coach at the farthest of this try as is asked of whoever has a leg out of sight there, where the
+// hips tell it. Then they are still at it, however long they stay there: the leg that is seen may be found far out to the side.
+static bool leg_hid(const Reps *reps)
+{
+	if (!reps->hips || reps->try_.unlike > TRY_UNLIKE)
+		return false;
+	for (uint32_t i = 0; i < reps->form.count; i++) {
+		if (reps->form.wants[i].kind == WANT_GOES && !reps->try_.saw[i])
+			return true;
+	}
+	return false;
+}
+
 // Whether a try that is over was one, where the hips tell it, though the player never seemed as far along the coach's way as is counted:
 // nothing was wrong, all that must go somewhere went as far as is asked but for a leg that was out of sight then, and the hips came down
 // so far in this very try. Whoever is down already, and only leans or bounces there, hasn't done another.
 static bool had_all(const Reps *reps)
 {
 	const Try *const try_ = &reps->try_;
-	if (!reps->hips || try_->wrong < WANTS_MAX || try_->lasts < TRY_LASTS || reps->ways != try_->ways || still_out(reps))
+	if (!reps->hips || reps->kneels || try_->wrong < WANTS_MAX || try_->lasts < TRY_LASTS || reps->ways != try_->ways || still_out(reps))
 		return false;
 	bool hidden = false;
 	for (uint32_t i = 0; i < reps->form.count; i++)
@@ -623,7 +708,8 @@ static bool had_all(const Reps *reps)
 			continue;
 		if (try_->saw[i] && try_->most[i] < want->much * (hidden ? HIPS_SURE : 1.0f))
 			return false;
-		if (want->sign == SIGN_HIPS_HIGH && (!try_->saw[i] || try_->rise[i] < want->much))
+		if (want->sign == SIGN_HIPS_HIGH && (!try_->saw[i] || try_->rise[i] < want->much || try_->most[i] > HIPS_FLOOR
+			|| try_->most[i] - try_->rise[i] > HIPS_FROM))
 			return false;
 	}
 	return true;
@@ -733,15 +819,26 @@ static void take_hold(Reps *reps, bool tells, float passed)
 		if (!now->seen[i])
 			continue;
 		any = true;
-		reps->since[i] = form_has(&reps->form, now, i, true) ? 0.0f : reps->since[i] + passed;
+		const bool has = form_has(&reps->form, now, i, true);
+		const bool goes_on = reps->since[i] <= reps->pause[i];
+		// No more than it takes to count, or whoever has held it for long could leave it for as long and only touch it.
+		reps->there_for[i] = fminf(fmaxf(reps->there_for[i] + (has ? passed : -passed), 0.0f), reps->stays[i]);
+		reps->since[i] = has && (goes_on || reps->there_for[i] >= reps->stays[i]) ? 0.0f : reps->since[i] + passed;
 		if (reps->since[i] <= reps->pause[i])
 			continue;
 		right = false;
+		// It is about to count.
+		if (has)
+			continue;
 		if (longest == WANTS_MAX || reps->since[i] > reps->since[longest])
 			longest = i;
 	}
 	right = right && any;
-	reps->held += right ? passed : 0.0f;
+	const bool begins = tells && any && !right && longest == WANTS_MAX;
+	reps->held += right ? reps->owed + passed : 0.0f;
+	reps->owed = begins ? fminf(reps->owed + passed, STAYS_LEAST) : 0.0f;
+	if (begins)
+		return;
 	reps->wrong_for = right || !tells ? 0.0f : reps->wrong_for + passed;
 	reps->missed = reps->wrong_for >= WRONG_LEAST ? longest : WANTS_MAX;
 }
@@ -780,7 +877,8 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	const bool goes = goes_about(reps, body->joint[JOINT_HIPS], passed);
 	reps->placed = true;
 	reps->else_for = reps->unlike > UNLIKE_MOST ? reps->else_for + passed : 0.0f;
-	if (reps->begun && (goes || reps->else_for > ELSE_FOR)) {
+	watch_knees(reps, body, passed);
+	if (reps->begun && (goes || on_floor(reps) || reps->kneels || (reps->else_for > ELSE_FOR && !leg_hid(reps)))) {
 		// Whoever went off half-way through one, or did something else, begins it again.
 		reps->begun = false;
 		reps->ways -= !reps->swaps && reps->end > 0 && reps->ways > 0;
@@ -801,7 +899,7 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	} else {
 		reps->try_.on = false;
 	}
-	if (!reps->seen || !reps->counts || reps->unlike > UNLIKE_MOST || goes || !fits)
+	if (!reps->seen || !reps->counts || reps->unlike > UNLIKE_MOST || goes || !fits || reps->kneels)
 		return false;
 	const float at = reps->at;
 	const float rest = along(reps, which, &posture, body->seen, 0.0f, &share);

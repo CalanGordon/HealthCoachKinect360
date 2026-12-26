@@ -15,6 +15,50 @@
 
 enum { SCENE_BOXES = 12 };
 
+// How somebody is built, against the mannequin of src/figure.h, whom all 0 leaves as it is.
+typedef struct {
+	// By how large a share more than its own: the size of the head, how far out the shoulders and the hips reach, and how stout the
+	// arms and the legs are.
+	float head, shoulders, hips, arms, legs;
+	// How far the belly, the bust and the seat stand out beyond the mannequin's, and how far the chest lies behind the line from
+	// the hips to the head, metres on somebody of 1.75 m: people carry their heads before their backs.
+	float belly, bust, seat, back;
+} SceneBuild;
+
+typedef enum { HAIR_SHORT, HAIR_DOWN_BACK, HAIR_OVER_SHOULDERS, HAIR_TAIL, HAIR_BUN, HAIR_NONE, HAIR_CAP, HAIR_HOOD, HAIRS_WORN } SceneHair;
+// What they hold in the one hand, or before them in both.
+typedef enum { HELD_NOTHING, HELD_PHONE, HELD_BOTTLE, HELD_TOWEL, HELD_WEIGHTS, HELDS } SceneHeld;
+
+// What somebody wears: cloth that lies on whatever is under it and hangs down from there by its own weight. Lengths are metres on somebody
+// of 1.75 m, and all 0 is next to nothing.
+typedef struct {
+	// A top: how far down from the shoulders it reaches (0.35 is the waist, 0.55 the seat, 0.75 the middle of the thighs, 0.92 the knees),
+	// 0 for none; how far off the skin it is about the chest, by how much farther at its hem, and how wide it stands open in front.
+	float top, top_loose, top_flare, top_gap;
+	// Its sleeves: how far down the arm they reach, 0 for none, 0.5 for the elbow and 1 for the wrist; and how far off the arm they are.
+	float sleeve, sleeve_loose;
+	// Trousers: how far down the leg they reach, 0 for none, 0.5 for the knee and 1 for the ankle; and how far off the leg they are.
+	float trouser, trouser_loose;
+	// A skirt, how far down from the waist it reaches (0.2 is the seat, 0.55 the knees); how far off the hips it is, and by how much
+	// farther at its hem.
+	float skirt, skirt_loose, skirt_flare;
+	// How thick all that is, and how high the folds in it, which lie otherwise in every picture.
+	float stuff, folds;
+	// By how much the shoes are larger than the feet, metres.
+	float shoes;
+	// A hood that lies on the back.
+	bool hood;
+	SceneHair hair;
+	// How long the hair is that hangs, and how thick it lies on the head, metres.
+	float hair_long, hair_thick;
+	// Of how much of each the sensor says nothing, 0 to 1, in patches: hair, and some black stuff, sends hardly any of its light back.
+	float hair_silent, top_silent, below_silent, shoes_silent;
+	SceneHeld held;
+	int hand;
+	// How far the fingers reach out beyond the hands' middle, metres: 0 for the mannequin's mittens.
+	float fingers;
+} SceneClothes;
+
 // A piece of furniture from its one corner to the opposite one: metres, x to the player's right, y up from the floor and z
 // away from the sensor.
 typedef struct {
@@ -40,6 +84,8 @@ typedef struct {
 	uint32_t boxes;
 	const Skeleton *other;
 	float other_tall;
+	// Which places show them, if anybody wants to know.
+	bool *other_shown;
 	// The player holds something between their hands, as big as a controller; and wears trousers that send nothing back, or
 	// boots.
 	bool holds, dark_legs, dark_shins;
@@ -49,6 +95,10 @@ typedef struct {
 	// nothing back, hair above all.
 	bool troubles;
 	uint32_t seed;
+	// Whether the player is built and dressed in their own way, as these two say, rather than the mannequin in nothing loose.
+	bool own;
+	SceneBuild build;
+	SceneClothes wears;
 } Scene;
 
 // What stands behind everything: bare, in squares, or with shelves full of books.
@@ -82,6 +132,10 @@ void scene_usual(Scene *scene);
 void scene_place(const Scene *scene, const Skeleton *figure, Skeleton *placed);
 // The small depth picture of it (src/depth.h), and which places show the player, if `player` is given.
 void scene_see(const Scene *scene, const Skeleton *placed, uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS], bool *player);
+// Builds and dresses the player at random, the same for the same seed: from a bare chest to a coat. How tall they are and how long in the
+// arms, the legs and the trunk stays as it is. The depth picture shows it; the
+// colour picture shows the mannequin still.
+void scene_dress(Scene *scene, uint32_t seed);
 // The way up in the sensor's own directions (src/depth.h), as its accelerometer gives it.
 Vec scene_up(const Scene *scene);
 

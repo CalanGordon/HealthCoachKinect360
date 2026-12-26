@@ -4,6 +4,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -11,6 +12,7 @@
 #include "../src/camera.h"
 #include "../src/clock.h"
 #include "../src/film.h"
+#include "../src/net.h"
 #include "../src/player_watch.h"
 #include "../src/sensor.h"
 #include "../src/threads.h"
@@ -98,6 +100,21 @@ static uint32_t times_asked(void)
 	return times;
 }
 
+// Told to by the word "wrong", the net's sums come out as they might if an instruction did something else on the console than where they
+// are tested: it has the whole body half a metre higher, and is as sure of that as ever. The linker puts this before net_run.
+static bool sums_wrong;
+void __real_net_run(const float *planes, const float *extras, float *says);
+void __wrap_net_run(const float *planes, const float *extras, float *says);
+
+void __wrap_net_run(const float *planes, const float *extras, float *says)
+{
+	__real_net_run(planes, extras, says);
+	// Of each joint where it is, across, up and ahead, and how far off that may be.
+	float *const joint = &says[GLANCE_TURNS + 1];
+	for (uint32_t i = 0; sums_wrong && i < GLANCE_SIDES * JOINTS; i++)
+		joint[4 * i + 1] += 0.5f;
+}
+
 static void check(bool good, const char *what)
 {
 	passed += good;
@@ -152,6 +169,15 @@ static bool says(const char *what, bool camera)
 	return false;
 }
 
+// How many pictures it says nobody ever saw.
+static uint32_t passed_over(void)
+{
+	char text[1024];
+	(void)player_watch_describe(text, sizeof text);
+	const char *const at = strstr(text, "\"passed_over\":");
+	return at ? (uint32_t)strtoul(strchr(at, ':') + 1, NULL, 10) : UINT32_MAX;
+}
+
 // Whatever the coach's thread looks at stands still while it does.
 static uint32_t sum_of(const PlayerView *view)
 {
@@ -163,8 +189,39 @@ static uint32_t sum_of(const PlayerView *view)
 	return sum;
 }
 
-int main(void)
+// How it goes with a net that is wrong: the app finds that out at its start, and goes by the pictures alone.
+static int test_wrong(void)
 {
+	char text[1024];
+	sums_wrong = true;
+	printf("with a wrong net, of which the app has to say FAIL:\n");
+	player_watch_start();
+	const PlayerTask task = { .move = MOVE_SQUAT, .side = LEFT, .turn = 1, .counting = true, .sight = true };
+	player_watch_set(&task);
+	check(player_watch_command("drawn", "on"), "somebody is drawn");
+	const PlayerView *view = NULL;
+	for (uint32_t i = 0; i < 600 && (!view || view->number < 245); i++) {
+		(void)xsdk_thread_sleep(100);
+		view = player_watch_see();
+	}
+	check(view && view->number >= 245 && view->stand == PLAYER_WELL && view->body.found && view->count > 0,
+		"by a net that says something else than where it learnt nobody goes, and they are followed and counted");
+	(void)player_watch_describe(text, sizeof text);
+	check(strstr(text, "\"glance_us\":0,\"from_glance_mm\":-1,") != NULL, "it says that there is no net to go by");
+	printf("%s\n", text);
+	player_watch_stop();
+	uint32_t good;
+	uint32_t bad;
+	app_check_counts(&good, &bad);
+	check(bad == 1 && good == 2, "the app has found that out itself, and all else as it must be");
+	printf("with a wrong net: %u passed, %u failed\n", passed, failed);
+	return failed != 0;
+}
+
+int main(int count, char **words)
+{
+	if (count > 1 && strcmp(words[1], "wrong") == 0)
+		return test_wrong();
 	char text[1024];
 	static Film film;
 	draw_all(&film);
@@ -217,6 +274,8 @@ int main(void)
 		"it says how it goes");
 	check(view && view->sight.found == SIGHT_PERSON && strstr(text, "\"sight\":\"person\",\"parts\":\"SSSSSS\""),
 		"and that all of them is seen");
+	check(view && view->side == PLAYER_FRONT && strstr(text, "\"side\":\"front\",\"turned\":") && !strstr(text, "\"glance_us\":0,") &&
+		!strstr(text, "\"from_glance_mm\":-1,"), "from which side, and that the net says so");
 	printf("%s\n", text);
 	(void)player_watch_command("drawn", "off");
 	(void)xsdk_thread_sleep(100);
@@ -247,6 +306,12 @@ int main(void)
 	length = player_watch_describe(text, sizeof text);
 	check(length < 840 && strstr(text, "\"from\":\"camera\""), "it says that they are the camera's");
 	check(!player_watch_drawn() && view && view->mirror.own == 0.0f, "and shows them as ever");
+	// Four at once: it can only have a look at the last of them, or at one more.
+	const uint32_t over = passed_over();
+	for (uint32_t i = 0; i < 4; i++)
+		take();
+	(void)xsdk_thread_sleep(500);
+	check(passed_over() - over >= 2 && passed_over() - over <= 3, "it says how many pictures it has passed over");
 
 	// In their own colours, if somebody asks for that.
 	check(times_asked() == 0, "nobody asks for the camera's colour pictures unless told to");
@@ -287,8 +352,8 @@ int main(void)
 	uint32_t good;
 	uint32_t bad;
 	app_check_counts(&good, &bad);
-	// Their joints, what their parts are marked as, and the lens they are seen through.
-	check(bad == 0 && good == 3, "what the app checks of itself is right as well");
+	// What the net says of its picture; their joints, what their parts are marked as, and the lens they are seen through.
+	check(bad == 0 && good == 4, "what the app checks of itself is right as well");
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;
 }

@@ -121,7 +121,7 @@ const char *sight_found_name(SightFound found);
 // nothing of it is to be drawn.
 bool sight_bone(const Sight *sight, uint32_t bone, float line[4], SightSure *sure);
 // The picture with its upper left corner at x, y, and over it the box, in a colour, and the bones, `thick` wide: whole where they
-// are seen, dotted where they are only supposed.
+// are seen, faint where they are only supposed.
 void sight_draw(DrawList *list, const Sight *sight, float x, float y, float width, float thick, uint32_t box_argb);
 // The colours from near to far as a bar, with a mark at `away` metres, if that isn't 0.
 void sight_draw_bar(DrawList *list, float x, float y, float width, float height, float away);

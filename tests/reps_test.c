@@ -542,7 +542,7 @@ static float asked_least(const Form *form)
 }
 
 // Held as the coach holds it, or only kept up as they do, all of the time counts but for the first moments; and none for whoever only
-// stands or lies there, or goes half as far from there as is asked for.
+// stands or lies there; and hardly any for whoever goes half as far from there as is asked for: of a neck that is what the joints swim by.
 static void test_holds(void)
 {
 	const float seconds = 30.0f;
@@ -595,7 +595,7 @@ static void test_holds(void)
 			said_then ? said_then : "", (double)idly[0], said_idly[0] ? said_idly[0] : "", (double)idly[1], said_idly[1] ? said_idly[1] : "");
 		printf("%s\n", what);
 		check(held > seconds - 1.0f - 0.45f * coach->seconds && idly[0] == 0.0f && said_idly[0], what);
-		check(idly[1] == 0.0f && said_idly[1], what);
+		check(idly[1] < 0.1f * seconds && said_idly[1], what);
 		if (!coach->mat)
 			continue;
 		// Nor for whoever hasn't gone down to the mat at all.
@@ -612,6 +612,120 @@ static void test_holds(void)
 		(void)put(what, sizeof what, "%s, by whoever stands there: %.1f s, \"%s\"", coach->name, (double)reps.held, said ? said : "");
 		printf("%s\n", what);
 		check(reps.held == 0.0f && said, what);
+	}
+}
+
+// Whoever only comes by the pose for a moment now and then doesn't hold it, if the coach stays there for longer.
+static void moments_after(float before)
+{
+	const float seconds = 40.0f;
+	for (int id = MOVE_NONE + 1; id < MOVES; id++) {
+		const MoveId move = (MoveId)id;
+		static Reps reps;
+		begin(&reps, move, 0);
+		uint32_t goes = WANTS_MAX;
+		for (uint32_t k = 0; k < reps.form.count && goes == WANTS_MAX; k++)
+			goes = reps.form.wants[k].kind == WANT_GOES ? k : WANTS_MAX;
+		if (!reps.holds || goes == WANTS_MAX)
+			continue;
+		const float stays = reps.stays[goes];
+		// Where the coach has gone farthest.
+		float farthest = 0.0f;
+		float most = 0.0f;
+		for (float t = 0.0f; t < 1.0f; t += 0.02f) {
+			Skeleton made;
+			Vec joint[JOINTS];
+			solve_at(move, t, LEFT, &made);
+			follow_joints(&made, joint);
+			const float gone = fabsf(form_sign(reps.form.wants[goes].sign, joint, 1.0f) - reps.form.rest[goes]);
+			farthest = gone > most ? t : farthest;
+			most = fmaxf(gone, most);
+		}
+		float held = 0.0f;
+		for (float now = -before; now < seconds; now += PICTURE_SECONDS) {
+			Pose pose;
+			Skeleton made;
+			Vec from[JOINTS];
+			Vec joint[JOINTS];
+			pose_stand(&pose);
+			figure_solve(&pose, &made);
+			follow_joints(&made, from);
+			solve_at(move, farthest, LEFT, &made);
+			follow_joints(&made, joint);
+			const float since = now < 0.0f ? 0.3f : fmodf(now + 2.0f, 8.0f);
+			const float share = since < 0.2f ? since / 0.2f : since < 0.4f ? 1.0f : since < 0.6f ? (0.6f - since) / 0.2f : 0.0f;
+			held = now < 0.0f ? reps.held : held;
+			for (uint32_t i = 0; i < JOINTS; i++)
+				joint[i] = vec_mix(from[i], joint[i], share);
+			take(&reps, joint);
+		}
+		char what[240];
+		(void)put(what, sizeof what, "%s, for a moment of every eight seconds, after %.0f s of it: held for %.1f s of %.0f; it counts once it has been for %.1f s, and for %.1f s after",
+			move_get(move)->name, (double)before, (double)(reps.held - held), (double)seconds, (double)stays, (double)reps.pause[goes]);
+		printf("%s\n", what);
+		check(stays == 0.0f || (before > 0.0f ? reps.held - held < reps.pause[goes] + 0.6f : reps.held == 0.0f), what);
+		check(before == 0.0f || held > 0.8f * before, what);
+	}
+}
+
+static void test_moments(void)
+{
+	moments_after(0.0f);
+	moments_after(12.0f);
+}
+
+// Whoever steps from one foot to the other doesn't rise onto their toes, whatever the tracker says of their heels meanwhile.
+static void test_steps(void)
+{
+	for (uint32_t steps = 0; steps < 2; steps++) {
+		static Reps reps;
+		begin(&reps, MOVE_CALF_RAISE, 0);
+		const float once = move_get(MOVE_CALF_RAISE)->seconds;
+		for (float now = 0.0f; now < 5.0f * once; now += PICTURE_SECONDS) {
+			Skeleton made;
+			Vec joint[JOINTS];
+			solve_at(MOVE_CALF_RAISE, now / once, LEFT, &made);
+			follow_joints(&made, joint);
+			for (uint32_t i = 0; steps && i < JOINTS; i++)
+				joint[i].x += 0.2f * sinf(now * 3.14f);
+			take(&reps, joint);
+		}
+		char what[120];
+		(void)put(what, sizeof what, "five rounds of calf raises%s: %u counted", steps ? " by whoever steps from side to side" : "", (unsigned)reps.count);
+		printf("%s\n", what);
+		check(steps ? reps.count <= 1 : reps.count >= 4, what);
+	}
+}
+
+// Somebody's shoulders are found to turn less far than they do, in wide clothes about half as far. Whoever turns as the coach does has next
+// to all of the time of it; whoever stands there and sways a little has none.
+static void test_little_twists(void)
+{
+	static const float shares[] = { 1.0f, 0.7f, 0.5f, 0.12f };
+	const float seconds = 30.0f;
+	for (uint32_t i = 0; i < 4; i++) {
+		static Reps reps;
+		begin(&reps, MOVE_TWIST, i);
+		for (float now = 0.0f; now < seconds; now += PICTURE_SECONDS) {
+			Skeleton made;
+			Vec joint[JOINTS];
+			solve_at(MOVE_TWIST, now / move_get(MOVE_TWIST)->seconds, LEFT, &made);
+			follow_joints(&made, joint);
+			const Vec chest = joint[JOINT_CHEST];
+			const Vec line = vec_sub(joint[JOINT_SHOULDER + RIGHT], joint[JOINT_SHOULDER + LEFT]);
+			const float back = (1.0f - shares[i]) * atan2f(line.z, line.x);
+			// The shoulders, the elbows and the hands.
+			for (uint32_t k = JOINT_SHOULDER; k < JOINT_HIP; k++) {
+				const Vec from = vec_sub(joint[k], chest);
+				joint[k] = vec_add(chest, vec(from.x * cosf(back) + from.z * sinf(back), from.y, from.z * cosf(back) - from.x * sinf(back)));
+			}
+			take(&reps, joint);
+		}
+		char what[160];
+		(void)put(what, sizeof what, "twists found to go %.2f as far: held for %.1f s of %.0f, \"%s\"", (double)shares[i], (double)reps.held,
+			(double)seconds, said ? said : "");
+		printf("%s\n", what);
+		check(shares[i] >= 0.5f ? reps.held > 0.85f * seconds && (shares[i] < 0.7f || !said) : reps.held == 0.0f && said, what);
 	}
 }
 
@@ -847,11 +961,97 @@ static void test_bouncing(void)
 	}
 }
 
-// Whoever goes down on one knee and ties a shoe does no squats either.
+// One squat, held for a while, one leg out of sight and the other found so far out to the side that it looks unlike the coach's: it counts
+// once, and nothing is said. And whoever goes up and down there by half the way before they get up has done one.
+static void one_at(float deep, float held, float bounce, float every, uint32_t bounces, float aside, float t, Vec joint[JOINTS], float *down)
+{
+	const float up = 1.0f + held + every * (float)bounces;
+	*down = ease(t) - ease(t - up);
+	const bool there = t > 1.0f + held && t < up;
+	const Seat now = { 0.945f - 0.435f * deep * *down + (there ? bounce * (0.5f - 0.5f * cosf(2.0f * PI * (t - 1.0f - held) / every)) : 0.0f),
+		0.2f * deep * *down, 18.0f * *down, 0.165f, 0.1f + 0.3f * *down };
+	Skeleton made;
+	seat_at(&now, &made);
+	follow_joints(&made, joint);
+	joint[JOINT_KNEE + RIGHT].x += (0.10f + aside) * *down;
+	joint[JOINT_ANKLE + RIGHT].x += 1.5f * aside * *down;
+}
+
+static void test_held_squats(void)
+{
+	static const float asides[] = { 0.24f, 0.30f, 0.33f, 0.36f, 0.38f };
+	static const float helds[] = { 0.0f, 1.0f, 2.0f, 3.0f, 4.0f };
+	enum { PEOPLE = 8 };
+	printf("\none squat, held, one leg hidden and the other out to the side: counted, and told that it wasn't one, of %u\n", (unsigned)PEOPLE);
+	for (uint32_t i = 0; i < 25; i++) {
+		uint32_t once = 0;
+		uint32_t twice = 0;
+		uint32_t told = 0;
+		float unlike_there = 0.0f;
+		for (uint32_t person = 0; person < PEOPLE; person++) {
+			static Reps reps;
+			begin(&reps, MOVE_SQUAT, 100 * i + person);
+			const float deep = 0.9f + 0.1f * (float)(person % 4);
+			for (float t = -1.5f; t < 3.5f + helds[i % 5]; t += PICTURE_SECONDS) {
+				Vec joint[JOINTS];
+				float down;
+				one_at(deep, helds[i % 5], 0.0f, 1.0f, 0, asides[i / 5], t, joint, &down);
+				leg_hidden[LEFT] = down >= 0.5f;
+				take(&reps, joint);
+				unlike_there = down > 0.95f ? fmaxf(unlike_there, reps.unlike) : unlike_there;
+			}
+			once += reps.count == 1;
+			twice += reps.count > 1;
+			told += reps.misses;
+		}
+		char what[200];
+		(void)put(what, sizeof what, "%.2f m to the side, held for %.0f s: %u, %u told, %u twice; unlike up to %.2f", (double)asides[i / 5],
+			(double)helds[i % 5], (unsigned)once, (unsigned)told, (unsigned)twice, (double)unlike_there);
+		printf("%s\n", what);
+		check(once + 1 >= PEOPLE && twice == 0 && told == 0, what);
+	}
+}
+
+static void test_long_bounces(void)
+{
+	static const float asides[] = { 0.0f, 0.30f, 0.34f, 0.38f };
+	static const float bounces[] = { 0.09f, 0.12f, 0.15f, 0.18f };
+	static const float everys[] = { 1.0f, 1.6f, 2.4f };
+	static const float helds[] = { 0.2f, 0.8f, 1.5f, 2.2f };
+	printf("\none squat with bounces at the bottom, one leg hidden and the other out to the side: none, one, more of\n");
+	for (uint32_t i = 0; i < 16; i++) {
+		uint32_t counts[3] = { 0, 0, 0 };
+		for (uint32_t k = 0; k < 3 * 4 * 2 * 2; k++) {
+			static Reps reps;
+			begin(&reps, MOVE_SQUAT, 1000 + 100 * i + k);
+			const float every = everys[k % 3];
+			const float held = helds[k / 3 % 4];
+			const uint32_t times = k / 12 % 2 ? 3 : 1;
+			for (float t = -1.5f; t < 3.5f + held + every * (float)times; t += PICTURE_SECONDS) {
+				Vec joint[JOINTS];
+				float down;
+				one_at(k / 24 ? 1.2f : 1.0f, held, bounces[i % 4], every, times, asides[i / 4], t, joint, &down);
+				leg_hidden[LEFT] = down >= 0.5f;
+				take(&reps, joint);
+			}
+			counts[reps.count < 2 ? reps.count : 2]++;
+		}
+		char what[200];
+		(void)put(what, sizeof what, "%.2f m to the side, bounced by %.2f m: %u, %u, %u", (double)asides[i / 4], (double)bounces[i % 4],
+			(unsigned)counts[0], (unsigned)counts[1], (unsigned)counts[2]);
+		printf("%s\n", what);
+		check(counts[2] == 0, what);
+	}
+}
+
+// Whoever goes down on one knee and ties a shoe does no squats either; nor if the thigh they kneel by, which points at the sensor or hides behind
+// the other, is found more level than it is.
 static void test_ties_shoe(void)
 {
 	static const float quick[] = { 0.8f, 1.2f };
-	for (uint32_t i = 0; i < 2; i++) {
+	static const float levels[] = { 0.0f, 40.0f, 65.0f };
+	for (uint32_t i = 0; i < 6; i++) {
+		const float level = levels[i / 2] * PI / 180.0f;
 		static Reps reps;
 		begin(&reps, MOVE_SQUAT, i);
 		Pose pose;
@@ -866,16 +1066,67 @@ static void test_ties_shoe(void)
 		for (int side = LEFT; side <= RIGHT; side++)
 			pose.arm[side].a = pose.arm[side].b = vec(side == RIGHT ? 0.12f : -0.12f, -0.88f, 0.48f);
 		figure_solve(&pose, &to);
-		for (float t = -1.5f; t < 3.0f * (2.0f * quick[i] + 2.5f); t += PICTURE_SECONDS) {
-			const float now = t < 0.0f ? 0.0f : fmodf(t, 2.0f * quick[i] + 2.5f);
+		for (float t = -1.5f; t < 3.0f * (2.0f * quick[i % 2] + 2.5f); t += PICTURE_SECONDS) {
+			const float now = t < 0.0f ? 0.0f : fmodf(t, 2.0f * quick[i % 2] + 2.5f);
+			const float down = ease(now / quick[i % 2]) - ease((now - quick[i % 2] - 1.0f) / quick[i % 2]);
 			Skeleton made;
 			Vec joint[JOINTS];
-			figure_between(&from, &to, ease(now / quick[i]) - ease((now - quick[i] - 1.0f) / quick[i]), &made);
+			figure_between(&from, &to, down, &made);
 			follow_joints(&made, joint);
+			if (level > 0.0f) {
+				const Vec hip = joint[JOINT_HIP + RIGHT];
+				const float thigh = vec_length(vec_sub(joint[JOINT_KNEE + RIGHT], hip));
+				const Vec found = vec(hip.x, hip.y - thigh * cosf(level), hip.z + thigh * sinf(level));
+				joint[JOINT_KNEE + RIGHT] = vec_mix(joint[JOINT_KNEE + RIGHT], found, down);
+			}
 			take(&reps, joint);
 		}
 		char what[160];
-		(void)put(what, sizeof what, "a shoe tied on one knee, down in %.1f s: %u squats counted of 3 times", (double)quick[i], (unsigned)reps.count);
+		(void)put(what, sizeof what, "a shoe tied on one knee, down in %.1f s, that thigh found level by %.0f degrees: %u squats counted of 3 times",
+			(double)quick[i % 2], (double)levels[i / 2], (unsigned)reps.count);
+		printf("%s\n", what);
+		check(reps.count == 0, what);
+	}
+}
+
+// Whoever sits down on the floor and gets up again does no squats, however slowly and whatever is seen of their legs.
+static void test_sits_on_floor(void)
+{
+	enum { TIMES = 3 };
+	for (uint32_t i = 0; i < 6; i++) {
+		const float quick = i % 2 ? 1.2f : 0.8f;
+		const float stays = i % 2 ? 2.0f : 0.5f;
+		static Reps reps;
+		begin(&reps, MOVE_SQUAT, i);
+		Pose pose;
+		Skeleton from;
+		Skeleton to;
+		pose_stand(&pose);
+		figure_solve(&pose, &from);
+		pose.hips = vec(0.0f, 0.12f, -0.35f);
+		pose.pitch = -7.0f * PI / 180.0f;
+		pose.bend = -3.0f * PI / 180.0f;
+		for (int side = LEFT; side <= RIGHT; side++) {
+			const float out = side == RIGHT ? 1.0f : -1.0f;
+			pose.leg[side] = (Limb){ .planted = true, .a = vec(0.12f * out, 0.085f, 0.25f), .b = vec(0.2f * out, 1.0f, 0.3f) };
+			pose.arm[side] = (Limb){ .a = vec(0.12f * out, -1.0f, -0.07f), .b = vec(0.04f * out, -1.0f, 0.05f) };
+		}
+		figure_solve(&pose, &to);
+		const float each = 2.0f * quick + stays + 1.3f;
+		for (float t = -1.5f; t < TIMES * each; t += PICTURE_SECONDS) {
+			const float now = t < 0.0f ? 0.0f : fmodf(t, each);
+			const float down = ease(now / quick) - ease((now - quick - stays) / quick);
+			Skeleton made;
+			Vec joint[JOINTS];
+			figure_between(&from, &to, down, &made);
+			follow_joints(&made, joint);
+			leg_hidden[LEFT] = i / 2 > 0 && down > 0.5f;
+			leg_hidden[RIGHT] = i / 2 > 1 && down > 0.5f;
+			take(&reps, joint);
+		}
+		char what[200];
+		(void)put(what, sizeof what, "down on the floor and up again in %.1f s, %s: %u squats counted of %u times, \"%s\"", (double)quick,
+			hidden_names[i / 2], (unsigned)reps.count, (unsigned)TIMES, said ? said : "");
 		printf("%s\n", what);
 		check(reps.count == 0, what);
 	}
@@ -1231,14 +1482,20 @@ int main(void)
 	test_wrong();
 	test_short();
 	test_holds();
+	test_moments();
+	test_steps();
 	test_beginning();
 	test_under_way();
 	test_broken();
 	test_hidden_legs();
 	test_leaning();
 	test_bouncing();
+	test_held_squats();
+	test_long_bounces();
 	test_ties_shoe();
+	test_sits_on_floor();
 	test_little_kicks();
+	test_little_twists();
 	test_idling();
 	test_one_side_only();
 	test_stretched_out();

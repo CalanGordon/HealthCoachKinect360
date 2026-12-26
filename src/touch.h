@@ -60,6 +60,13 @@ typedef struct {
 	TouchPull all, end;
 } TouchAsked;
 
+// How far a cone's points are outside it, metres, less than nothing if they are inside, added up, and how many they are: at where it
+// begins and at its end, where each point counts for as much as it is near.
+typedef struct {
+	_Alignas(16) float begin;
+	float begin_weight, end, end_weight;
+} TouchOut;
+
 // Works out the ways to points from a lens that is `high` metres above the floor.
 void touch_look(TouchPoints *points, float high);
 // The nearest of all the cones.
@@ -69,8 +76,11 @@ void touch_nearest(const TouchCone cones[TOUCH_CONES], const TouchPoints *points
 void touch_nowhere(const TouchPoints *points, float off[TOUCH_ROOM]);
 void touch_off(const TouchCone *cones, uint32_t first, uint32_t end, const TouchPoints *points, float off[TOUCH_ROOM]);
 void touch_sort(const TouchPoints *points, const uint32_t cone[TOUCH_ROOM], TouchSorted *sorted);
-// A point that is farther than `stray` from its cone asks nothing; beyond `sigma` it asks ever less.
-void touch_ask(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, float sigma, float stray,
+// A point that is farther than `stray` from its cone asks nothing; beyond `sigma` it asks ever less. One outside may lie on cloth: it
+// counts for what its cone has in `outside`, next to one inside, where nothing of the cone can be.
+void touch_ask(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, float sigma, float stray, const float outside[TOUCH_CONES],
 	TouchAsked asked[TOUCH_CONES]);
+// Points that are farther than `most` from their cone don't count.
+void touch_out(const TouchCone cones[TOUCH_CONES], const TouchSorted *sorted, float most, TouchOut out[TOUCH_CONES]);
 
 #endif

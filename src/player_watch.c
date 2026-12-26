@@ -11,6 +11,8 @@
 #include "film.h"
 #include "follow.h"
 #include "form.h"
+#include "glance.h"
+#include "net.h"
 #include "put.h"
 #include "sensor.h"
 #include "skin.h"
@@ -27,6 +29,11 @@ enum {
 	// The drawn player is held against what is known of them over these pictures.
 	CHECK_FROM = 60,
 	CHECK_TO = 240,
+	// So many times the net looks at the picture that is stored beside it.
+	GLANCES = 5,
+	// How it goes is logged after so many pictures, some seconds, and then after every so many, a minute's.
+	SUMMED_FIRST = 300,
+	SUMMED_EVERY = 1800,
 };
 
 static const double PICTURE_SECONDS = 1.0 / 30.0;
@@ -38,11 +45,17 @@ static const double AWAY_SECONDS = 60.0;
 // sees must be marked as what they are.
 static const float JOINTS_OFF_MOST = 0.08f;
 static const uint32_t MARKED_LEAST = 85;
+// The net knows where a joint is if it takes itself to be no farther off than this, metres.
+static const float GLANCE_KNOWS = 0.15f;
 // How far the drawn colour lens lies from the usual one, aside and down, and how near to that it must be found, places of the
 // colour picture.
 static const float DRAWN_ASIDE = 7.0f;
 static const float DRAWN_DOWN = -5.0f;
 static const float LENS_OFF_MOST = 4.0f;
+// How far what the net says here may be from what it said where it learnt, metres; and from where on it isn't asked any more. In between
+// something is wrong with it, but it still knows better than nobody.
+static const float GLANCES_APART_MOST = 0.0001f;
+static const float GLANCES_APART_USED = 0.02f;
 // What share of the coach's way they go if they are to do it badly: too little for anything to count.
 static const float BADLY = 0.36f;
 
@@ -51,6 +64,9 @@ typedef struct {
 	bool drawn;
 	uint32_t pictures;
 	uint32_t gap_us, take_us, slowest_us, draw_us;
+	// How long after the one before the last one came, seconds, and how long it took.
+	float last_gap;
+	uint32_t last_us;
 	PlayerStand stand;
 	float away, size, off, at, reach;
 	bool found;
@@ -72,6 +88,14 @@ typedef struct {
 	// What the picture of all that the sensor sees tells of them.
 	SightFound sight;
 	SightSure part[PARTS];
+	// Which side of them it sees, and how far they are turned to their own right, degrees; how long the net took to look at them; how far
+	// the figure is from where that has their joints, metres, or less than 0 if it says nothing of them; and how many pictures came while
+	// others were still being looked at, right before this one and since the first, which nobody ever saw.
+	PlayerSide side;
+	float turned;
+	uint32_t glance_us;
+	float from_glance;
+	uint32_t missed, passed_over;
 	// How much of the player's own colours shows, and how long they take; the colour lens as it was found last, if it was; how many
 	// looks have said something; and by how much what fits best by the latest of them beats every other lens, be it shifted
 	// otherwise or mirrored. That may be another one than was found last.
@@ -213,6 +237,8 @@ static void *draw(void *context)
 typedef struct {
 	bool drawn;
 	uint32_t number;
+	// How many came between the one before and this one.
+	uint32_t missed;
 	// When the camera's came; and how often the sensor had been plugged in or out by then.
 	uint32_t came_us;
 	uint32_t plugs;
@@ -250,7 +276,27 @@ static bool next_picture(Picture *picture)
 		picture->up = vec(0.0f, (float)sensor.gravity[1], (float)sensor.gravity[2]);
 		picture->plugs = sensor.plug_changes;
 	}
-	return picture->number != before;
+	if (picture->number == before)
+		return false;
+	picture->missed = before ? picture->number - before - 1 : 0;
+	return true;
+}
+
+// How far the figure is from where the net has those of their joints that it knows, metres; less than 0 if it says nothing of them.
+static float from_glance(const Player *player, const Body *body)
+{
+	Vec joint[JOINTS];
+	float off[JOINTS];
+	glance_joints(&player->glance, player->facing.turned, joint, off);
+	float sum = 0.0f;
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < JOINTS; i++) {
+		if (off[i] > GLANCE_KNOWS)
+			continue;
+		sum += vec_length(vec_sub(body->joint[i], joint[i]));
+		count++;
+	}
+	return count ? sum / (float)count : -1.0f;
 }
 
 // How far the joints that were found are from those that were drawn, metres.
@@ -412,6 +458,88 @@ static void tell(const Told *before, const Told *now)
 	tell_try(before, now);
 }
 
+// How it goes, in one line a minute, by which to tell from the log alone whether all is well: whether the pictures are kept up with, whether
+// somebody is found in them and from which side, and whether the figure is where the net has their joints.
+static void tell_minute(const Told *now)
+{
+	static struct {
+		uint32_t pictures, missed, found, glances, slowest_us;
+		uint32_t side[PLAYER_SIDES];
+		float seconds, take_us, glance_us, from;
+	} sum;
+	if (now->pictures == 1)
+		memset(&sum, 0, sizeof sum);
+	sum.pictures++;
+	sum.missed += now->missed;
+	sum.seconds += now->last_gap;
+	sum.take_us += (float)now->last_us;
+	sum.slowest_us = now->last_us > sum.slowest_us ? now->last_us : sum.slowest_us;
+	sum.found += now->found;
+	sum.side[now->side]++;
+	if (now->found && now->from_glance >= 0.0f) {
+		sum.glances++;
+		sum.glance_us += (float)now->glance_us;
+		sum.from += now->from_glance;
+	}
+	if (now->pictures != SUMMED_FIRST && now->pictures % SUMMED_EVERY != 0)
+		return;
+	const float glances = fmaxf((float)sum.glances, 1.0f);
+	app_log("player: %u pictures in %.0f s, %u more passed over; %.1f ms each, at most %.1f; joints found in %u, the net sure of them in %u, "
+		"%.1f ms a glance, the figure %.0f mm from it; seen from the front in %u, their left in %u, behind in %u, their right in %u",
+		(unsigned)sum.pictures, (double)sum.seconds, (unsigned)sum.missed, (double)(sum.take_us / (float)sum.pictures) / 1000.0,
+		(double)sum.slowest_us / 1000.0, (unsigned)sum.found, (unsigned)sum.glances, (double)(sum.glance_us / glances) / 1000.0,
+		(double)(sum.from / glances) * 1000.0, (unsigned)sum.side[PLAYER_FRONT], (unsigned)sum.side[PLAYER_LEFT_SIDE],
+		(unsigned)sum.side[PLAYER_BACK], (unsigned)sum.side[PLAYER_RIGHT_SIDE]);
+	memset(&sum, 0, sizeof sum);
+}
+
+// How long the net's last glance took, us.
+static uint32_t glance_took(void)
+{
+	uint32_t us[NET_LAYERS];
+	const uint32_t count = net_times(us);
+	uint32_t all = 0;
+	for (uint32_t i = 0; i < count; i++)
+		all += us[i];
+	return all;
+}
+
+// The net's sums are made here by other instructions than wherever its code is tested: what it says of the picture that is stored beside
+// it must be what it said of that where it learnt, or else nobody goes by it. And the log tells how long that takes.
+static void check_glance(void)
+{
+	static GlanceView view;
+	static Glance said;
+	static Glance says;
+	const char *const wrong = glance_open();
+	if (wrong)
+		app_log("player: the net can't be used: it is %s", wrong);
+	glance_stored(&view, &said);
+	uint32_t first = 0;
+	uint32_t least = UINT32_MAX;
+	for (uint32_t i = 0; i < GLANCES; i++) {
+		const uint32_t began = clock_us();
+		glance_think(&view, &says);
+		const uint32_t took = clock_us() - began;
+		first = i ? first : took;
+		least = took < least ? took : least;
+	}
+	const float apart = glance_apart(&says, &said);
+	app_check("player: the net says of a picture here what it said where it learnt", !wrong && apart < GLANCES_APART_MOST);
+	if (!wrong && !(apart < GLANCES_APART_USED)) {
+		glance_refuse("saying something else here than where it learnt");
+		app_log("player: the net says something else here than where it learnt: joints are found without it");
+	}
+	uint32_t us[NET_LAYERS];
+	const uint32_t count = net_times(us);
+	char layers[96] = "";
+	size_t used = 0;
+	for (uint32_t i = 0; i < count; i++)
+		used = put_more(layers, sizeof layers, used, " %u", (unsigned)us[i]);
+	app_log("player: it is %.3f mm off; a glance takes %u us, the first one %u; its layers%s; %u multiply-adds", (double)apart * 1000.0,
+		(unsigned)least, (unsigned)first, layers, (unsigned)net_sums());
+}
+
 static void *watch(void *context)
 {
 	(void)context;
@@ -428,6 +556,7 @@ static void *watch(void *context)
 	Told now = { .pictures = 0 };
 	player_start(&player);
 	skin_start(&skin);
+	check_glance();
 	while (!ending()) {
 		if (!next_picture(&picture)) {
 			(void)xsdk_thread_sleep(POLL_MS);
@@ -479,6 +608,15 @@ static void *watch(void *context)
 		now.take_us = smoothed(now.take_us, took);
 		now.slowest_us = took > now.slowest_us ? took : now.slowest_us;
 		now.draw_us = now.drawn ? draw_us : 0;
+		now.last_gap = (float)passed;
+		now.last_us = took;
+		now.missed = picture.missed;
+		now.passed_over += picture.missed;
+		now.side = view->side;
+		now.turned = degrees(view->body.turned);
+		// Unless it had nobody to look at in this picture.
+		now.from_glance = player.unlooked > 0.0f ? -1.0f : from_glance(&player, &view->body);
+		now.glance_us = now.from_glance < 0.0f ? 0 : glance_took();
 		now.stand = view->stand;
 		now.away = view->away;
 		now.found = view->body.found;
@@ -517,6 +655,7 @@ static void *watch(void *context)
 		told = now;
 		pthread_mutex_unlock(&lock);
 		tell(&before, &now);
+		tell_minute(&now);
 		if (now.drawn)
 			check_drawn(&now);
 	}
@@ -599,14 +738,16 @@ size_t player_watch_describe(char *text, size_t bytes)
 	for (uint32_t i = PART_NONE + 1; i < PARTS; i++)
 		parts[i - 1] = now.sight == SIGHT_OFF || now.part[i] == SURE_NOT ? '-' : now.part[i] == SURE_SEEN ? 'S' : 'g';
 	return put(text, bytes,
-		"\"from\":\"%s\",\"pictures\":%u,\"gap_us\":%u,\"take_us\":%u,\"slowest_us\":%u,\"draw_us\":%u,\"stand\":\"%s\","
-		"\"sight\":\"%s\",\"parts\":\"%s\","
+		"\"from\":\"%s\",\"pictures\":%u,\"passed_over\":%u,\"gap_us\":%u,\"take_us\":%u,\"slowest_us\":%u,\"draw_us\":%u,"
+		"\"stand\":\"%s\",\"side\":\"%s\",\"turned\":%.0f,\"glance_us\":%u,\"from_glance_mm\":%.0f,\"sight\":\"%s\",\"parts\":\"%s\","
 		"\"away\":%.2f,\"found\":%s,\"size\":%.2f,\"off\":%.2f,\"count\":%u,\"misses\":%u,\"held\":%.1f,\"say\":\"%s\",\"at\":%.2f,"
 		"\"reach\":%.2f,\"floor\":%s,\"high\":%.2f,"
 		"\"down\":%.1f,\"lean\":%.1f,\"meter_down\":%.1f,\"joints_off_mm\":%.0f,\"own\":%.2f,\"colour_us\":%u,\"lens_found\":%s,"
 		"\"lens_aside\":%.1f,\"lens_down\":%.1f,\"lens_mirrored\":%s,\"looks\":%u,\"margin\":%.2f",
-		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.gap_us, (unsigned)now.take_us,
-		(unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand), sight_found_name(now.sight), parts,
+		!any ? "nothing" : now.drawn ? "drawing" : "camera", (unsigned)now.pictures, (unsigned)now.passed_over, (unsigned)now.gap_us,
+		(unsigned)now.take_us, (unsigned)now.slowest_us, (unsigned)now.draw_us, player_stand_name(now.stand),
+		player_side_name(now.side), (double)now.turned, (unsigned)now.glance_us,
+		now.from_glance < 0.0f ? -1.0 : (double)now.from_glance * 1000.0, sight_found_name(now.sight), parts,
 		(double)now.away, now.found ? "true" : "false", (double)now.size, (double)now.off, (unsigned)now.count, (unsigned)now.misses,
 		(double)now.held, now.say ? now.say : "", (double)now.at, (double)now.reach,
 		now.floor == FLOOR_SEEN ? "true" : "false", (double)now.high, (double)now.down, (double)now.lean, (double)now.meter_down,

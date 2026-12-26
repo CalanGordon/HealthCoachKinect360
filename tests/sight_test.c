@@ -21,6 +21,7 @@
 #include "../src/scene.h"
 #include "../src/sight.h"
 #include "../src/vec.h"
+#include "sitters.h"
 
 enum {
 	TEXT = 600,
@@ -375,13 +376,14 @@ typedef struct {
 	float worst;
 } Marks;
 
-static void add_marks(Marks *marks)
+// Of the first so many parts only.
+static void add_marks(Marks *marks, uint32_t parts)
 {
 	uint32_t limbs = 0;
 	uint32_t mixed = 0;
 	for (uint32_t place = 0; place < OUTLINE_PLACES; place++) {
 		const uint32_t part = theirs[place] ? true_part(in_room(place)) : PART_NONE;
-		if (part == PART_NONE)
+		if (part == PART_NONE || part >= parts)
 			continue;
 		const uint32_t spot = player.sight.spot[place];
 		const uint32_t as = spot >= SPOT_PLAYER ? spot - SPOT_PLAYER : PARTS;
@@ -796,7 +798,7 @@ static void test_standing(void)
 		for (uint32_t i = 0; i < 4; i++)
 			box += fabsf(view.sight.box[i] - last.box[i]) / (4.0f * PICTURES);
 		if (n % MARKED == 0)
-			add_marks(&marks);
+			add_marks(&marks, PARTS);
 	}
 	uint32_t joints = 0;
 	uint32_t most = 0;
@@ -857,7 +859,7 @@ static void test_exercises(void)
 				seen += view.sight.part[part] == SURE_SEEN;
 			whole += seen == PARTS - PART_HEAD;
 			if (n % 2 == 0)
-				add_marks(&marks);
+				add_marks(&marks, PARTS);
 		}
 		const char *const name = move_get(tried[i].move)->name;
 		report(name, &marks, tried[i].right, tried[i].mixed);
@@ -1095,20 +1097,94 @@ static void test_thing(void)
 	tell(times_told(SIGHT_PERSON) + times_told(SIGHT_SOMEBODY) == 0 && view.sight.found == SIGHT_SOMETHING && named == 0, what);
 }
 
-// The left arm is out of sight from now on, and they stand as `figure` does, or as the film has them if that is NULL.
+// How much is claimed of the player's legs: their places, their joints and how sure they are.
+static uint32_t legs_claimed(void)
+{
+	uint32_t claims = count_spots(SPOT_PLAYER + PART_LEG, SPOT_PLAYER + PARTS - 1);
+	for (uint32_t part = PART_LEG; part < PARTS; part++)
+		claims += view.sight.part[part] != SURE_NOT;
+	for (uint32_t joint = JOINT_KNEE; joint < JOINTS; joint++)
+		claims += view.sight.joint[joint] != SURE_NOT;
+	return claims;
+}
+
+// Two who sit behind a table, which hides their legs, and have been there from the first. The player waves, then the other one, too,
+// and then they only sit there again.
+static void test_sitting(void)
+{
+	enum { WAVES = 75, OTHER_WAVES = 210, REST = 300, PICTURES = 450, SOON = 60, MARKED = 5 };
+	// What is higher than this is above their laps, metres.
+	static const float LAPS = 0.64f;
+	static bool others[OUTLINE_PLACES];
+	char what[TEXT];
+	Marks marks = { .worst = 0.0f };
+	uint32_t before = 0;
+	uint32_t legs = 0;
+	uint32_t beside = 0;
+	uint32_t found = 0;
+	uint32_t strange = 0;
+	start();
+	sitters_room(&film.scene);
+	film.scene.other_shown = others;
+	for (uint32_t n = 0; n < PICTURES; n++) {
+		Pose pose;
+		Skeleton figure;
+		sitters_two(&film.scene, (float)n / 30.0f, (Waves){ WAVES / 30.0f, REST / 30.0f },
+			(Waves){ OTHER_WAVES / 30.0f, REST / 30.0f }, 0.0f, &pose);
+		figure_solve(&pose, &figure);
+		if (n == WAVES)
+			forget();
+		hold(&figure, false);
+		before += n < WAVES && !says_nothing();
+		legs += legs_claimed();
+		if (n < WAVES + SOON || n % MARKED)
+			continue;
+		add_marks(&marks, PART_LEG);
+		for (uint32_t place = 0; n >= OTHER_WAVES + SOON && place < OUTLINE_PLACES; place++) {
+			const bool told_so = player.sight.spot[place] == SPOT_OTHER;
+			const bool above = others[place] && in_room(place).y > LAPS;
+			beside += above;
+			found += above && told_so;
+			strange += told_so && !others[place];
+		}
+	}
+	(void)put(what, sizeof what, "two who sit behind a table: something is said of them in %u pictures of the %u before they move; one "
+		"waves: %s; %.1f m away, not %.1f", (unsigned)before, (unsigned)WAVES, what_was_told(), (double)view.sight.away,
+		(double)film.scene.away);
+	tell(before == 0 && first_told(SIGHT_PERSON) <= SOON && times_told(SIGHT_PERSON) + SOON >= PICTURES - WAVES &&
+		view.sight.found == SIGHT_PERSON && fabsf(view.sight.away - film.scene.away) < 0.3f, what);
+	report("Sitting", &marks, 80.0f, 2.0f);
+	(void)put(what, sizeof what, "of the legs that nobody can see %u things are claimed", (unsigned)legs);
+	tell(legs == 0, what);
+	const uint32_t from = OTHER_WAVES - WAVES;
+	(void)put(what, sizeof what, "the other one waves from the %uth picture on and is told of from the %uth to the %uth, by %.0f of 100 "
+		"of their places, and as many as %.0f of 100 that aren't theirs", (unsigned)from, (unsigned)told.other_first,
+		(unsigned)told.other_last, (double)percent(found, beside), (double)percent(strange, beside));
+	tell(told.other_first > from && told.other_first <= from + SOON && told.other_last == told.pictures &&
+		percent(found, beside) >= 80.0f && percent(strange, beside) <= 10.0f, what);
+}
+
+// The left arm is out of sight from now on, and they stand as the film has them; or as `figure` does, behind whose back only the hand is
+// out of sight for certain: the elbow may be told to be seen, but only where it is.
 static void arm_is_guessed(const char *how, const Skeleton *figure)
 {
 	enum { PICTURES = 60, SOON = 45 };
+	const uint32_t elbow = JOINT_ELBOW + LEFT;
 	char what[TEXT];
 	uint32_t last = 0;
 	uint32_t others = 0;
+	float astray = 0.0f;
 	for (uint32_t n = 1; n <= PICTURES; n++) {
 		if (figure)
 			hold(figure, true);
 		else
 			run(1);
 		const SightSure *const part = view.sight.part;
-		last = part[PART_ARM + LEFT] == SURE_SEEN ? n : last;
+		last = (figure ? view.sight.joint[JOINT_HAND + LEFT] : part[PART_ARM + LEFT]) == SURE_SEEN ? n : last;
+		float x;
+		float y;
+		if (n > SOON && view.sight.joint[elbow] == SURE_SEEN && on_picture(truth[elbow], &x, &y))
+			astray = fmaxf(astray, hypotf(view.sight.x[elbow] - x, view.sight.y[elbow] - y));
 		others += part[PART_HEAD] != SURE_SEEN || part[PART_TRUNK] != SURE_SEEN || part[PART_ARM + RIGHT] != SURE_SEEN ||
 			part[PART_LEG + RIGHT] != SURE_SEEN;
 	}
@@ -1116,11 +1192,11 @@ static void arm_is_guessed(const char *how, const Skeleton *figure)
 	for (uint32_t i = 0; i < OUTLINE_PLACES; i++)
 		places += theirs[i] && true_part(in_room(i)) == PART_ARM + LEFT;
 	const uint32_t taken = count_spots(SPOT_PLAYER + PART_ARM + LEFT, SPOT_PLAYER + PART_ARM + LEFT);
-	(void)put(what, sizeof what, "the left arm %s was last told to be seen in picture %u of %u; elbow %.2f and hand %.2f seen, "
-		"%u places of it show and %u are taken for it; head, body and right side weren't all seen in %u", how, (unsigned)last,
-		(unsigned)PICTURES, (double)player.sight.sure[JOINT_ELBOW + LEFT], (double)player.sight.sure[JOINT_HAND + LEFT],
-		(unsigned)places, (unsigned)taken, (unsigned)others);
-	tell(last <= SOON && others <= 5 && view.sight.found == SIGHT_PERSON, what);
+	(void)put(what, sizeof what, "the left %s was last told to be seen in picture %u of %u; elbow %.2f and hand %.2f seen, the elbow up to "
+		"%.1f dots from where it is while it is told to be; %u places of the arm show and %u are taken for it; head, body and right side "
+		"weren't all seen in %u", how, (unsigned)last, (unsigned)PICTURES, (double)player.sight.sure[elbow],
+		(double)player.sight.sure[JOINT_HAND + LEFT], (double)astray, (unsigned)places, (unsigned)taken, (unsigned)others);
+	tell(last <= SOON && astray < 5.5f && others <= 5 && view.sight.found == SIGHT_PERSON, what);
 }
 
 static void test_arm_hidden(void)
@@ -1133,7 +1209,7 @@ static void test_arm_hidden(void)
 	run(KNOWN);
 	check(view.sight.part[PART_ARM + LEFT] == SURE_SEEN, "the left arm beside an open door is seen");
 	go_to(-0.47f, film.scene.away, 30);
-	arm_is_guessed("behind an open door", NULL);
+	arm_is_guessed("arm behind an open door", NULL);
 
 	start();
 	run(20);
@@ -1148,7 +1224,7 @@ static void test_arm_hidden(void)
 		figure_between(&before, &behind, ease((float)i / 15.0f), &between);
 		hold(&between, true);
 	}
-	arm_is_guessed("behind the back", &behind);
+	arm_is_guessed("hand behind the back", &behind);
 }
 
 // A place that says nothing for a picture or two stays what it was, and is dark in the third.
@@ -1206,6 +1282,7 @@ int main(void)
 	test_covered();
 	test_somebody_else();
 	test_thing();
+	test_sitting();
 	test_arm_hidden();
 	test_half_out();
 	test_held();

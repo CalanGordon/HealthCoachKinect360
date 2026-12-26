@@ -602,7 +602,7 @@ const uint8_t mirror_bones[MIRROR_BONES][2] = {
 // How strongly a joint shows: what the sensor doesn't see is only supposed.
 static float strong(const Body *body, uint32_t joint)
 {
-	return joint < JOINT_SHOULDER ? 1.0f : 0.25f + 0.75f * fminf(body->seen[joint] * 2.0f, 1.0f);
+	return joint < JOINT_SHOULDER ? 1.0f : 0.25f + 0.75f * fminf(body->sure[joint] * 2.0f, 1.0f);
 }
 
 void mirror_draw_bones(DrawList *list, const Body *body, const MirrorView *view, float width, uint32_t argb)

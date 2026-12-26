@@ -20,6 +20,7 @@
 #include "../src/draw.h"
 #include "../src/figure.h"
 #include "../src/follow.h"
+#include "../src/glance.h"
 #include "../src/moves.h"
 #include "../src/outline.h"
 #include "../src/put.h"
@@ -27,6 +28,8 @@
 #include "../src/scene.h"
 #include "../src/vec.h"
 #include "picture.h"
+#include "pretend.h"
+#include "sitters.h"
 
 // What the tracker must reach: the share of the pictures in which a joint is within 10 cm of the true one, at exercises on
 // the feet and on the mat; the share in which the player is found; and how far off the floor may be, metres.
@@ -137,6 +140,8 @@ static const struct {
 enum { GROUPS = sizeof groups / sizeof groups[0] };
 
 static const char *folder;
+// What the figure goes by.
+static GlanceKind told_by;
 // Only every so many of the films are played.
 static uint32_t every = 1;
 // All the films' results, in memory that the processes share.
@@ -149,6 +154,9 @@ static uint16_t mm[OUTLINE_PLACES];
 static bool player[OUTLINE_PLACES];
 static Vec truth[JOINTS];
 static Outline outline;
+static GlanceView view;
+static Glance glance;
+static Facing facing;
 static Follower follower;
 static Reps reps;
 
@@ -440,6 +448,8 @@ static void play(uint32_t number, Film *film)
 	float most_off = 0.0f;
 	outline_start(&outline);
 	follow_start(&follower);
+	facing_start(&facing);
+	pretend_start(told_by, number + 1);
 	reps_start(&reps, id, side);
 	for (uint32_t i = 0; i < film->pictures; i++) {
 		const float over = ease(((float)i - STANDING) / GOING_OVER);
@@ -466,8 +476,15 @@ static void play(uint32_t number, Film *film)
 		// By the time this process has had, as the other tests run beside it.
 		const double start = microseconds(CLOCK_PROCESS_CPUTIME_ID);
 		(void)outline_take(&outline, mm, scene_up(&scene));
+		const bool told = told_by != GLANCE_NONE && glance_look(&outline, &view);
+		if (told) {
+			pretend_see(truth, scene.tall);
+			glance_think(&view, &glance);
+			facing_take(&facing, &glance, 1.0f / RATE);
+		}
 		const double half_way = microseconds(CLOCK_PROCESS_CPUTIME_ID);
-		const bool found = follow_take(&follower, &outline, tries, i < STANDING ? 0 : TRIES, 1.0f / RATE);
+		const bool found = follow_take(&follower, &outline, told ? &glance : NULL, told ? &facing : NULL, tries, i < STANDING ? 0 : TRIES,
+			1.0f / RATE);
 		const double end = microseconds(CLOCK_PROCESS_CPUTIME_ID);
 		film->outline_us += half_way - start;
 		film->follow_us += end - half_way;
@@ -739,6 +756,42 @@ static void conclude(bool ended_well, double seconds)
 	app_check(what, played > 0 && total.floor <= FLOOR_MOST);
 }
 
+// What the tracker takes while it looks for heads: before two who sit behind a table, and wave after five seconds.
+static void time_sitters(void)
+{
+	enum { STILL, WAVING, TIMES, PICTURES = 5 * RATE };
+	static const char *const names[TIMES] = { "who only sit there", "who wave" };
+	scene_usual(&scene);
+	sitters_room(&scene);
+	outline_start(&outline);
+	follow_start(&follower);
+	for (uint32_t time = 0; time < TIMES; time++) {
+		double outline_us = 0.0;
+		double follow_us = 0.0;
+		double longest_us = 0.0;
+		for (uint32_t i = 0; i < PICTURES; i++) {
+			Pose pose;
+			Skeleton figure;
+			Skeleton placed;
+			sitters_two(&scene, (float)(time * PICTURES + i) / RATE, (Waves){ 5.0f, 60.0f }, (Waves){ 5.3f, 60.0f }, 0.0f, &pose);
+			figure_solve(&pose, &figure);
+			scene_place(&scene, &figure, &placed);
+			scene.seed = time * PICTURES + i + 1;
+			scene_see(&scene, &placed, mm, NULL);
+			const double start = microseconds(CLOCK_PROCESS_CPUTIME_ID);
+			(void)outline_take(&outline, mm, scene_up(&scene));
+			const double half_way = microseconds(CLOCK_PROCESS_CPUTIME_ID);
+			(void)follow_take(&follower, &outline, NULL, NULL, NULL, 0, 1.0f / RATE);
+			const double end = microseconds(CLOCK_PROCESS_CPUTIME_ID);
+			outline_us += half_way - start;
+			follow_us += end - half_way;
+			longest_us = fmax(longest_us, half_way - start);
+		}
+		app_log("us a picture of two %s: outline_take %.0f, %.0f at most, follow_take %.0f", names[time], outline_us / PICTURES,
+			longest_us, follow_us / PICTURES);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2 || argc > 3) {
@@ -746,6 +799,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	folder = argv[1];
+	told_by = glance_kind(GLANCE_NONE);
 	every = argc > 2 ? (uint32_t)atoi(argv[2]) : 1;
 	every = every ? every : 1;
 	films = mmap(NULL, FILMS * sizeof(Film), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -778,6 +832,7 @@ int main(int argc, char **argv)
 	print_joints();
 	print_reps();
 	conclude(ended_well, seconds);
+	time_sitters();
 	app_log_checks();
 	uint32_t passed;
 	uint32_t failed;

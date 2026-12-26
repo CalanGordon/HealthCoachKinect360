@@ -50,7 +50,7 @@ static const Want wants[MOVES][WANTS_MAX] = {
 	[MOVE_KNEE_PUSH_UP] = { { WANT_RESTS, SIGN_HIPS_HIGH, 0.12f, "Lift your hips, too" },
 		{ WANT_GOES, SIGN_CHEST_HIGH, 0.56f, "Go a little lower" } },
 	[MOVE_BRIDGE] = { { WANT_GOES, SIGN_HIPS_HIGH, 0.56f, "Push your hips up higher" } },
-	[MOVE_CALF_RAISE] = { { WANT_GOES, SIGN_FEET_HIGH, 0.35f, "Higher onto your toes" } },
+	[MOVE_CALF_RAISE] = { { WANT_GOES, SIGN_FEET_HIGH, 0.28f, "Higher onto your toes" } },
 	[MOVE_SIDE_LEG] = { { WANT_NOT_ABOVE, SIGN_LEAN_ASIDE, 15.0f, "Stand tall, don't lean" },
 		{ WANT_GOES, SIGN_LEG_OUT, 0.55f, "Lift your leg higher" } },
 
@@ -73,9 +73,11 @@ static const Want wants[MOVES][WANTS_MAX] = {
 		{ WANT_NOT_BELOW, SIGN_HIPS_HIGH, 0.12f, "Lift your hips" },
 		{ WANT_ABOUT, SIGN_FOLD, 30.0f, "Keep your body in one line" } },
 	[MOVE_ARM_CIRCLES] = { { WANT_GOES, SIGN_ARM_BOTH, 0.60f, "Arms up to your shoulders" } },
-	[MOVE_TWIST] = { { WANT_GOES, SIGN_TURN, 0.45f, "Turn a little farther" } },
+	// The shoulders are found to turn about 4 tenths as far as they do.
+	[MOVE_TWIST] = { { WANT_GOES, SIGN_TURN, 0.25f, "Turn a little farther" } },
+	// The head is found to tip about 6 tenths as far as it does.
 	[MOVE_NECK] = { { WANT_NOT_ABOVE, SIGN_LEAN_ASIDE, 7.0f, "Keep your shoulders level" },
-		{ WANT_GOES, SIGN_HEAD_ASIDE, 0.50f, "Tip your head a little more" } },
+		{ WANT_GOES, SIGN_HEAD_ASIDE, 0.30f, "Tip your head a little more" } },
 	[MOVE_CHEST] = { { WANT_GOES, SIGN_HANDS_WIDE, 0.60f, "Open your arms wider" },
 		{ WANT_GOES, SIGN_ARM_BOTH, 0.60f, "Arms up to your shoulders" } },
 	[MOVE_SIDE_REACH] = { { WANT_GOES, SIGN_ARM_ONE, 0.60f, "Reach over your head" },

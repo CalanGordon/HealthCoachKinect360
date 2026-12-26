@@ -298,6 +298,14 @@ static ViewWords words_of_seen(const Coach *coach)
 		[PLAYER_FEET_OUT] = "Feet out of view: step back",
 		[PLAYER_LOOKS_LOW] = "Tilt the Kinect up",
 		[PLAYER_LOOKS_HIGH] = "Tilt the Kinect down",
+		[PLAYER_SITS] = "Stand up, step back",
+		[PLAYER_LEGS_HIDDEN] = "Something hides your legs",
+	};
+	static const char *const from[PLAYER_SIDES] = {
+		[PLAYER_FRONT] = "From the front",
+		[PLAYER_LEFT_SIDE] = "From the left",
+		[PLAYER_BACK] = "From behind",
+		[PLAYER_RIGHT_SIDE] = "From the right",
 	};
 	if (still_starting(coach))
 		return words_of_none(coach);
@@ -306,7 +314,8 @@ static ViewWords words_of_seen(const Coach *coach)
 	const bool there = sight->found == SIGHT_SOMEBODY || sight->found == SIGHT_PERSON;
 	ViewWords said = { .then = words[sight->found].then, .what_argb = there ? UI_TEXT : UI_SOFT, .then_argb = UI_SOFT };
 	if (there && sight->away > 0.0f)
-		(void)put(said.what, sizeof said.what, "%s, %.1f m", words[sight->found].what, (double)sight->away);
+		(void)put(said.what, sizeof said.what, "%s, %.1f m",
+			sight->found == SIGHT_PERSON && from[seen->side] ? from[seen->side] : words[sight->found].what, (double)sight->away);
 	else
 		(void)put(said.what, sizeof said.what, "%s", words[sight->found].what);
 	if (there && amiss[seen->stand]) {
@@ -574,6 +583,10 @@ static const char *stand_hint(PlayerStand stand)
 		return "Tilt the Kinect up";
 	case PLAYER_LOOKS_HIGH:
 		return "Tilt the Kinect down";
+	case PLAYER_SITS:
+		return "Stand up, step back";
+	case PLAYER_LEGS_HIDDEN:
+		return "Something hides your legs";
 	case PLAYER_FAR:
 		return "Come a little closer";
 	case PLAYER_ASIDE:
@@ -1101,6 +1114,19 @@ static void draw_map(const Coach *coach, DrawList *list, float x, float y, float
 	const float at_y = y + fminf(seen->away, 4.6f) * scale;
 	const uint32_t ink = well ? UI_GOOD : UI_WARN;
 	draw_glow(list, at_x, at_y, 34.0f, 1.0f, argb_fade(ink, 0.6f));
+	if (seen->side != PLAYER_ANY_SIDE) {
+		// A nose, to where they look.
+		static const char *const faces[PLAYER_SIDES] = {
+			[PLAYER_FRONT] = "Facing the Kinect",
+			[PLAYER_LEFT_SIDE] = "Left side to the Kinect",
+			[PLAYER_BACK] = "Back to the Kinect",
+			[PLAYER_RIGHT_SIDE] = "Right side to the Kinect",
+		};
+		const float to_x = sinf(seen->body.turned);
+		const float to_y = -cosf(seen->body.turned);
+		draw_line(list, at_x + 6.0f * to_x, at_y + 6.0f * to_y, at_x + 19.0f * to_x, at_y + 19.0f * to_y, 6.0f, UI_TEXT);
+		(void)draw_text(list, FONT_SMALL, x, y + 4.86f * scale, DRAW_CENTRE, UI_SOFT, faces[seen->side]);
+	}
 	draw_disc(list, at_x, at_y, 10.0f, UI_TEXT);
 	draw_disc(list, at_x, at_y, 7.0f, ink);
 }
@@ -1114,6 +1140,8 @@ static const char *const stands[PLAYER_STANDS] = {
 	[PLAYER_FEET_OUT] = "It can't see your feet. Take a step back.",
 	[PLAYER_LOOKS_LOW] = "It can't see your head. Tilt the Kinect up a little.",
 	[PLAYER_LOOKS_HIGH] = "It can't see your feet. Tilt the Kinect down a little.",
+	[PLAYER_SITS] = "Stand up and step back, so it can see all of you.",
+	[PLAYER_LEGS_HIDDEN] = "Something hides your legs. Move it aside, or step out from behind it.",
 	[PLAYER_WELL] = "That's a good spot. Do a few squats: it counts them.",
 };
 
@@ -1184,8 +1212,8 @@ static void draw_found(const Coach *coach, DrawList *list)
 	(void)put(text, sizeof text, "%u %s", (unsigned)coach->reps, several(coach->reps, "squat", "squats"));
 	(void)draw_text(list, FONT_HEAD, UI_RIGHT, 508.0f, DRAW_RIGHT, argb_mix(UI_TEXT, UI_GOOD, fresh), text);
 	draw_missing(coach, list, coach->input.link_on
-		? "Near is bright and far is dark. Solid lines are seen, dotted ones guessed. A picture leaves the console only if your Mac asks for one."
-		: "Near is bright and far is dark. Solid lines are seen, dotted ones guessed. No picture is kept or sent.");
+		? "Near is bright and far is dark. Bright lines are seen, faint ones guessed. A picture leaves the console only if your Mac asks for one."
+		: "Near is bright and far is dark. Bright lines are seen, faint ones guessed. No picture is kept or sent.");
 	static const UiHint hints[] = { { UI_A, "Show the mirror" }, { UI_X, "Count from zero" }, { UI_Y, "Look at the room again" },
 		{ UI_B, "Back" } };
 	(void)draw_hints(coach, list, hints, sizeof hints / sizeof hints[0]);

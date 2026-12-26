@@ -60,7 +60,7 @@ void film_show(Film *film, MoveId move, int side)
 	if (film->move == move && film->side == side)
 		return;
 	film->before = film->now;
-	film->turned_before = film->scene.turned;
+	film->turned_before = film->scene.turned - film->faces;
 	film->over = lies(move) != lies(film->move) ? DOWN_SECONDS : OVER_SECONDS;
 	film->move = move;
 	film->side = side;
@@ -98,7 +98,7 @@ void film_step(Film *film, double passed, Skeleton *placed)
 		figure_between(&film->before, &there, over, &film->now);
 	else
 		film->now = there;
-	film->scene.turned = film->turned_before + (turned_at(film->move, film->side) - film->turned_before) * over;
+	film->scene.turned = film->faces + film->turned_before + (turned_at(film->move, film->side) - film->turned_before) * over;
 	film->there += passed;
 	Scene sways = film->scene;
 	sways.away += SWAYS_AWAY * (float)sin(AWAY_FAST * film->there);

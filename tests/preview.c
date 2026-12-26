@@ -22,6 +22,7 @@
 #include "../src/put.h"
 #include "../src/skin.h"
 #include "picture.h"
+#include "sitters.h"
 
 static DrawList list;
 static Picture picture;
@@ -115,10 +116,25 @@ static Player player;
 static PlayerView view;
 // Whether the pictures say nothing, as a sensor's first ones do, or with something over its lens.
 static bool dark;
+// Whether two who sit behind a table and wave are there instead, and for how many pictures they have been.
+static bool sitting;
+static uint32_t sat;
 // And in their own colours, if `coloured`.
 static bool coloured;
 static SceneEye eye;
 static Skin skin;
+
+static void see_sitting(uint16_t mm[OUTLINE_PLACES], Skeleton *placed)
+{
+	const float seconds = (float)sat++ / 30.0f;
+	Pose pose;
+	Skeleton figure;
+	sitters_two(&film.scene, seconds, (Waves){ 1.0f, 60.0f }, (Waves){ 1.3f, 60.0f }, 0.0f, &pose);
+	figure_solve(&pose, &figure);
+	scene_place(&film.scene, &figure, placed);
+	film.scene.seed = ++film.pictures;
+	scene_see(&film.scene, placed, mm, NULL);
+}
 
 // The Kinect's next picture.
 static void see(const CoachOutput *output)
@@ -128,7 +144,10 @@ static void see(const CoachOutput *output)
 	Skeleton placed;
 	player_set(&player, &output->task);
 	film_show(&film, output->task.move, output->task.side);
-	film_next(&film, 1.0 / 30.0, mm, &placed);
+	if (sitting)
+		see_sitting(mm, &placed);
+	else
+		film_next(&film, 1.0 / 30.0, mm, &placed);
 	if (dark)
 		memset(mm, 0, sizeof mm);
 	player_take(&player, mm, scene_up(&film.scene), 1.0f / 30.0f, &view);
@@ -410,6 +429,33 @@ static void seen(void)
 	order("start", "full-body", 0.5);
 	order("step", "5", 7.0);
 	shoot("seen-24-squats-looks-down");
+	// Seen from their left side and from behind, in what people wear.
+	static const struct {
+		const char *kinect, *squats;
+		float turned;
+		uint32_t dress;
+	} sides[] = {
+		{ "seen-25-kinect-left-side", "seen-26-squats-left-side", 0.5f * 3.14159265f, 4 },
+		{ "seen-27-kinect-behind", "seen-28-squats-behind", 3.14159265f, 7 },
+		{ "seen-29-kinect-half-right", "seen-30-squats-half-right", -0.25f * 3.14159265f, 11 },
+	};
+	for (uint32_t i = 0; i < sizeof sides / sizeof *sides; i++) {
+		film_start(&film);
+		player_start(&player);
+		scene_dress(&film.scene, sides[i].dress);
+		order("screen", "home", 0.5);
+		order("screen", "kinect", 1.5);
+		// They are seen to turn, as anybody is who doesn't come in backwards.
+		for (uint32_t k = 1; k <= 25; k++) {
+			film.faces = sides[i].turned * (float)k / 25.0f;
+			order("screen", "kinect", 0.04);
+		}
+		order("screen", "kinect", 3.5);
+		shoot(sides[i].kinect);
+		order("start", "full-body", 0.5);
+		order("step", "5", 7.0);
+		shoot(sides[i].squats);
+	}
 	film_start(&film);
 	player_start(&player);
 }
@@ -507,6 +553,18 @@ static void viewed(void)
 	shoot("view-20-arms-furnished");
 	order("step", "9", 6.0);
 	shoot("view-21-lunges-furnished");
+	// Two who sit behind a table, on the page and in the corner.
+	film_start(&film);
+	sitters_room(&film.scene);
+	player_start(&player);
+	sitting = true;
+	order("screen", "kinect", 0.3);
+	pass(4.0);
+	shoot("view-30-kinect-sitting");
+	order("start", "full-body", 0.5);
+	order("step", "5", 2.0);
+	shoot("view-31-squats-sitting");
+	sitting = false;
 	film_start(&film);
 	// The first pictures after the camera's start, in which there is nothing; and something over the lens.
 	player_start(&player);

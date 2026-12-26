@@ -1,0 +1,12 @@
+What finds the player's joints in the Kinect's picture (data/glance.bin, which is part of default.xex) was learnt from people that this
+repository's own programs draw, and from depth pictures of real people out of
+
+  ITOP Dataset, version 1.0
+  Albert Haque, Boya Peng, Zelun Luo, Alexandre Alahi, Serena Yeung, Li Fei-Fei (Stanford University)
+  "Towards Viewpoint Invariant 3D Human Pose Estimation", European Conference on Computer Vision, 2016
+  https://zenodo.org/records/3932973
+  Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+
+They were changed for that: only the side view's pictures were used, made smaller, turned the right way round, each person cut out and their
+distances and joints put right where they were off (tools/people.py and tools/people.c say how). None of the set's pictures is in this
+repository or in the app. Its authors have nothing to do with the app.

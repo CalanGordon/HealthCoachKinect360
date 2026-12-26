@@ -36,7 +36,7 @@ static const float FLOOR_BELOW = 0.15f;
 // A joint counts as seen from the one on, and no longer from the other down: where less than this holds it, the tracker draws it
 // to where it supposes it (src/follow.c).
 static const float SURE_FROM = 0.50f;
-static const float SURE_TO = 0.35f;
+static const float SURE_TO = 0.45f;
 static const float SURE_SHARE = 0.25f;
 // And a limb only while so much of it shows, a quarter of an arm: m² on somebody of 1.75 m. One that is hidden the tracker supposes
 // at the trunk's edge, and takes a few places of that for it.
@@ -185,6 +185,15 @@ static inline void settle_places(SightMaker *maker, uint32_t place, Eight first,
 	eight_store(last | (last_before & sixteen_last_which(held)), &maker->mm[place + 8]);
 }
 
+// Of whoever sits the legs aren't told: a table hides them, or they lie before the trunk.
+static void drop_legs(uint8_t part[DEPTH_COLUMNS])
+{
+	for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
+		const Sixteen its = sixteen_load(&part[column]);
+		sixteen_store(sixteen_pick(sixteen_more(sixteen_all(PART_LEG), its), its, sixteen_all(PART_NONE)), &part[column]);
+	}
+}
+
 // Goes through the whole picture so; `named` if the player's parts are told apart.
 static void settle_all(SightMaker *maker, const uint16_t mm[OUTLINE_PLACES], const Outline *outline, const Follower *follower,
 	bool named)
@@ -197,6 +206,8 @@ static void settle_all(SightMaker *maker, const uint16_t mm[OUTLINE_PLACES], con
 	for (uint32_t row = 0; row < DEPTH_ROWS; row++) {
 		if (named)
 			follow_parts(follower, row, part);
+		if (named && outline->sits)
+			drop_legs(part);
 		for (uint32_t column = 0; column < DEPTH_COLUMNS; column += 16) {
 			const uint32_t place = row * DEPTH_COLUMNS + column;
 			settle_places(maker, place, eight_load_loose(&mm[place]), eight_load_loose(&mm[place + 8]),
@@ -383,7 +394,7 @@ static void place_joints(SightMaker *maker, const Outline *outline, const Follow
 	for (uint32_t i = 0; i < JOINTS; i++) {
 		const uint32_t limb = limb_of(i);
 		// The spine's own hold no points themselves.
-		const float seen = body->seen[i == JOINT_HIPS || i == JOINT_WAIST ? JOINT_CHEST : i];
+		const float seen = body->sure[i == JOINT_HIPS || i == JOINT_WAIST ? JOINT_CHEST : i];
 		// Where the figure was only just begun nobody has measured yet how well it is held.
 		const float target = !followed ? 0.0f : follower->settled == 0 ? maker->sure[i] : seen;
 		maker->sure[i] += SURE_SHARE * (target - maker->sure[i]);
@@ -396,7 +407,8 @@ static void place_joints(SightMaker *maker, const Outline *outline, const Follow
 		sight->x[i] = (float)DEPTH_COLUMNS - 0.5f - column;
 		sight->y[i] = row + 0.5f;
 		const bool seen_well = within && maker->shown[i] && (limb == PART_NONE || maker->enough[limb]);
-		sight->joint[i] = !named || far < 0.05f ? SURE_NOT : seen_well ? SURE_SEEN : SURE_GUESSED;
+		const bool told = named && far >= 0.05f && !(outline->sits && limb >= PART_LEG);
+		sight->joint[i] = !told ? SURE_NOT : seen_well ? SURE_SEEN : SURE_GUESSED;
 	}
 	sight->part[PART_NONE] = SURE_NOT;
 	sight->part[PART_HEAD] = sight->joint[JOINT_HEAD];
@@ -519,7 +531,6 @@ static void draw_bar(DrawList *list, const float line[4], float width, uint32_t 
 
 static void draw_bones(DrawList *list, const Sight *sight, float left, float top, float scale, float thick)
 {
-	enum { DOTS = 5 };
 	static const uint32_t ink = 0xFFFFFFFF;
 	static const uint32_t rim = 0xFF0D1320;
 	float lines[MIRROR_BONES][4];
@@ -534,15 +545,14 @@ static void draw_bones(DrawList *list, const Sight *sight, float left, float top
 		if (sure[i] == SURE_SEEN)
 			draw_bar(list, lines[i], thick + 2.0f, rim);
 	}
+	// What is only supposed is thin and faint, and without joints: a row of dots would look like more joints than anybody has.
+	for (uint32_t i = 0; i < MIRROR_BONES; i++) {
+		if (sure[i] == SURE_GUESSED)
+			draw_bar(list, lines[i], fmaxf(thick * 0.6f, 1.0f), argb_fade(ink, 0.45f));
+	}
 	for (uint32_t i = 0; i < MIRROR_BONES; i++) {
 		if (sure[i] == SURE_SEEN)
 			draw_bar(list, lines[i], thick, ink);
-		for (uint32_t k = 0; k < DOTS && sure[i] == SURE_GUESSED; k++) {
-			const float share = ((float)k + 0.5f) / DOTS;
-			draw_rect(list, roundf(lines[i][0] + (lines[i][2] - lines[i][0]) * share - thick * 0.5f),
-				roundf(lines[i][1] + (lines[i][3] - lines[i][1]) * share - thick * 0.5f), roundf(thick), roundf(thick),
-				argb_fade(ink, 0.60f), argb_fade(ink, 0.60f));
-		}
 	}
 	// The spine's own joints and the toes would only crowd the picture.
 	for (uint32_t i = JOINT_HEAD; i < JOINT_TOE; i++) {

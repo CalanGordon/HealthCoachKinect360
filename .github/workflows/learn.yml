@@ -1,0 +1,149 @@
+name: Learn
+
+# Makes the net that finds the player's joints (data/glance.bin) once more from nothing: draws people (tools/crowd.c, tools/learn_near.c), makes
+# samples of real ones (tools/people.py, tools/people.c), and teaches the net by them (tools/learn.py, whose top says how, and what it came to).
+#
+# Started by hand only, and rarely: it takes some seven machines for up to five hours. It changes nothing: the net is left as the artifact
+# "glance". Whoever finds the tables at the end of the job "Learn" better than those in tools/learn.py puts its two files into data/, and
+# tests/glance_test.c then holds the app to them. What it learns is never twice the same to the last digit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      drawn:
+        description: Drawn people from each of 20 processors
+        default: '150000'
+      near:
+        description: And near a low sensor, in loose clothes, their legs together
+        default: '35000'
+      pictures:
+        description: Pictures to learn from, millions, each counted as often as it is shown
+        default: '22'
+      shape:
+        description: The net's layers
+        default: 16k3s2 32k3s2 32k3 64k3s2 64k3 64k3 80k3s2 full256
+
+permissions:
+  contents: read
+
+concurrency:
+  group: learn
+  cancel-in-progress: false
+
+env:
+  FAST: -std=gnu17 -O3 -fno-math-errno -ffinite-math-only -fno-signed-zeros -fno-trapping-math -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -Wa,-I,data
+
+jobs:
+  crowd:
+    name: Draw people ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          set -eu
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          sh tools/crowd.sh /tmp/crowd
+          sed -e 's/tools\/crowd\.c /tools\/learn_near.c /' -e 's/tools\/crowd_film\.c //' tools/crowd.sh > tools/near.sh
+          sh tools/near.sh /tmp/near
+          mkdir -p /tmp/drawn /tmp/kept
+          for i in 1 2 3 4; do
+            { /tmp/crowd ${{ matrix.part }}$i ${{ inputs.drawn }} /tmp/drawn/drawn-${{ matrix.part }}$i.bin
+              /tmp/near ${{ matrix.part }}$i ${{ inputs.near }} /tmp/drawn/near-${{ matrix.part }}$i.bin; } &
+          done
+          wait
+          # Others, only to see how good the net is.
+          if [ ${{ matrix.part }} = 1 ]; then
+            for i in 1 2; do
+              /tmp/crowd 90$i 6000 /tmp/kept/drawn-$i.bin &
+              /tmp/near 90$i 3000 /tmp/kept/up-$i.bin up &
+              /tmp/near 91$i 3000 /tmp/kept/level-$i.bin level &
+            done
+            wait
+          fi
+          # A program that fell over leaves too little.
+          [ "$(cat /tmp/drawn/* | wc -c)" = $((4 * (${{ inputs.drawn }} + ${{ inputs.near }}) * 12632)) ]
+      - uses: actions/upload-artifact@v4
+        with: { name: 'drawn-${{ matrix.part }}', path: /tmp/drawn, retention-days: 3, compression-level: 1 }
+      - uses: actions/upload-artifact@v4
+        if: matrix.part == 1
+        with: { name: kept, path: /tmp/kept, retention-days: 3, compression-level: 1 }
+
+  people:
+    name: Fetch real people
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        id: set
+        with: { path: /tmp/itop, key: itop-side-3932973 }
+      - name: Fetch the set
+        if: steps.set.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          mkdir -p /tmp/itop; cd /tmp/itop
+          cat > sums <<'SUMS'
+          65f431c9f7540db6118d99bc9bae7576  ITOP_side_test_depth_map.h5.gz
+          7205b0ba47f76892742ded774754d7a1  ITOP_side_test_labels.h5.gz
+          80736f716b0e83f7cc73ec85bb13effc  ITOP_side_train_depth_map.h5.gz
+          e62a67678d5cddc13e07cfdd1eb0a176  ITOP_side_train_labels.h5.gz
+          SUMS
+          awk '{ print "url = \"https://zenodo.org/api/records/3932973/files/" $2 "/content\"\noutput = \"" $2 "\"" }' sums > urls
+          curl -fsSL -C - --connect-timeout 20 --max-time 3000 --retry 8 --retry-all-errors --retry-delay 5 --parallel --parallel-max 2 -K urls
+          md5sum -c sums
+      - name: Make samples of them
+        run: |
+          set -eu
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install numpy h5py
+          /tmp/v/bin/python tools/people.py films /tmp/itop /tmp/films
+          gcc $FAST -o /tmp/people tools/people.c tools/sample.c src/player.c src/depth.c src/outline.c src/follow.c src/touch.c src/mirror.c src/sight.c \
+            src/reps.c src/form.c src/moves.c src/figure.c src/draw.c src/put.c src/glance.c src/facing.c src/net.c src/think.c src/heads.c src/glance_data.S -lm
+          mkdir -p /tmp/one /tmp/more /tmp/real
+          ls /tmp/films/*.film | xargs -P 4 -I{} sh -c '/tmp/people samples {} /tmp/one/$(basename {} .film) /tmp/more/$(basename {} .film)' | sort
+          # Two people to choose between nets by, and the set's own four of the test only for the last report.
+          cat /tmp/one/train-07 /tmp/one/train-13 > /tmp/real/real-choose.samples
+          rm /tmp/one/train-07 /tmp/one/train-13 /tmp/more/train-07 /tmp/more/train-13
+          cat /tmp/one/train-* > /tmp/real/real-learn.samples
+          cat /tmp/more/train-* > /tmp/real/real-more.samples
+          cat /tmp/one/test-* > /tmp/real/real-test.samples
+          /tmp/v/bin/python tools/people.py level /tmp/real/real-learn.samples /tmp/real/real-more.samples /tmp/real/real-choose.samples /tmp/real/real-test.samples
+          ls -l /tmp/real
+      - uses: actions/upload-artifact@v4
+        with: { name: real, path: /tmp/real, retention-days: 3 }
+
+  learn:
+    name: Learn
+    needs: [crowd, people]
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      SHOWN: >-
+        --drawn /tmp/drawn/*.bin --real /tmp/real/real-learn.samples /tmp/real/real-more.samples
+        --kept drawn=/tmp/kept/drawn-* up=/tmp/kept/up-* level=/tmp/kept/level-* real=/tmp/real/real-choose.samples
+      HOW: --skips --whole 0.01
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'drawn-*', path: /tmp/drawn, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        with: { name: kept, path: /tmp/kept }
+      - uses: actions/download-artifact@v4
+        with: { name: real, path: /tmp/real }
+      - name: From drawn people alone, to find how the real ones' marks lie
+        run: |
+          set -f
+          python3 -m venv /tmp/v && /tmp/v/bin/pip -q install --index-url https://download.pytorch.org/whl/cpu torch && /tmp/v/bin/pip -q install numpy
+          /tmp/v/bin/python tools/learn.py $SHOWN --shape '${{ inputs.shape }}' $HOW --real-share 0 --pictures 3 --to drawn-only
+      - name: From all of them
+        run: |
+          set -f
+          /tmp/v/bin/python tools/learn.py $SHOWN --shape '${{ inputs.shape }}' $HOW --real-share 0.2 --from drawn-only/net.pt --marks drawn-only/net.pt --pictures '${{ inputs.pictures }}' \
+            --looks 10 --test real-test=/tmp/real/real-test.samples --to glance
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: glance, path: glance, retention-days: 30 }

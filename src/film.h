@@ -25,6 +25,8 @@ typedef struct {
 	double shown, over;
 	Skeleton before, now;
 	float turned_before;
+	// How far they stand turned to their own right from where the coach would have them, radians; may be changed at any time.
+	float faces;
 	// Since how many seconds they have been there.
 	double there;
 	uint32_t pictures;
