@@ -345,4 +345,5 @@ void player_take(Player *player, const uint16_t mm[OUTLINE_PLACES], Vec up, floa
 	view->held = player->reps.held;
 	view->say = reps_say(&player->reps);
 	memcpy(view->told, player->reps.told, sizeof view->told);
+	view->told_unlike = player->reps.told_unlike;
 }

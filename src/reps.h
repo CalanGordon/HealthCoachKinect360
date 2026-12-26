@@ -63,6 +63,9 @@ typedef struct {
 	// stay where they are.
 	bool hips;
 	float hips_least;
+	// How far the trunk may lean, degrees, before they are looked at as if it leaned no farther: the coach's most, where the list has a limit of
+	// its own for the player's.
+	float leans;
 	// For how many seconds they have been down on a knee; and whether they have in the try under way.
 	float kneels_for;
 	bool kneels;
@@ -85,6 +88,9 @@ typedef struct {
 	bool begun;
 	float back;
 	float back_for;
+	// And for how many seconds since then their hips have been up, where they have to go down, and how far down they had been, shares of the coach's way.
+	float up_for;
+	float deepest;
 	// Whether they have been where it begins, if they go out and back. Where they keep still, and for how many seconds they have; how
 	// long ago they did where the coach begins; and for how many seconds they have been doing something else.
 	bool settled;
@@ -120,10 +126,12 @@ typedef struct {
 	uint32_t missed;
 	uint32_t missed_on_end;
 	float told[WANTS_MAX];
+	// And how unlike the coach's poses it was at the farthest, metres.
+	float told_unlike;
 	// The same of the one under way, all since the last was told: how far each has come, or what it was when they were farthest out;
 	// and how far that was.
 	float went[WANTS_MAX];
-	float went_out;
+	float went_out, went_unlike;
 	// Of a pose that is held, or an exercise that is only kept up: whether it can be told that it is; for how many seconds it has
 	// been; since how many each thing looked for was last as it should be, and for how many the coach leaves it at the most; for how many
 	// it has been so, less those without, and must have been before it counts, and how many of these are yet to be counted; what each

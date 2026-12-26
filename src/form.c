@@ -42,8 +42,9 @@ static const Want wants[MOVES][WANTS_MAX] = {
 		{ WANT_NOT_ABOVE, SIGN_LEAN, 32.0f, "Keep your chest up" },
 		{ WANT_GOES, SIGN_THIGHS, 0.58f, "Go a little lower" },
 		{ WANT_GOES, SIGN_HIPS_HIGH, 0.52f, "Go a little lower" } },
-	[MOVE_LUNGE] = { { WANT_NOT_ABOVE, SIGN_LEAN, 30.0f, "Keep your back upright" },
-		{ WANT_GOES, SIGN_FEET_LONG, 0.45f, "Step farther back" },
+	// People lean 21 to 37 degrees forward in one, and the coach 6, which comes on top of what is said here.
+	[MOVE_LUNGE] = { { WANT_NOT_ABOVE, SIGN_LEAN, 38.0f, "Keep your back upright" },
+		{ WANT_GOES, SIGN_FEET_LONG, 0.38f, "Step farther back" },
 		{ WANT_GOES, SIGN_HIPS_HIGH, 0.52f, "Lower your back knee more" } },
 	[MOVE_PUSH_UP] = { { WANT_ABOUT, SIGN_FOLD, 32.0f, "Keep your body in one line" },
 		{ WANT_GOES, SIGN_CHEST_HIGH, 0.56f, "Go a little lower" } },

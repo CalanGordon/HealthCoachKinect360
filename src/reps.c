@@ -6,12 +6,16 @@
 #include "figure.h"
 
 // Whoever swaps sides is at one within so much of the way, and at the other from as much before it. To be at the same one again
-// they must have been in the middle, or this near to it, for so many seconds, and have gone so far out from there.
+// they must have been in the middle, or this near to it, for so many seconds, and have gone so far out from there. Or, for whoever
+// keeps their feet where they are, their hips have been up for as long: by this share of the coach's way higher than is asked of them, and
+// no more than so much as far down as they had been, or whoever only bobs down there would do one each time.
 static const float NEAR_END = 0.32f;
 static const float FAR_END = 0.68f;
 static const float MIDDLE = 0.06f;
 static const float MIDDLE_FOR = 0.20f;
 static const float AGAIN = 0.22f;
+static const float HIPS_UP = 0.10f;
+static const float HIPS_BACK = 0.50f;
 // Nobody goes more than so many times as fast as the coach at their fastest, nor turns round at once: only what the tracker gets
 // wrong for a moment does. They are where they have come to for this share of the time that the coach takes from end to end, or
 // for this one where the coach takes as long as this for a round; and whoever goes out and back for so many seconds at the least,
@@ -136,6 +140,29 @@ static float apart(const Posture *one, const Posture *other, bool arms)
 		sum += of_arms(i) == arms ? vec_dot(off, off) : 0.0f;
 	}
 	return sqrtf(sum);
+}
+
+// The joints as they were if the trunk leaned no farther than the coach's ever does. Where the list has a limit for how far it may, that is
+// all there is to say of it: whoever leans forward in a lunge isn't any less in one, though all that the trunk carries is elsewhere, and
+// the legs are, too, as it sees them.
+static void lean_less(const Reps *reps, const Vec joint[JOINTS], Vec made[JOINTS])
+{
+	memcpy(made, joint, JOINTS * sizeof *made);
+	const float by = (form_sign(SIGN_LEAN, joint, 1.0f) - reps->leans) / 57.29578f;
+	if (by <= 0.0f)
+		return;
+	const Vec hips = joint[JOINT_HIPS];
+	const Vec trunk = vec_sub(joint[JOINT_CHEST], hips);
+	const Vec ahead = vec_unit(vec(trunk.x, 0.0f, trunk.z), vec(0.0f, 0.0f, 1.0f));
+	for (uint32_t i = 0; i < JOINT_HIP; i++) {
+		if (i == JOINT_HIPS)
+			continue;
+		const Vec from = vec_sub(joint[i], hips);
+		const float out = vec_dot(from, ahead);
+		const float less = out * cosf(by) - from.y * sinf(by);
+		made[i] = vec_add(joint[i], vec_scale(ahead, less - out));
+		made[i].y = hips.y + out * sinf(by) + from.y * cosf(by);
+	}
 }
 
 static float weight_of(float arms, const float seen[JOINTS], uint32_t part)
@@ -326,6 +353,28 @@ static void start_hold(Reps *reps)
 	}
 }
 
+// Which entry of the list has the hips go down, of somebody who stands: in a squat and in a lunge. WANTS_MAX if none does.
+static uint32_t hips_want(const Reps *reps)
+{
+	for (uint32_t i = 0; reps->counts && !reps->form.mat && i < reps->form.count; i++) {
+		if (reps->form.wants[i].kind == WANT_GOES && reps->form.wants[i].sign == SIGN_HIPS_HIGH)
+			return i;
+	}
+	return WANTS_MAX;
+}
+
+// How far the coach's trunk leans at the most, degrees, if the list says how much farther the player's may; else farther than anybody's can.
+// But for a squat, which goes by the hips, too.
+static float leans_most(const Reps *reps)
+{
+	for (uint32_t i = 0; reps->counts && !reps->hips && i < reps->form.count; i++) {
+		const Want *const want = &reps->form.wants[i];
+		if (want->kind == WANT_NOT_ABOVE && want->sign == SIGN_LEAN)
+			return fmaxf(reps->form.rest[i], fmaxf(reps->form.there[0][i], reps->form.there[1][i]));
+	}
+	return 360.0f;
+}
+
 // Whether how far the hips have come down tells an exercise by itself, for whoever's legs can't be seen: they stand, and all that must go
 // somewhere goes down with them.
 static bool told_by_hips(const Reps *reps)
@@ -344,6 +393,7 @@ static bool told_by_hips(const Reps *reps)
 static void went_nowhere(Reps *reps)
 {
 	reps->went_out = -1e9f;
+	reps->went_unlike = 0.0f;
 	for (uint32_t i = 0; i < WANTS_MAX; i++)
 		reps->went[i] = TOLD_UNSEEN;
 }
@@ -409,6 +459,7 @@ void reps_start(Reps *reps, MoveId id, int side)
 	else if (id != MOVE_NONE && move->reps == 0)
 		start_hold(reps);
 	reps->hips = told_by_hips(reps);
+	reps->leans = leans_most(reps);
 }
 
 // Takes down for the log how the one under way goes: how far each thing has come, hundredths of the coach's way, or what a thing with
@@ -417,6 +468,7 @@ static void follow_went(Reps *reps, float out, bool far)
 {
 	const bool farther = out > reps->went_out;
 	reps->went_out = fmaxf(reps->went_out, out);
+	reps->went_unlike = farther ? reps->unlike : reps->went_unlike;
 	for (uint32_t i = 0; i < reps->form.count; i++) {
 		if (!reps->seen_form.seen[i])
 			continue;
@@ -428,9 +480,10 @@ static void follow_went(Reps *reps, float out, bool far)
 }
 
 // That one is over.
-static void tell(Reps *reps, const float how[WANTS_MAX])
+static void tell(Reps *reps, const float how[WANTS_MAX], float off)
 {
 	memcpy(reps->told, how, sizeof reps->told);
+	reps->told_unlike = off;
 	went_nowhere(reps);
 }
 
@@ -519,6 +572,18 @@ static void settle(Reps *reps, float rest)
 	reps->rest_most = rest;
 }
 
+// For how long the hips have been up again since the last one, where they have to go down. A moment for which they seem to be is none.
+static void watch_hips(Reps *reps, float passed)
+{
+	const uint32_t i = hips_want(reps);
+	if (i == WANTS_MAX || !reps->seen_form.seen[i])
+		return;
+	const float down = form_gone(&reps->form, &reps->seen_form, i, reps->at > 0.5f);
+	reps->deepest = fmaxf(reps->deepest, down);
+	const bool up = down < fminf(reps->form.wants[i].much - HIPS_UP, HIPS_BACK * reps->deepest);
+	reps->up_for = up || reps->up_for >= MIDDLE_FOR ? reps->up_for + passed : 0.0f;
+}
+
 // The end the player has just come to with all that belongs to it, or 0.
 static int come_to(Reps *reps)
 {
@@ -529,7 +594,7 @@ static int come_to(Reps *reps)
 		return 0;
 	if (reps->swaps) {
 		const int end = end_of(at);
-		const bool again = reps->back_for >= MIDDLE_FOR && fabsf(reps->back - at) > AGAIN;
+		const bool again = (reps->back_for >= MIDDLE_FOR && fabsf(reps->back - at) > AGAIN) || reps->up_for >= MIDDLE_FOR;
 		return end && (end != reps->end || again) && right ? end : 0;
 	}
 	const float swing = reps->form.count ? SWING_LISTED : SWING_LEAST;
@@ -634,6 +699,9 @@ static void begin_try(Reps *reps)
 	try_->unlike = 0.0f;
 	try_->ways = reps->ways;
 	reps->kneels = false;
+	// What they did after the last one had counted, at the other end, is none of this one's.
+	if (reps->swaps)
+		went_nowhere(reps);
 	for (uint32_t i = 0; i < WANTS_MAX; i++) {
 		try_->most[i] = -1e9f;
 		try_->rise[i] = 0.0f;
@@ -661,7 +729,8 @@ static uint32_t lacked(const Reps *reps)
 		return WANTS_MAX;
 	bool shows = false;
 	uint32_t worst = WANTS_MAX;
-	// Whoever has all of it and still never came to where the coach's posture is counted is told of what they have least of.
+	// Whoever has all of it and still never came to where the coach's posture is counted is told of what they have least of; but not to go down
+	// farther if they are far down already: then it is the tracker that has lost a leg.
 	float short_ = -1e9f;
 	for (uint32_t i = 0; i < reps->form.count; i++) {
 		const Want *const want = &reps->form.wants[i];
@@ -673,7 +742,7 @@ static uint32_t lacked(const Reps *reps)
 			worst = i;
 		}
 	}
-	const bool lost = reps->hips && short_ <= -TRY_PLENTY;
+	const bool lost = hips_want(reps) < WANTS_MAX && short_ <= -TRY_PLENTY;
 	return shows && (short_ > 0.0f || (!lost && reps->tries >= TRIES_SURE)) ? worst : WANTS_MAX;
 }
 
@@ -726,7 +795,7 @@ static bool gone_ways(Reps *reps, uint32_t ways)
 		reps->count = count;
 		reps->missed = WANTS_MAX;
 		reps->missed_on_end = 0;
-		tell(reps, reps->went);
+		tell(reps, reps->went, reps->went_unlike);
 	}
 	return one_more;
 }
@@ -756,7 +825,7 @@ static bool end_try(Reps *reps)
 		const bool goes = reps->form.wants[i].kind == WANT_GOES;
 		how[i] = goes ? fmaxf(100.0f * reps->try_.most[i], TOLD_UNSEEN) : reps->try_.saw[i] ? fmaxf(reps->try_.sign[i], 0.0f) : TOLD_UNSEEN;
 	}
-	tell(reps, how);
+	tell(reps, how, reps->try_.unlike);
 	return false;
 }
 
@@ -865,7 +934,9 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		return false;
 	}
 	Posture posture;
-	posture_of(body->joint, body->size, &posture);
+	Vec joint[JOINTS];
+	lean_less(reps, body->joint, joint);
+	posture_of(joint, body->size, &posture);
 	float share;
 	const float last = reps->at;
 	const uint32_t which = find_side(reps, body, &posture, passed, &share);
@@ -886,9 +957,10 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	}
 	form_see(&reps->form, body, &reps->seen_form);
 	const bool fits = body->off <= (reps->move == MOVE_WALL_SIT ? FITS_WALL : FITS_MOST) && !form_broken(body->joint);
-	// Whoever is found folded up says nothing of how high they are at rest either.
+	// Whoever is found folded up says nothing of how high they are at rest either; nor does whoever has their feet apart for a lunge, and may for
+	// several.
 	if (fits)
-		form_rest(&reps->form, !reps->begun || !reps->settled, passed, &reps->seen_form);
+		form_rest(&reps->form, !reps->begun || !reps->settled, reps->swaps && end_of(reps->at) ? 0.0f : passed, &reps->seen_form);
 	if (reps->holds) {
 		take_hold(reps, !goes && fits, passed);
 		return false;
@@ -914,6 +986,8 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		reps->rest_most = rest;
 		reps->back = at;
 		reps->back_for = 0.0f;
+		reps->up_for = 0.0f;
+		reps->deepest = 1.0f;
 		reps->coming = 0;
 		// Whoever stands at one side as it begins hasn't gone anywhere yet; whoever stands between them has, once they are at one.
 		reps->end = reps->swaps ? end_of(at) : 0;
@@ -926,11 +1000,19 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 		settle(reps, rest);
 	reps->back = reps->end < 0 ? fmaxf(reps->back, at) : fminf(reps->back, at);
 	reps->back_for += (reps->end < 0 ? at > 0.5f - MIDDLE : at < 0.5f + MIDDLE) ? passed : 0.0f;
+	watch_hips(reps, passed);
 	reps->rest_least = fminf(reps->rest_least, rest);
 	reps->rest_most = fmaxf(reps->rest_most, rest);
 	const int end = come_to(reps);
-	reps->coming_for = end && end == reps->coming ? reps->coming_for + passed : 0.0f;
-	reps->coming = end;
+	if (end && end == reps->coming) {
+		reps->coming_for += passed;
+	} else if (!end && reps->swaps && reps->coming_for > passed) {
+		// A picture in which a foot is found elsewhere takes no more than its own time off.
+		reps->coming_for -= passed;
+	} else {
+		reps->coming_for = 0.0f;
+		reps->coming = end;
+	}
 	if (!end || reps->coming_for + 0.5f * passed < reps->dwell)
 		return false;
 	reps->coming = 0;
@@ -938,6 +1020,8 @@ bool reps_take(Reps *reps, const Body *body, float passed)
 	reps->end = end;
 	reps->back = at;
 	reps->back_for = 0.0f;
+	reps->up_for = 0.0f;
+	reps->deepest = 0.0f;
 	// The first time out, how far they go is yet to be seen.
 	if (before)
 		reps->reach = reps->most - reps->least;

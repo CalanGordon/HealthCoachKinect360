@@ -3,9 +3,11 @@
 // src/player.c, which is shown their pictures alone, has to count the squats and nothing else, and to say what was wrong with the
 // others. tests/reps_test.c does so with joints that are known.
 // Then every exercise, as src/film.c has somebody drawn do it: as far as the coach goes, not quite so far, and only a little of the way.
+// And lunges as people do them, who lean forward, and may leave their feet where they are.
 //   count_test [all]
 //   count_test trace <place, from 0> <exercise> <share>
 //   count_test trace-squat <place, from 0> <which way to do one, from 0> <tempo, from 0>
+//   count_test trace-lunges <which film of them, from 0>
 // A line for every film with `all`, and from more places, else for those that go wrong; or one for every picture of the one asked for.
 
 #include <math.h>
@@ -117,6 +119,27 @@ static const Motion motions[] = {
 	{ "a shoe, wide clothes", 0, 0.0f, 0.79f, 0.500f, -0.05f, ARMS_TO_SHOE, 0.0f, 0.0f, true },
 };
 enum { MOTIONS = sizeof motions / sizeof motions[0] };
+
+// Lunges as people do them: leaning forward by so much, radians, turned so far to their own right, degrees, in wide clothes or not; swapping legs each
+// time, or with their feet staying where they are for three of them. And somebody who only bobs up and down there, a hand's breadth, which is one at the
+// most.
+typedef struct {
+	const char *name;
+	float lean, turned;
+	bool wide, stays, bobs;
+} Lunges;
+
+static const Lunges lunges[] = {
+	{ "lunges, leaning far", 0.55f, 0.0f, false, false, false },
+	{ "in wide clothes, too", 0.55f, 0.0f, true, false, false },
+	{ "and turned by 30", 0.55f, 30.0f, true, false, false },
+	{ "or the other way", 0.55f, -30.0f, true, false, false },
+	{ "their feet staying", 0.35f, 0.0f, false, true, false },
+	{ "and turned by 30", 0.35f, 30.0f, true, true, false },
+	{ "bobs", 0.35f, 0.0f, false, true, true },
+	{ "bobs, turned by 30", 0.35f, 30.0f, true, true, true },
+};
+enum { LUNGES = 2 * sizeof lunges / sizeof lunges[0], LUNGES_EACH = 6, BOBS = 10 };
 
 static const float tempos[] = { 2.6f, 1.3f };
 enum { TEMPOS = sizeof tempos / sizeof tempos[0], SQUATS = SQUAT_PLACES * MOTIONS * TEMPOS };
@@ -233,6 +256,12 @@ static void share_facts(Facts *sum, float n)
 	*sum = (Facts){ sum->hips / n, sum->thighs / n, sum->trunk / n, sum->ahead / n };
 }
 
+// Of one of the films of lunges.
+static const Place *lunge_place(uint32_t film)
+{
+	return &places[2 + film % 2];
+}
+
 // Of one of the films of squats.
 static const Place *squat_place(uint32_t film)
 {
@@ -345,6 +374,84 @@ static void trace(const Reps *reps, float seconds, float did)
 		reps->misses != misses ? " <-" : "");
 	misses = reps->misses;
 	count = reps->count;
+}
+
+// The one foot so far back and the hips down by so much, shares of the coach's; the trunk leaning by `lean`, radians.
+static void lunge_at(int back, float step, float down, float lean, Skeleton *figure)
+{
+	Pose pose;
+	move_pose(MOVE_LUNGE, 0.0f, LEFT, &pose);
+	pose.hips = vec(0.0f, 0.948f - 0.385f * down, -0.34f * step);
+	pose.pitch = lean;
+	for (int side = LEFT; side <= RIGHT; side++) {
+		const float behind = side == back ? step : 0.0f;
+		const float out = side == LEFT ? -1.0f : 1.0f;
+		pose.leg[side] = (Limb){ .planted = true, .a = vec(0.10f * out, 0.085f + 0.10f * behind, -0.80f * behind),
+			.b = vec((side == back ? 0.05f : 0.10f) * out, -1.1f * behind, 1.0f) };
+		pose.foot[side].pitch = 0.95f * behind;
+	}
+	hold_arms(ARMS_HANG, lean, &pose);
+	figure_solve(&pose, figure);
+}
+
+static void play_lunges(const Place *place, const Lunges *way, uint32_t seed, Take *take)
+{
+	static Player player;
+	static PlayerView view;
+	static uint16_t mm[DEPTH_ROWS * DEPTH_COLUMNS];
+	const float each = 1.0f / 30.0f;
+	const float before = 3.0f;
+	const float tempo = way->bobs ? 1.5f : 2.6f;
+	const uint32_t of = way->bobs ? BOBS : LUNGES_EACH;
+	Scene scene;
+	scene_usual(&scene);
+	scene.tall = place->tall;
+	scene.away = place->away;
+	scene.high = place->high;
+	scene.down = place->down;
+	scene.aside = 0.05f;
+	scene.troubles = true;
+	if (way->wide)
+		dress_wide(&scene);
+	player_start(&player);
+	pretend_start(told_by, seed);
+	const PlayerTask task = { .move = MOVE_LUNGE, .side = LEFT, .turn = 1, .counting = true };
+	player_set(&player, &task);
+	for (float now = 0.0f; now < before + (float)of * tempo + 1.0f; now += each) {
+		const float gone = (now - before) / tempo;
+		const uint32_t number = gone > 0.0f ? (uint32_t)gone : 0;
+		const bool moving = gone > 0.0f && number < of;
+		const float t = moving ? gone - (float)number : 0.0f;
+		// Out and back, with a moment's rest at either end.
+		const float share = 0.5f - 0.5f * cosf(PI * fminf((t < 0.5f ? t : 1.0f - t) / 0.38f, 1.0f));
+		const uint32_t together = way->bobs ? BOBS : 3;
+		const float step = !moving ? 0.0f : !way->stays || number % together == (t < 0.5f ? 0 : together - 1) ? share : 1.0f;
+		// Nobody stands as tall with their feet apart.
+		const float down = way->bobs ? 0.36f * step + 0.20f * share : fmaxf(0.92f * share, way->stays ? 0.21f * step : 0.0f);
+		Skeleton figure;
+		Skeleton placed;
+		lunge_at((way->stays ? number / together : number) % 2 ? RIGHT : LEFT, 0.85f * step, down, 0.05f + (way->lean - 0.05f) * share, &figure);
+		Scene sways = scene;
+		sways.away += 0.012f * sinf(1.1f * now);
+		sways.aside += 0.008f * sinf(0.7f * now);
+		const float turning = fminf(fmaxf((now - 0.7f) / 1.0f, 0.0f), 1.0f);
+		sways.turned += way->turned * PI / 180.0f * turning * turning * (3.0f - 2.0f * turning);
+		scene_place(&sways, &figure, &placed);
+		sways.seed = ++seed;
+		scene_see(&sways, &placed, mm, NULL);
+		Vec joint[JOINTS];
+		follow_joints(&placed, joint);
+		pretend_see(joint, place->tall);
+		player_take(&player, mm, scene_up(&scene), each, &view);
+		take->pictures++;
+		take->found += view.body.found;
+		take->said = view.say ? view.say : take->said;
+		if (tracing)
+			trace(&player.reps, now - before, fmaxf(gone, 0.0f));
+	}
+	take->count = view.count;
+	take->misses = view.misses;
+	take->done = true;
 }
 
 // One of the exercises, so much of the way.
@@ -478,6 +585,24 @@ static void judge_squats(bool all)
 	}
 }
 
+// All that somebody does counts, but for one at the most.
+static bool lunges_good(const Lunges *way, const Take *take)
+{
+	return take->done && (way->bobs ? take->count <= 1 : take->count + 1 >= LUNGES_EACH && take->count <= LUNGES_EACH);
+}
+
+static void judge_lunges(bool all, uint32_t first)
+{
+	printf("Lunges as people do them\n");
+	for (uint32_t i = 0; i < LUNGES; i++) {
+		const Take *const take = &takes[first + i];
+		char line[200];
+		(void)put(line, sizeof line, "%-21s %-22s: %u of %d, %u not, \"%s\" | found %u of %u", lunge_place(i)->name, lunges[i / 2].name,
+			(unsigned)take->count, lunges[i / 2].bobs ? 1 : LUNGES_EACH, (unsigned)take->misses, take->said ? take->said : "", (unsigned)take->found, (unsigned)take->pictures);
+		note_film(lunges_good(&lunges[i / 2], take), take->wrong, all, line);
+	}
+}
+
 // Whether a third as far as the coach is no repetition: of strength, whatever its list says, but for calf raises, whose way is so short.
 static bool strict(MoveId move)
 {
@@ -550,13 +675,17 @@ static void judge_moves(bool all, uint32_t of_places)
 	note(lying_wrong * 10 <= lying, true, what);
 }
 
-// One film of all of them, by its number, with one draw of the noise or another; and whether it went as it should.
-static bool play_film(uint32_t film, uint32_t roll, Take *take)
+// One film of all of them, by its number, with one draw of the noise or another; and whether it went as it should. The lunges come last.
+static bool play_film(uint32_t film, uint32_t roll, uint32_t first_lunges, Take *take)
 {
 	const uint32_t seed = (film + 1) * 100000 + roll * 1000;
 	if (film < SQUATS) {
 		play(squat_place(film), &motions[film / TEMPOS % MOTIONS], tempos[film % TEMPOS], seed, take);
 		return squats_good(film, take);
+	}
+	if (film >= first_lunges) {
+		play_lunges(lunge_place(film - first_lunges), &lunges[(film - first_lunges) / 2], seed, take);
+		return lunges_good(&lunges[(film - first_lunges) / 2], take);
 	}
 	const uint32_t k = film - SQUATS;
 	const uint32_t where = PLACES - 1 - k / (MOVES_ * SHARES);
@@ -588,21 +717,30 @@ int main(int argc, char **argv)
 		play(squat_place(i), &motions[i / TEMPOS % MOTIONS], tempos[i % TEMPOS], (i + 1) * 100000, &take);
 		return 0;
 	}
+	if (argc > 2 && strcmp(argv[1], "trace-lunges") == 0) {
+		static Take take;
+		const uint32_t i = (uint32_t)atoi(argv[2]) % LUNGES;
+		tracing = true;
+		printf("%s, %s\n", lunge_place(i)->name, lunges[i / 2].name);
+		play_lunges(lunge_place(i), &lunges[i / 2], (i + 1) * 100000, &take);
+		return 0;
+	}
 	const uint32_t of_places = all ? PLACES : 1;
-	const uint32_t takes_all = SQUATS + of_places * MOVES_ * SHARES;
+	const uint32_t first_lunges = SQUATS + of_places * MOVES_ * SHARES;
+	const uint32_t takes_all = first_lunges + LUNGES;
 	takes = mmap(NULL, takes_all * sizeof *takes, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 	if (takes == MAP_FAILED)
 		return 1;
 	for (uint32_t process = 0; process < PROCESSES; process++) {
 		if (fork() == 0) {
 			for (uint32_t i = process; i < takes_all; i += PROCESSES) {
-				if (play_film(i, 0, &takes[i]))
+				if (play_film(i, 0, first_lunges, &takes[i]))
 					continue;
 				uint32_t wrong = 1;
 				for (uint32_t roll = 1; roll < ROLLS; roll++) {
 					static Take again;
 					again = (Take){ .done = false };
-					wrong += !play_film(i, roll, &again);
+					wrong += !play_film(i, roll, first_lunges, &again);
 				}
 				takes[i].wrong = wrong;
 			}
@@ -613,6 +751,7 @@ int main(int argc, char **argv)
 		;
 	judge_squats(all);
 	judge_moves(all, of_places);
+	judge_lunges(all, first_lunges);
 	printf("%u passed, %u failed\n", passed, failed);
 	return failed != 0;
 }

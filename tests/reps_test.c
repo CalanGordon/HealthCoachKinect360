@@ -111,8 +111,9 @@ static uint32_t told_short;
 // How many tries weren't one.
 static uint32_t misses;
 
-// Which legs can't be seen.
+// Which legs can't be seen; and how many times as far off as usual the joints are.
 static bool leg_hidden[2];
+static float swims = 1.0f;
 
 // The joints as the tracker has them, a centimetre or so off and swimming a little. A leg that can't be seen hangs from the hip to where its
 // foot is.
@@ -123,7 +124,7 @@ static void take(Reps *reps, const Vec joint[JOINTS])
 	body.size = 1.0f;
 	for (uint32_t i = 0; i < JOINTS; i++) {
 		off[i] = vec_scale(vec_add(off[i], vec(0.004f * even(), 0.004f * even(), 0.004f * even())), 0.94f);
-		body.joint[i] = vec_add(joint[i], off[i]);
+		body.joint[i] = vec_add(joint[i], vec_scale(off[i], swims));
 		body.seen[i] = 1.0f;
 	}
 	for (uint32_t side = LEFT; side <= RIGHT; side++) {
@@ -1372,6 +1373,106 @@ static void test_one_side_only(void)
 	}
 }
 
+// Somebody in a lunge: the one foot so far back and the hips down by so much, shares of the coach's; the trunk leaning by `lean` radians, and the
+// hips by `share` of the step behind the foot in front.
+static void lunge_at(int back, float step, float down, float lean, float share, Vec joint[JOINTS])
+{
+	Pose pose;
+	Skeleton figure;
+	move_pose(MOVE_LUNGE, 0.0f, LEFT, &pose);
+	pose.hips = vec(0.0f, 0.948f - 0.385f * down, -share * 0.80f * step);
+	pose.pitch = lean;
+	for (int side = LEFT; side <= RIGHT; side++) {
+		const float behind = side == back ? step : 0.0f;
+		const float out = side == LEFT ? -1.0f : 1.0f;
+		pose.leg[side] = (Limb){ .planted = true, .a = vec(0.10f * out, 0.085f + 0.10f * behind, -0.80f * behind),
+			.b = vec((side == back ? 0.05f : 0.10f) * out, -1.1f * behind, 1.0f) };
+		pose.foot[side].pitch = 0.95f * behind;
+	}
+	figure_solve(&pose, &figure);
+	follow_joints(&figure, joint);
+}
+
+// Up to 1 and back, and a moment's rest at either end.
+static float out_and_back(float t)
+{
+	const float way = fminf((t < 0.5f ? t : 1.0f - t) / 0.38f, 1.0f);
+	return 0.5f - 0.5f * cosf(PI * way);
+}
+
+// Ten lunges as people do them: they lean forward, with their weight over both feet; and swap legs each time, or after five, or leave the feet where
+// they are for five and only go down and up between them. All of it counts, however far they lean up to where they are told of it; but only
+// bouncing a little there doesn't, and whoever bobs down there by a hand's breadth, just far enough down, does one and not ten. The joints are three
+// times as far off here as elsewhere, as they are of people in wide clothes, but for the bobs: by that one in ten of the bounces may look like a lunge.
+static void test_lunges(void)
+{
+	typedef enum { SWAPS_LEGS, FIVE_AND_FIVE, FEET_STAY, BOUNCES, BOBS, STYLES } Style;
+	static const char *const styles[STYLES] = { "the legs swapped each time", "five to either side", "the feet staying apart",
+		"bouncing between the feet", "bobbing down there" };
+	static const float leans[] = { 0.10f, 0.25f, 0.40f, 0.55f };
+	for (uint32_t i = 0; i < STYLES * 4 * 2 * 2; i++) {
+		static Reps reps;
+		const Style style = (Style)(i / 16);
+		const float lean = leans[i / 4 % 4];
+		const float share = i & 1 ? 0.50f : 0.34f;
+		const float each = i & 2 ? 1.8f : 2.6f;
+		const bool stays = style >= FEET_STAY;
+		const uint32_t together = style == BOBS ? 10 : 5;
+		// Nobody stands as tall with their feet apart.
+		const float up = style == BOBS ? 0.36f : stays ? 0.24f : 0.0f;
+		const float down = style == BOBS ? 0.56f : style == BOUNCES ? 0.33f : 0.85f;
+		swims = style == BOBS ? 1.0f : 3.0f;
+		Vec joint[JOINTS];
+		begin(&reps, MOVE_LUNGE, i + 1);
+		for (float t = -1.5f; t < 10.0f * each + 1.0f; t += PICTURE_SECONDS) {
+			const uint32_t number = t < 0.0f ? 0 : (uint32_t)(t / each);
+			const bool moving = t >= 0.0f && number < 10;
+			const float gone = moving ? t / each - (float)number : 0.0f;
+			const float way = out_and_back(gone);
+			const float step = !moving ? 0.0f : !stays || number % together == (gone < 0.5f ? 0 : together - 1) ? way : 1.0f;
+			const int back = style == SWAPS_LEGS ? (number & 1 ? RIGHT : LEFT) : number < together ? LEFT : RIGHT;
+			lunge_at(back, 0.85f * step, up * step + (down - up) * way, 0.05f + (lean - 0.05f) * way, share, joint);
+			take(&reps, joint);
+		}
+		char what[200];
+		(void)put(what, sizeof what, "lunges, %s, leaning by %.0f degrees, the hips %.2f back, %.1f s each: %u of 10 counted, \"%s\", unlike %.2f", styles[style],
+			(double)(lean * 57.3f), (double)share, (double)each, (unsigned)reps.count, said ? said : "", (double)unlike);
+		printf("%s\n", what);
+		check(style >= BOUNCES ? reps.count <= 1 : reps.count == 10 && !said, what);
+	}
+	swims = 1.0f;
+}
+
+// The foot behind is often hidden by the leg in front of it, and in every seventh picture here, or in two of nine, it is found beside that. They do
+// lunges all the same.
+static void test_foot_elsewhere(void)
+{
+	for (uint32_t i = 0; i < 2; i++) {
+		static Reps reps;
+		const float each = 2.6f;
+		uint32_t picture = 0;
+		begin(&reps, MOVE_LUNGE, i + 1);
+		for (float t = -1.5f; t < 10.0f * each + 1.0f; t += PICTURE_SECONDS) {
+			const uint32_t number = t < 0.0f ? 0 : (uint32_t)(t / each);
+			const float way = t >= 0.0f && number < 10 ? out_and_back(t / each - (float)number) : 0.0f;
+			const int back = number & 1 ? RIGHT : LEFT;
+			Vec joint[JOINTS];
+			lunge_at(back, 0.85f * way, 0.85f * way, 0.10f + 0.30f * way, 0.34f, joint);
+			picture++;
+			if (i ? picture % 9 < 2 : picture % 7 == 0) {
+				joint[JOINT_ANKLE + back].z = joint[JOINT_ANKLE + 1 - back].z;
+				joint[JOINT_TOE + back].z = joint[JOINT_TOE + 1 - back].z;
+			}
+			take(&reps, joint);
+		}
+		char what[160];
+		(void)put(what, sizeof what, "lunges whose foot behind is found elsewhere in %s: %u of 10 counted, \"%s\"", i ? "two pictures of nine" : "every seventh picture",
+			(unsigned)reps.count, said ? said : "");
+		printf("%s\n", what);
+		check(reps.count == 10 && !said, what);
+	}
+}
+
 // What the tracker gets wrong for a moment is no repetition: the left leg taken for the right one, or a player who seems to be
 // somewhere else altogether.
 static void test_glitches(void)
@@ -1529,6 +1630,8 @@ int main(void)
 	test_little_twists();
 	test_idling();
 	test_one_side_only();
+	test_lunges();
+	test_foot_elsewhere();
 	test_stretched_out();
 	test_square_chest();
 	test_glitches();

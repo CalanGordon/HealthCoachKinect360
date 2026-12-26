@@ -78,6 +78,7 @@ typedef struct {
 	float held;
 	const char *say;
 	float tried[WANTS_MAX];
+	float unlike;
 	// The lens above the floor, metres, and how far it looks down and leans to its left, degrees, by the floor; and by the
 	// accelerometer.
 	float high, down, lean, meter_down;
@@ -418,7 +419,7 @@ static void tell_try(const Told *before, const Told *now)
 		return;
 	uint32_t count;
 	const Want *const wants = form_wants(now->move, &count);
-	char signs[96] = "";
+	char signs[128] = "";
 	size_t used = 0;
 	for (uint32_t i = 0; i < count; i++) {
 		used = put_more(signs, sizeof signs, used, "%s %s ", i ? "," : ":", form_sign_name(wants[i].sign));
@@ -427,6 +428,7 @@ static void tell_try(const Told *before, const Told *now)
 		else
 			used = put_more(signs, sizeof signs, used, "%.0f%s", (double)now->tried[i], wants[i].kind == WANT_GOES ? "%" : "");
 	}
+	(void)put_more(signs, sizeof signs, used, ", %.0f cm unlike the coach", (double)(now->unlike * 100.0f));
 	if (counted)
 		app_log("player: %s %u%s", move_key(now->move), (unsigned)now->count, signs);
 	else
@@ -629,6 +631,7 @@ static void *watch(void *context)
 		now.held = view->held;
 		now.say = view->say;
 		memcpy(now.tried, view->told, sizeof now.tried);
+		now.unlike = view->told_unlike;
 		now.at = view->at;
 		now.reach = view->reach;
 		now.floor = outline->floor;

@@ -92,8 +92,9 @@ typedef struct {
 	bool holds;
 	float held;
 	const char *say;
-	// For the log: how far they came with each thing on that list at the last try.
+	// For the log: how far they came with each thing on that list at the last try, and how unlike the coach they were then, metres.
 	float told[WANTS_MAX];
+	float told_unlike;
 	Mirror mirror;
 	// SIGHT_OFF while nobody wants it.
 	Sight sight;

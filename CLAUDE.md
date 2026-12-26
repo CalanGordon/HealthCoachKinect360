@@ -214,8 +214,14 @@ What to keep in mind:
   through `tests/count_test.c`, with the whole tracker between: squats, dips and bows before sensors placed as in homes, and every
   exercise done fully, not quite, and barely (`COUNTS=all sh tests/run.sh ...` for more places and a line for each). What real
   people's signs come to is in the console's log, a line for each try at any exercise but a cardio one and on the Kinect's page:
-  `player: squat 3: bowed 0, leans 21, thighs 84%, hips 79%`, or `player: no squat: ...` with what was said. `count_test trace 0
-  squat 1.0` prints what the counting makes of each picture of a film.
+  `player: squat 3: bowed 0, leans 21, thighs 84%, hips 79%, 7 cm unlike the coach`, or `player: no squat: ...; "Go a little lower"`: nothing
+  counts from 24 cm on (`UNLIKE_MOST`). `count_test trace 0 squat 1.0` prints what the counting makes of each picture of a film.
+- **Nobody does an exercise in the coach's own posture.** In a lunge real people leant 21 to 37 degrees forward, the coach 6. All that
+  the trunk carries is elsewhere then, and the legs are, too, as it sees them: five good ones of thirteen were too unlike the coach to
+  count. So for a lunge the list's limit alone judges the lean, on top of the coach's own, and all else goes by the joints as if the trunk
+  leaned no farther than the coach's (`lean_less`). And whoever leaves their feet apart does the next one once their hips have been up
+  again (`watch_hips`), half as far as they had been down: else whoever bobs a hand's breadth down there has done a set in no time.
+  Before an exercise is given a limit of its own, look at what the log says of real people doing it.
 - **What is held counts once it has been for a second** (`STAYS_LEAST`), and that second with it: while real people did something else, a
   neck stretch was given 17 of 56 minutes before, by moments. What the coach only passes through, as in the twist, counts at once.
 - **People aren't drawn ones:** in wide clothes, or with the legs close together, the tracker has taken a belly for thighs and folded
